@@ -297,6 +297,21 @@ const KeyIcon = {
     )
 }
 
+const CanvasIcon = {
+  render: () =>
+    h(
+      'svg',
+      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
+      [
+        h('path', {
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+          d: 'M3.75 5.25h16.5c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125H3.75a1.125 1.125 0 01-1.125-1.125V6.375c0-.621.504-1.125 1.125-1.125zM7.5 8.25h4.5v4.5H7.5V8.25zm4.5 3h4.5v4.5H12v-4.5z'
+        })
+      ]
+    )
+}
+
 const BatchImageIcon = {
   render: () =>
     h(
@@ -716,6 +731,7 @@ const flagMCP = makeSidebarFlag(FeatureFlags.mcp)
 const flagOpsMonitoring = () => adminSettingsStore.opsMonitoringEnabled
 const flagAdminPayment = () => adminSettingsStore.paymentEnabled
 const flagBatchImageAccess = () => canUseBatchImage.value
+const flagCanvas = () => Boolean(appStore.cachedPublicSettings?.canvas_url)
 
 // 简易模式不显示管理员的个人区，两种布局仍使用相同的渠道入口和开关。
 function channelNavItems(): NavItem[] {
@@ -737,6 +753,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
   }
   items.push(
     { path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon },
+    { path: '/canvas', label: t('nav.infiniteCanvas'), icon: CanvasIcon, hideInSimpleMode: true, featureFlag: flagCanvas },
     { path: '/batch-image', label: t('nav.batchImage'), icon: BatchImageIcon, hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
     { path: '/usage', label: t('nav.usage'), icon: ChartIcon, hideInSimpleMode: true },
     ...channelNavItems(),

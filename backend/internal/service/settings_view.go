@@ -355,6 +355,7 @@ type PublicSettings struct {
 	SiteLogo                            string
 	SiteSubtitle                        string
 	APIBaseURL                          string
+	CanvasURL                           string
 	ContactInfo                         string
 	DocURL                              string
 	HomeContent                         string
