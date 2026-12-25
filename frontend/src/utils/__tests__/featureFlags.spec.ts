@@ -79,3 +79,17 @@ describe('FeatureFlags.mcp', () => {
     expect(resolveFeatureFlag({ mcp_enabled: true } as PublicSettings, FeatureFlags.mcp)).toBe(true)
   })
 })
+
+describe('FeatureFlags.aiTools', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  it('is opt-out and reads ai_tools_enabled', () => {
+    expect(FeatureFlags.aiTools.key).toBe('ai_tools_enabled')
+    expect(FeatureFlags.aiTools.mode).toBe('opt-out')
+    expect(resolveFeatureFlag({} as PublicSettings, FeatureFlags.aiTools)).toBe(true)
+    expect(resolveFeatureFlag({ ai_tools_enabled: false } as PublicSettings, FeatureFlags.aiTools)).toBe(false)
+    expect(resolveFeatureFlag({ ai_tools_enabled: true } as PublicSettings, FeatureFlags.aiTools)).toBe(true)
+  })
+})

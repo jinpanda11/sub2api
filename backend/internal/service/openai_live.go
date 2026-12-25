@@ -121,11 +121,14 @@ func ValidateLiveCallRequest(request *LiveCallRequest) error {
 
 // CreateLiveCall 创建 Frameless 会话。调用方须在调用期间持有普通用户槽位；
 // 调度器持有的普通账号槽位会被同一个 Live 租约原子接替。
+// 可选的 selectionHook 在选中账号后、创建上游会话前调用，用于智能路由切组后的
+// 计费/订阅复检。
 func (s *OpenAIGatewayService) CreateLiveCall(
 	ctx context.Context,
 	request *LiveCallRequest,
 	identity LiveCallIdentity,
 	userMaxConcurrency int,
+	selectionHook ...func(context.Context, *APIKey) error,
 ) (*LiveCallCreated, error) {
 	if err := ValidateLiveCallRequest(request); err != nil {
 		return nil, err
@@ -147,6 +150,10 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 	// Live 按通话时长计费，不属于 token 利润门的语义范围：显式豁免，避免
 	// 防御性装门按文本 D 过滤 Live 账号池且门与计费时刻不同源。
 	ctx = WithOpenAIProfitControlSuppressed(ctx)
+	liveModel := strings.TrimSpace(gjson.GetBytes(request.Session, "model").String())
+	if liveModel == "" {
+		liveModel = "gpt-live"
+	}
 	var lastErr error
 	for attempt := 0; attempt <= 3; attempt++ {
 		selection, _, selectErr := s.SelectAccountWithSchedulerForCapability(
@@ -176,6 +183,15 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 		}
 
 		account := selection.Account
+		apiKey := RequestAPIKeyFromContext(ctx)
+		if len(selectionHook) > 0 && selectionHook[0] != nil && apiKey != nil {
+			if hookErr := selectionHook[0](ctx, apiKey); hookErr != nil {
+				if selection.ReleaseFunc != nil {
+					selection.ReleaseFunc()
+				}
+				return nil, hookErr
+			}
+		}
 		if modErr := checkAccountModerationHook(ctx, account.ID); modErr != nil {
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
@@ -204,6 +220,9 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 		created, createErr := s.createUpstreamLiveCall(ctx, account, request, attestation)
 		selection.ReleaseFunc()
 		if createErr != nil {
+			if apiKey != nil && apiKey.IsSmartRouting() {
+				s.RecordRouteGroupForwardFailure(ctx, liveModel, false)
+			}
 			s.releaseLiveLease(account.ID, identity.UserID, identity.APIKeyID, leaseID)
 			if !s.shouldFailoverLiveCreateError(account, createErr) {
 				return nil, createErr
@@ -212,12 +231,12 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 			lastErr = createErr
 			continue
 		}
+		if apiKey != nil && apiKey.IsSmartRouting() {
+			s.SettleRouteGroupForwardResult(ctx, nil, apiKey, liveModel, &OpenAIForwardResult{Model: liveModel}, false)
+		}
 
 		now := time.Now()
-		model := strings.TrimSpace(gjson.GetBytes(request.Session, "model").String())
-		if model == "" {
-			model = "gpt-live"
-		}
+		model := liveModel
 		record := &LiveCallRecord{
 			CallID:                created.CallID,
 			CallHash:              hashLiveCallID(created.CallID),

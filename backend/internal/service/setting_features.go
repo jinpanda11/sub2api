@@ -63,6 +63,19 @@ func (s *SettingService) IsPromoCodeEnabled(ctx context.Context) bool {
 	return value != "false"
 }
 
+// IsAIToolsEnabled reports whether console AI tool entries (Infinite Canvas and
+// Batch Image) are enabled. It defaults to true (opt-out).
+func (s *SettingService) IsAIToolsEnabled(ctx context.Context) (bool, error) {
+	value, err := s.settingRepo.GetValue(ctx, SettingKeyAIToolsEnabled)
+	if errors.Is(err, ErrSettingNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read ai_tools_enabled setting: %w", err)
+	}
+	return !isFalseSettingValue(value), nil
+}
+
 // IsInvitationCodeEnabled 检查是否启用邀请码注册功能
 func (s *SettingService) IsInvitationCodeEnabled(ctx context.Context) bool {
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyInvitationCodeEnabled)

@@ -592,6 +592,12 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	// 是否单账号分组在 antigravity 账号遇到 503 或模型限流预检查时才判定。
 	c.Request = c.Request.WithContext(h.gatewayService.WithSingleAntigravityAccountGroupProbe(c.Request.Context(), apiKey.GroupID))
 
+	routeBillingChecked := newKeyRouteBillingChecked(apiKey)
+	routeGroupID := int64(0)
+	if apiKey != nil && apiKey.GroupID != nil {
+		routeGroupID = *apiKey.GroupID
+	}
+
 	for {
 		excludedAccountIDs := fs.FailedAccountIDs
 		if cachedContentExclusions != nil {
@@ -650,6 +656,40 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			}
 		}
 		account := selection.Account
+		if apiKey != nil && apiKey.IsSmartRouting() {
+			nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
+			if subErr != nil {
+				releaseCompositePoolSelection(selection)
+				h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+				status, code, message, retryAfter := billingErrorDetails(subErr)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
+				}
+				googleErrorWithType(c, status, code, "", message)
+				return
+			}
+			subscription = nextSub
+		}
+		if apiKey != nil && apiKey.IsSmartRouting() && apiKey.GroupID != nil && *apiKey.GroupID != routeGroupID {
+			if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(modelName, body)); inflightErr != nil {
+				releaseCompositePoolSelection(selection)
+				h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+				status, code, message, retryAfter := billingErrorDetails(inflightErr)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
+				}
+				googleErrorWithType(c, status, code, "", message)
+				return
+			}
+			nextMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+			channelMapping = nextMapping
+			if nextMapping.Mapped {
+				modelName = nextMapping.MappedModel
+			} else {
+				modelName = reqModel
+			}
+			routeGroupID = *apiKey.GroupID
+		}
 		stickyGuard.RecordSelection(apiKey.GroupID, selection)
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), googleSecurityAuditError) {
 			return
@@ -784,6 +824,11 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			)
 		} else {
 			result, err = h.geminiCompatService.ForwardNative(requestCtx, c, account, modelName, action, stream, body)
+		}
+		if err == nil && result != nil && apiKey != nil {
+			h.gatewayService.SettleRouteGroupForwardResult(requestCtx, c, apiKey, reqModel, result)
+		} else if err != nil && result == nil {
+			h.gatewayService.RecordRouteGroupForwardFailure(requestCtx, reqModel)
 		}
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()

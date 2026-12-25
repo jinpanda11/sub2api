@@ -730,8 +730,9 @@ const flagPluginManagement = makeSidebarFlag(FeatureFlags.pluginManagement)
 const flagMCP = makeSidebarFlag(FeatureFlags.mcp)
 const flagOpsMonitoring = () => adminSettingsStore.opsMonitoringEnabled
 const flagAdminPayment = () => adminSettingsStore.paymentEnabled
-const flagBatchImageAccess = () => canUseBatchImage.value
-const flagCanvas = () => Boolean(appStore.cachedPublicSettings?.canvas_url)
+const flagAITools = makeSidebarFlag(FeatureFlags.aiTools)
+const flagBatchImageAccess = () => flagAITools() && canUseBatchImage.value
+const flagCanvas = () => flagAITools() && Boolean(appStore.cachedPublicSettings?.canvas_url)
 
 // 简易模式不显示管理员的个人区，两种布局仍使用相同的渠道入口和开关。
 function channelNavItems(): NavItem[] {
@@ -753,7 +754,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
   }
   items.push(
     { path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon },
-    { path: '/canvas', label: t('nav.infiniteCanvas'), icon: CanvasIcon, hideInSimpleMode: true, featureFlag: flagCanvas },
+    { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: CanvasIcon, hideInSimpleMode: true, featureFlag: flagCanvas },
     { path: '/batch-image', label: t('nav.batchImage'), icon: BatchImageIcon, hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
     { path: '/usage', label: t('nav.usage'), icon: ChartIcon, hideInSimpleMode: true },
     ...channelNavItems(),
@@ -989,7 +990,9 @@ watch(
 )
 
 onMounted(() => {
-  void refreshBatchImageAccess()
+  if (flagAITools()) {
+    void refreshBatchImageAccess()
+  }
   if (isAdmin.value) {
     adminSettingsStore.fetch()
   }

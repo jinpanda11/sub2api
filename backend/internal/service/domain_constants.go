@@ -578,6 +578,10 @@ const (
 	// not stop or otherwise change already loaded plugin runtimes.
 	SettingKeyPluginManagementEnabled = "plugin_management_enabled"
 
+	// SettingKeyAIToolsEnabled controls console AI tool entries (Infinite Canvas / Batch Image).
+	// Defaults to true (opt-out): only an explicit false disables the entries.
+	SettingKeyAIToolsEnabled = "ai_tools_enabled"
+
 	// SettingKeyUpstreamBillingProbeSettings stores the global enable switch and interval
 	// for probing remote Sub2API API-key billing metadata.
 	SettingKeyUpstreamBillingProbeSettings = "upstream_billing_probe_settings"

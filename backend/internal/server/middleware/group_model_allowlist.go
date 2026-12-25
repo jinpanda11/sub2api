@@ -31,12 +31,16 @@ import (
 func GroupModelAllowlist() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		apiKey, ok := GetAPIKeyFromContext(c)
-		if !ok || apiKey == nil || apiKey.Group == nil || !apiKey.Group.ModelAllowlistEnabled() {
+		if !ok || apiKey == nil {
 			c.Next()
 			return
 		}
-		if apiKey.SmartRoutingEnabled && len(apiKey.RouteGroupIDs) > 0 {
+		if apiKey.IsSmartRouting() {
 			// 智能路由会在候选分组过滤阶段按实际分组校验模型白名单。
+			c.Next()
+			return
+		}
+		if apiKey.Group == nil || !apiKey.Group.ModelAllowlistEnabled() {
 			c.Next()
 			return
 		}

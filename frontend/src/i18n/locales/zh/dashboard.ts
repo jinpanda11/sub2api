@@ -3,8 +3,8 @@ export default {
     title: '无限画布',
     subtitle: '使用 Sub2API 的 API Key 在无限画布中创作图片、视频和对话。',
     frameTitle: '无限画布工作台',
-    disabledTitle: '未配置无限画布地址',
-    disabledHint: '请在服务端配置 SERVER_CANVAS_URL（或 server.canvas_url），例如 https://canvas.xiaoqie.xyz。',
+    disabledTitle: '无限画布入口已关闭',
+    disabledHint: '服务端默认内置同源无限画布；当前入口已通过 SERVER_CANVAS_URL=off 关闭。移除该设置或恢复为 /canvas 即可重新启用。',
     connection: '连接状态',
     loading: '画布加载中...',
     ready: '画布已就绪',
@@ -36,8 +36,8 @@ export default {
     groupRequired: '请选择分组。',
     keyRequired: '请选择 API Key。',
     createSuccess: 'API Key 创建成功，已同步到画布。',
-    iframeHint: '画布请求会通过同域 /v1 反向代理到 Sub2API 网关。',
-    securityHint: '画布运行在独立子域名，仅通过 postMessage 接收所选 API Key，不会接触您的登录令牌。'
+    iframeHint: '画布默认由服务端内置托管在同源 /canvas/，请求直接走当前域名的 /v1 网关，无需独立子域名或额外反代。',
+    securityHint: '画布与主站同源提供，仅通过 postMessage 接收所选 API Key，不会主动读取或传递登录令牌。'
   },
 
   dashboard: {
@@ -195,7 +195,7 @@ export default {
     smartRoutingEmpty: '尚未添加路由分组',
     smartRoutingAddGroup: '添加分组...',
     smartRoutingAddButton: '添加分组',
-    smartRoutingHint: '请求会先跳过账号模型目录里没有该模型的分组，再按列表顺序尝试；当前组无可用调度账号时尝试下一组。',
+    smartRoutingHint: '支持绑定不同平台分组；网关按模型与协议选择适配分组，并综合倍率、成功率、缓存率和首字速度排序，当前组无可用调度账号时尝试下一组。',
     smartRoutingGroupRequired: '请至少添加一个智能路由分组',
     smartRoutingBackupShort: '备用',
     smartRoutingMoveUp: '上移',

@@ -38,6 +38,34 @@ type apiKeyCache struct {
 	rdb *redis.Client
 }
 
+var _ service.RouteGroupBindingInvalidator = (*apiKeyCache)(nil)
+
+// DeleteRouteGroupsByAPIKey removes all session→group route bindings for one API
+// key. Bindings are keyed route_group:{apiKeyID}:{modelHash}:{sessionHash}; the
+// SCAN pattern matches only that key's bindings.
+func (c *apiKeyCache) DeleteRouteGroupsByAPIKey(ctx context.Context, apiKeyID int64) error {
+	if c == nil || c.rdb == nil || apiKeyID <= 0 {
+		return nil
+	}
+	prefix := fmt.Sprintf("%s%d:", routeGroupPrefix, apiKeyID)
+	var cursor uint64
+	for {
+		keys, next, err := c.rdb.Scan(ctx, cursor, prefix+"*", 200).Result()
+		if err != nil {
+			return err
+		}
+		if len(keys) > 0 {
+			if err := c.rdb.Del(ctx, keys...).Err(); err != nil {
+				return err
+			}
+		}
+		cursor = next
+		if cursor == 0 {
+			return nil
+		}
+	}
+}
+
 func NewAPIKeyCache(rdb *redis.Client) service.APIKeyCache {
 	return &apiKeyCache{rdb: rdb}
 }

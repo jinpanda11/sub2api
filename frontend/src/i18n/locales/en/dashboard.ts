@@ -3,8 +3,8 @@ export default {
     title: 'Infinite Canvas',
     subtitle: 'Use your Sub2API API key in Infinite Canvas for image, video and chat creation.',
     frameTitle: 'Infinite Canvas Workbench',
-    disabledTitle: 'Infinite Canvas URL is not configured',
-    disabledHint: 'Configure SERVER_CANVAS_URL (or server.canvas_url) on the server, for example https://canvas.xiaoqie.xyz.',
+    disabledTitle: 'Infinite Canvas is disabled',
+    disabledHint: 'Infinite Canvas is bundled on the same origin by default; this entry is disabled by SERVER_CANVAS_URL=off. Remove that setting or set it back to /canvas to enable it again.',
     connection: 'Connection',
     loading: 'Loading canvas...',
     ready: 'Canvas ready',
@@ -36,8 +36,8 @@ export default {
     groupRequired: 'Please select a group.',
     keyRequired: 'Please select an API key.',
     createSuccess: 'API key created and synced to the canvas.',
-    iframeHint: 'Canvas requests are reverse-proxied to the Sub2API gateway through same-origin /v1.',
-    securityHint: 'The canvas runs on an isolated subdomain and receives only the selected API key via postMessage; it never receives your login token.'
+    iframeHint: 'Infinite Canvas is bundled and served on the same origin at /canvas/, so requests go directly to the current domain /v1 gateway without an extra subdomain or proxy.',
+    securityHint: 'The canvas is served on the same origin and receives only the selected API key via postMessage; it does not actively read or forward your login token.'
   },
 
   dashboard: {
@@ -195,7 +195,7 @@ export default {
     smartRoutingEmpty: 'No route groups added yet',
     smartRoutingAddGroup: 'Add group...',
     smartRoutingAddButton: 'Add group',
-    smartRoutingHint: 'Requests skip groups whose accounts do not list the requested model, then try groups in order; if the current group has no schedulable account, the next group is tried.',
+    smartRoutingHint: 'Bind groups across platforms; the gateway matches each model/protocol to a compatible group and ranks by rate, success rate, cache rate and TTFT, falling back when the current group has no schedulable account.',
     smartRoutingGroupRequired: 'Please add at least one smart routing group',
     smartRoutingBackupShort: 'backup',
     smartRoutingMoveUp: 'Move up',

@@ -517,6 +517,20 @@ func (s *ChannelMonitorV2Service) Models(ctx context.Context, filter ChannelMoni
 	return list, nil
 }
 
+// RouteQualityRows loads group x model quality metrics for smart-routing snapshots.
+// This local implementation reuses the existing matrix query and is cached by the
+// caller's GroupRouteQualityCache (2 minute TTL), so it never runs on the hot path.
+func (s *ChannelMonitorV2Service) RouteQualityRows(ctx context.Context, filter ChannelMonitorV2Filter) ([]ChannelMonitorV2MatrixRow, error) {
+	matrix, err := s.Matrix(ctx, filter, ChannelMonitorV2GroupByPlatformGroupModel, true)
+	if err != nil {
+		return nil, err
+	}
+	if matrix == nil {
+		return []ChannelMonitorV2MatrixRow{}, nil
+	}
+	return matrix.Items, nil
+}
+
 func (s *ChannelMonitorV2Service) Matrix(ctx context.Context, filter ChannelMonitorV2Filter, groupBy ChannelMonitorV2GroupBy, admin bool) (*ChannelMonitorV2Matrix, error) {
 	if !groupBy.Valid() {
 		return nil, fmt.Errorf("%w: %s", ErrChannelMonitorV2InvalidGroupBy, groupBy)

@@ -1288,6 +1288,7 @@ func (s *adminServiceImpl) deleteGroup(ctx context.Context, id int64, requireEmp
 			s.authCacheInvalidator.InvalidateAuthCacheByKey(ctx, key)
 		}
 	}
+	s.invalidateRouteGroupBindingsByGroup(ctx, id)
 
 	return nil
 }
@@ -1467,6 +1468,7 @@ func (s *adminServiceImpl) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID i
 			if s.authCacheInvalidator != nil {
 				s.authCacheInvalidator.InvalidateAuthCacheByKey(ctx, apiKey.Key)
 			}
+			s.invalidateRouteGroupBindingsByKey(ctx, apiKey.ID)
 
 			result.APIKey = apiKey
 			return result, nil
@@ -1482,6 +1484,7 @@ func (s *adminServiceImpl) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID i
 	if s.authCacheInvalidator != nil {
 		s.authCacheInvalidator.InvalidateAuthCacheByKey(ctx, apiKey.Key)
 	}
+	s.invalidateRouteGroupBindingsByKey(ctx, apiKey.ID)
 
 	result.APIKey = apiKey
 	return result, nil
@@ -1572,6 +1575,7 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 			}
 		}
 	}
+	s.invalidateRouteGroupBindingsByUser(ctx, userID)
 
 	return &ReplaceUserGroupResult{MigratedKeys: migrated}, nil
 }

@@ -251,6 +251,11 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		fs = NewFailoverState(h.maxAccountSwitchesGemini, false)
 	}
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
+	routeBillingChecked := newKeyRouteBillingChecked(apiKey)
+	routeMappingGroupID := int64(0)
+	if apiKey != nil && apiKey.GroupID != nil {
+		routeMappingGroupID = *apiKey.GroupID
+	}
 	schedAPIKey := apiKey
 	schedChannelMapping := channelMapping
 	schedReqModel := reqModel
@@ -323,6 +328,46 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		var switchedGroup bool
 		schedAPIKey, requestCtx, schedChannelMapping, schedReqModel, isPoolRequest, poolDenials, switchedGroup = h.syncSelectionEffectiveGroup(
 			c, apiKey, schedAPIKey, requestCtx, schedChannelMapping, reqModel, schedReqModel, isPoolRequest, poolDenials, selection)
+		if apiKey != nil && apiKey.IsSmartRouting() {
+			nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
+			if subErr != nil {
+				releaseCompositePoolSelection(selection)
+				h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
+				status, code, message, retryAfter := billingErrorDetails(subErr)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
+				}
+				if streamStarted {
+					h.handleStreamingAwareError(c, status, code, message, true)
+				} else {
+					h.responsesErrorResponse(c, status, code, message)
+				}
+				return
+			}
+			subscription = nextSub
+			requestCtx = c.Request.Context()
+		}
+		if apiKey != nil && apiKey.IsSmartRouting() && apiKey.GroupID != nil && *apiKey.GroupID != routeMappingGroupID {
+			if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body)); inflightErr != nil {
+				releaseCompositePoolSelection(selection)
+				h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
+				status, code, message, retryAfter := billingErrorDetails(inflightErr)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
+				}
+				if streamStarted {
+					h.handleStreamingAwareError(c, status, code, message, true)
+				} else {
+					h.responsesErrorResponse(c, status, code, message)
+				}
+				return
+			}
+			requestCtx = c.Request.Context()
+			nextMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+			channelMapping = nextMapping
+			schedChannelMapping = nextMapping
+			routeMappingGroupID = *apiKey.GroupID
+		}
 		if switchedGroup && compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) {
 			// 跨组降级进入 composite 组（单目标或账号池）前从未做过 previous_response_id 租户校验，
 			// 绝不允许把未校验的 previous_response_id 委派到共享 OpenAI 账号。
@@ -549,6 +594,11 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			err = delegateErr
 		} else {
 			result, err = h.gatewayService.ForwardAsResponses(attemptCtx, c, account, forwardBody, parsedReq)
+		}
+		if err == nil && result != nil && schedAPIKey != nil {
+			h.gatewayService.SettleRouteGroupForwardResult(attemptCtx, c, schedAPIKey, reqModel, result)
+		} else if err != nil && result == nil {
+			h.gatewayService.RecordRouteGroupForwardFailure(attemptCtx, reqModel)
 		}
 		nonStreamDrain.noteForward(account, result, err)
 

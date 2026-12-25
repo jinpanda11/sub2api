@@ -285,6 +285,7 @@ export interface PublicSettings {
   model_plaza_enabled: boolean
   model_plaza_require_auth: boolean
   plugin_management_enabled: boolean
+  ai_tools_enabled?: boolean
   service_quota_enabled: boolean
   affiliate_enabled: boolean
   allow_user_view_error_requests?: boolean
@@ -760,6 +761,9 @@ export interface ApiKey {
   group_id: number | null
   smart_routing_enabled: boolean
   route_group_ids: number[]
+  route_mode?: 'none' | 'single' | 'smart'
+  route_group_count?: number
+  is_smart_routing?: boolean
   status: 'active' | 'inactive' | 'quota_exhausted' | 'expired'
   ip_whitelist: string[]
   ip_blacklist: string[]

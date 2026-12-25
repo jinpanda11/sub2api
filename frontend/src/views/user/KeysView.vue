@@ -628,8 +628,8 @@
                 {{ t('keys.smartRoutingEmpty') }}
               </div>
               <div
-                v-for="(group, index) in smartRouteGroups"
-                :key="group.value"
+                v-for="(entry, index) in smartRouteGroups"
+                :key="entry.group.value"
                 class="flex items-center justify-between gap-2 rounded-lg border border-gray-200 bg-gray-50/60 px-2 py-2 dark:border-dark-600 dark:bg-dark-800/60"
               >
                 <div class="flex min-w-0 items-center gap-1.5">
@@ -637,15 +637,15 @@
                     {{ smartRoutePriorityLabel(index) }}
                   </span>
                   <GroupBadge
-                    :name="group.label"
-                    :platform="group.platform"
-                    :subscription-type="group.subscriptionType"
-                    :rate-multiplier="group.rate"
-                    :user-rate-multiplier="group.userRate"
-                    :peak-rate-enabled="group.peakRateEnabled"
-                    :peak-start="group.peakStart"
-                    :peak-end="group.peakEnd"
-                    :peak-rate-multiplier="group.peakRateMultiplier"
+                    :name="entry.group.label"
+                    :platform="entry.group.platform"
+                    :subscription-type="entry.group.subscriptionType"
+                    :rate-multiplier="entry.group.rate"
+                    :user-rate-multiplier="entry.group.userRate"
+                    :peak-rate-enabled="entry.group.peakRateEnabled"
+                    :peak-start="entry.group.peakStart"
+                    :peak-end="entry.group.peakEnd"
+                    :peak-rate-multiplier="entry.group.peakRateMultiplier"
                   />
                 </div>
                 <div class="flex shrink-0 items-center gap-1">
@@ -654,20 +654,20 @@
                     class="rounded px-1.5 py-0.5 text-xs text-gray-500 hover:bg-gray-200 disabled:opacity-30 dark:hover:bg-dark-700"
                     :disabled="index === 0"
                     :aria-label="t('keys.smartRoutingMoveUp')"
-                    @click="moveSmartRouteGroup(index, -1)"
+                    @click="moveSmartRouteGroup(entry.rawIndex, -1)"
                   >↑</button>
                   <button
                     type="button"
                     class="rounded px-1.5 py-0.5 text-xs text-gray-500 hover:bg-gray-200 disabled:opacity-30 dark:hover:bg-dark-700"
                     :disabled="index === smartRouteGroups.length - 1"
                     :aria-label="t('keys.smartRoutingMoveDown')"
-                    @click="moveSmartRouteGroup(index, 1)"
+                    @click="moveSmartRouteGroup(entry.rawIndex, 1)"
                   >↓</button>
                   <button
                     type="button"
                     class="rounded px-1.5 py-0.5 text-xs text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10"
                     :aria-label="t('keys.smartRoutingRemove')"
-                    @click="removeSmartRouteGroup(index)"
+                    @click="removeSmartRouteGroup(entry.rawIndex)"
                   >×</button>
                 </div>
               </div>
@@ -1672,16 +1672,16 @@ const formGroupOptions = computed(() => showEditModal.value
 
 const smartRouteAddGroupId = ref<number | null>(null)
 const smartRouteGroups = computed(() =>
-  formData.value.route_group_ids
-    .map((id) => groupOptions.value.find((opt) => opt.value === id))
-    .filter((opt): opt is NonNullable<typeof opt> => !!opt)
+  formData.value.route_group_ids.reduce<Array<{ group: GroupOption; rawIndex: number }>>((entries, id, rawIndex) => {
+    const group = groupOptions.value.find((opt) => opt.value === id)
+    if (group) {
+      entries.push({ group, rawIndex })
+    }
+    return entries
+  }, [])
 )
-const smartRoutePlatform = computed(() => smartRouteGroups.value[0]?.platform ?? null)
 const availableSmartRouteGroups = computed(() =>
-  groupOptions.value.filter((group) =>
-    !formData.value.route_group_ids.includes(group.value) &&
-    (!smartRoutePlatform.value || group.platform === smartRoutePlatform.value)
-  )
+  groupOptions.value.filter((group) => !formData.value.route_group_ids.includes(group.value))
 )
 const smartRoutePriorityLabel = (index: number) =>
   index === 0 ? t('keys.smartRoutingPrimary') : t('keys.smartRoutingBackup', { n: index })
@@ -1706,6 +1706,12 @@ const toggleSmartRouting = () => {
     }
   } else if (formData.value.route_group_ids.length > 0) {
     formData.value.group_id = formData.value.route_group_ids[0] ?? null
+  }
+  if (!showEditModal.value) {
+    const currentGroup = groupOptions.value.find((group) => group.value === formData.value.group_id)
+    if (currentGroup) {
+      createProvider.value = getKeyGroupProvider(currentGroup.platform)
+    }
   }
   smartRouteAddGroupId.value = null
   syncSmartRoutePrimary()
@@ -1737,11 +1743,13 @@ const moveSmartRouteGroup = (index: number, delta: number) => {
 const selectCreateProvider = (provider: KeyGroupProvider) => {
   if (createProvider.value === provider) return
   createProvider.value = provider
-  formData.value.group_id = null
-  if (formData.value.smart_routing_enabled) {
-    formData.value.route_group_ids = []
-  }
   smartRouteAddGroupId.value = null
+  if (formData.value.smart_routing_enabled) {
+    // Smart routing can bind groups across platforms; switching the provider tab
+    // only affects the single-group dropdown and must not clear route candidates.
+    return
+  }
+  formData.value.group_id = null
 }
 
 // Also handles groups arriving after the create dialog has already opened.
@@ -1750,7 +1758,7 @@ watch([showCreateModal, createProviderOptions], ([isOpen, providers], [wasOpen])
   if (!wasOpen || !providers.some((provider) => provider.value === createProvider.value && provider.count > 0)) {
     selectCreateProvider(providers.find((provider) => provider.count > 0)?.value ?? 'anthropic')
   }
-  if (!formGroupOptions.value.some((group) => group.value === formData.value.group_id)) {
+  if (!formData.value.smart_routing_enabled && !formGroupOptions.value.some((group) => group.value === formData.value.group_id)) {
     formData.value.group_id = null
   }
 })

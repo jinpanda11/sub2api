@@ -220,6 +220,11 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		fs = NewFailoverState(h.maxAccountSwitchesGemini, false)
 	}
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
+	routeBillingChecked := newKeyRouteBillingChecked(apiKey)
+	routeMappingGroupID := int64(0)
+	if apiKey != nil && apiKey.GroupID != nil {
+		routeMappingGroupID = *apiKey.GroupID
+	}
 	schedAPIKey := apiKey
 	schedChannelMapping := channelMapping
 	schedReqModel := reqModel
@@ -293,6 +298,47 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		var nextCtx context.Context
 		schedAPIKey, nextCtx, schedChannelMapping, schedReqModel, isPoolRequest, poolDenials, switchedGroup = h.syncSelectionEffectiveGroup(
 			c, apiKey, schedAPIKey, c.Request.Context(), schedChannelMapping, reqModel, schedReqModel, isPoolRequest, poolDenials, selection)
+		if apiKey != nil && apiKey.IsSmartRouting() {
+			nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
+			if subErr != nil {
+				releaseCompositePoolSelection(selection)
+				h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
+				status, code, message, retryAfter := billingErrorDetails(subErr)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
+				}
+				streamAwareWrite := func(cc *gin.Context, st int, cde, msg string) {
+					if streamStarted {
+						h.handleStreamingAwareError(cc, st, cde, msg, true)
+						return
+					}
+					h.chatCompletionsErrorResponse(cc, st, cde, msg)
+				}
+				streamAwareWrite(c, status, code, message)
+				return
+			}
+			subscription = nextSub
+		}
+		if apiKey != nil && apiKey.IsSmartRouting() && apiKey.GroupID != nil && *apiKey.GroupID != routeMappingGroupID {
+			if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body)); inflightErr != nil {
+				releaseCompositePoolSelection(selection)
+				h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
+				status, code, message, retryAfter := billingErrorDetails(inflightErr)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
+				}
+				if streamStarted {
+					h.handleStreamingAwareError(c, status, code, message, true)
+				} else {
+					h.chatCompletionsErrorResponse(c, status, code, message)
+				}
+				return
+			}
+			nextMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+			channelMapping = nextMapping
+			schedChannelMapping = nextMapping
+			routeMappingGroupID = *apiKey.GroupID
+		}
 		if switchedGroup && compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) && poolPromptCacheKey == "" && h.openAIGatewayService != nil {
 			poolPromptCacheKey = h.openAIGatewayService.ExtractSessionID(c, body)
 		}
@@ -488,6 +534,11 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			err = delegateErr
 		} else {
 			result, err = h.gatewayService.ForwardAsChatCompletions(attemptCtx, c, account, forwardBody, parsedReq)
+		}
+		if err == nil && result != nil && schedAPIKey != nil {
+			h.gatewayService.SettleRouteGroupForwardResult(attemptCtx, c, schedAPIKey, reqModel, result)
+		} else if err != nil && result == nil {
+			h.gatewayService.RecordRouteGroupForwardFailure(attemptCtx, reqModel)
 		}
 		nonStreamDrain.noteForward(account, result, err)
 

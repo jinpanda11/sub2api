@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -113,14 +114,46 @@ func (h *OpenAIGatewayHandler) Live(c *gin.Context) {
 	defer userRelease()
 
 	identity := liveCallIdentity(c, apiKey, subject.UserID, subscription)
+	liveSubID := int64(0)
+	if subscription != nil {
+		liveSubID = subscription.ID
+		identity.SubscriptionID = &liveSubID
+	}
+	routeBillingChecked := newKeyRouteBillingChecked(apiKey)
+	var routeBillingErr error
+	selectionHook := func(hookCtx context.Context, key *service.APIKey) error {
+		if key == nil || !key.IsSmartRouting() {
+			return nil
+		}
+		nextSub, syncErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, key, subscription, routeBillingChecked)
+		if syncErr != nil {
+			routeBillingErr = syncErr
+			return syncErr
+		}
+		subscription = nextSub
+		if nextSub != nil {
+			liveSubID = nextSub.ID
+		} else {
+			liveSubID = 0
+		}
+		return nil
+	}
 	liveCtx := service.WithAccountModerationHook(c.Request.Context(), func(accountID int64) error {
 		if d := checkSelectedAccountModeration(c, accountID); d != nil && !d.AllowNextStage {
 			return &accountModerationBlockedError{decision: d}
 		}
 		return nil
 	})
-	created, err := h.gatewayService.CreateLiveCall(liveCtx, request, identity, subject.Concurrency)
+	created, err := h.gatewayService.CreateLiveCall(liveCtx, request, identity, subject.Concurrency, selectionHook)
 	if err != nil {
+		if routeBillingErr != nil {
+			status, code, message, retryAfter := billingErrorDetails(routeBillingErr)
+			if retryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(retryAfter))
+			}
+			h.errorResponse(c, status, code, message)
+			return
+		}
 		var modBlocked *accountModerationBlockedError
 		if errors.As(err, &modBlocked) && modBlocked.decision != nil {
 			h.openAISecurityAuditError(c, modBlocked.decision)

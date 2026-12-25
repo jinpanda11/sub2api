@@ -58,6 +58,15 @@ func gatewayTokenRequestBillingGroupFromContext(ctx context.Context) *Group {
 	if ctx == nil {
 		return nil
 	}
+	// Smart routing uses the route group that actually served the request as the
+	// billing group; the entry group is only a request-start fallback. Contexts
+	// derived with ContextWithAPIKeyRoute carry that group as ctxkey.Group.
+	if holder := requestAPIKeyHolderFromContext(ctx); holder != nil && holder.apiKey != nil &&
+		holder.apiKey.IsSmartRouting() {
+		if group, _ := ctx.Value(ctxkey.Group).(*Group); IsGroupContextValid(group) {
+			return group
+		}
+	}
 	group, _ := ctx.Value(gatewayTokenRequestBillingGroupCtxKey{}).(*Group)
 	if IsGroupContextValid(group) {
 		return group

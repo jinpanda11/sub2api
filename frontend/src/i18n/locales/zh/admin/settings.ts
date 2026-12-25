@@ -76,6 +76,12 @@ export default {
           enabled: '显示插件管理菜单',
           enabledHint: '关闭后仅隐藏侧边栏菜单；已加载或正在运行的插件不会因此停止。',
         },
+        aiTools: {
+          title: 'AI 工具',
+          description: '控制控制台中的 AI 工具入口（无限画布、批量生图）。默认开启。',
+          enabled: '启用 AI 工具',
+          enabledHint: '关闭后将隐藏侧边栏与仪表盘中的无限画布和批量生图入口，并拦截直接访问对应页面。',
+        },
         riskControl: {
           title: '风控中心',
           description: '启用内容审计菜单和全端点请求审核入口。默认关闭。',

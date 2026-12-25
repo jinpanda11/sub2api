@@ -197,7 +197,16 @@ const errorMessage = ref('')
 const statusMessage = ref('')
 let pendingConfigureKeyId: number | null = null
 
-const canvasUrl = computed(() => (appStore.cachedPublicSettings?.canvas_url || '').trim().replace(/\/+$/, ''))
+const rawCanvasUrl = computed(() => (appStore.cachedPublicSettings?.canvas_url || '').trim())
+const canvasUrl = computed(() => {
+  const raw = rawCanvasUrl.value
+  if (!raw) return ''
+  try {
+    return new URL(raw, window.location.origin).href.replace(/\/+$/, '')
+  } catch {
+    return ''
+  }
+})
 const iframeSrc = computed(() => (canvasUrl.value ? `${canvasUrl.value}/` : ''))
 const canvasOrigin = computed(() => {
   if (!canvasUrl.value) return ''
@@ -206,6 +215,11 @@ const canvasOrigin = computed(() => {
   } catch {
     return ''
   }
+})
+// 内置画布与主站同源，网关地址使用当前页面 origin；外部画布地址保持按自身 origin 反代 /v1。
+const canvasGatewayBaseUrl = computed(() => {
+  if (!canvasUrl.value) return ''
+  return canvasOrigin.value === window.location.origin ? window.location.origin : canvasUrl.value
 })
 const selectedKey = computed(() => keys.value.find((key) => key.id === selectedKeyId.value) || null)
 const connectionLabel = computed(() => {
@@ -262,7 +276,7 @@ const sendConfigure = (key: ApiKey) => {
   iframeRef.value.contentWindow.postMessage(
     {
       type: 'sub2api:configure',
-      baseUrl: canvasUrl.value,
+      baseUrl: canvasGatewayBaseUrl.value,
       apiKey: key.key,
       keyId: key.id,
       keyName: key.name
