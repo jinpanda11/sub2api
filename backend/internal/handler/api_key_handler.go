@@ -36,6 +36,7 @@ type CreateAPIKeyRequest struct {
 	GroupID             *int64   `json:"group_id"` // nullable
 	SmartRoutingEnabled bool     `json:"smart_routing_enabled"`
 	RouteGroupIDs       []int64  `json:"route_group_ids"`
+	GroupIDs            []int64  `json:"group_ids"`       // route_group_ids 的别名
 	CustomKey           *string  `json:"custom_key"`      // 可选的自定义key
 	IPWhitelist         []string `json:"ip_whitelist"`    // IP 白名单
 	IPBlacklist         []string `json:"ip_blacklist"`    // IP 黑名单
@@ -54,6 +55,7 @@ type UpdateAPIKeyRequest struct {
 	GroupID             *int64    `json:"group_id"`
 	SmartRoutingEnabled *bool     `json:"smart_routing_enabled"`
 	RouteGroupIDs       *[]int64  `json:"route_group_ids"`
+	GroupIDs            *[]int64  `json:"group_ids"` // route_group_ids 的别名
 	Status              string    `json:"status" binding:"omitempty,oneof=active inactive"`
 	IPWhitelist         *[]string `json:"ip_whitelist"` // IP 白名单（nil 不修改，空数组清空）
 	IPBlacklist         *[]string `json:"ip_blacklist"` // IP 黑名单（nil 不修改，空数组清空）
@@ -205,6 +207,7 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 		GroupID:             req.GroupID,
 		SmartRoutingEnabled: req.SmartRoutingEnabled,
 		RouteGroupIDs:       req.RouteGroupIDs,
+		GroupIDs:            req.GroupIDs,
 		CustomKey:           req.CustomKey,
 		IPWhitelist:         req.IPWhitelist,
 		IPBlacklist:         req.IPBlacklist,
@@ -260,6 +263,7 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 	svcReq := service.UpdateAPIKeyRequest{
 		SmartRoutingEnabled: req.SmartRoutingEnabled,
 		RouteGroupIDs:       req.RouteGroupIDs,
+		GroupIDs:            req.GroupIDs,
 		IPWhitelist:         req.IPWhitelist,
 		IPBlacklist:         req.IPBlacklist,
 		Quota:               req.Quota,
