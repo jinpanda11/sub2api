@@ -135,8 +135,7 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 		return
 	}
 	if apiKey != nil && apiKey.IsSmartRouting() {
-		nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
-		if subErr != nil {
+		if _, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked); subErr != nil {
 			status, code, message, retryAfter := billingErrorDetails(subErr)
 			if retryAfter > 0 {
 				c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -144,7 +143,6 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 			h.errorResponse(c, status, code, message)
 			return
 		}
-		subscription = nextSub
 		if apiKey.GroupID != nil && *apiKey.GroupID != routeGroupID {
 			channelMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
 			if compositePoolAttemptPolicyApplies(c, apiKey) {
@@ -156,7 +154,6 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 				routingModel = channelMapping.MappedModel
 				forwardBody = h.gatewayService.ReplaceModelInBody(body, routingModel)
 			}
-			routeGroupID = *apiKey.GroupID
 		}
 	}
 	setOpsSelectedAccount(c, account.ID, account.Platform)
@@ -358,8 +355,7 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 		return
 	}
 	if apiKey != nil && apiKey.IsSmartRouting() {
-		nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
-		if subErr != nil {
+		if _, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked); subErr != nil {
 			status, code, message, retryAfter := billingErrorDetails(subErr)
 			if retryAfter > 0 {
 				c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -367,14 +363,12 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 			h.anthropicErrorResponse(c, status, code, message)
 			return
 		}
-		subscription = nextSub
 		if apiKey.GroupID != nil && *apiKey.GroupID != routeGroupID {
 			channelMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
 			if compositePoolAttemptPolicyApplies(c, apiKey) {
 				channelMapping = service.ChannelMappingResult{MappedModel: reqModel}
 			}
 			preferredMappedModel = resolveOpenAIMessagesDispatchMappedModel(c, apiKey, reqModel)
-			routeGroupID = *apiKey.GroupID
 		}
 	}
 	setOpsSelectedAccount(c, account.ID, account.Platform)

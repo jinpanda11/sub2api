@@ -165,12 +165,12 @@ func serveInfiniteCanvasNotInstalled(c *gin.Context) {
 }
 
 func openInfiniteCanvasStaticDir(dir string) (fs.FS, bool) {
-	info, err := os.Stat(dir)
+	info, err := os.Stat(dir) //nolint:gosec // G703: dir is server-configured static/embedded asset path, not request input
 	if err != nil || !info.IsDir() {
 		return nil, false
 	}
 	index := filepath.Join(dir, "index.html")
-	if st, err := os.Stat(index); err != nil || st.IsDir() {
+	if st, err := os.Stat(index); err != nil || st.IsDir() { //nolint:gosec // G703: index path derives from the same server-configured static dir
 		return nil, false
 	}
 	return os.DirFS(dir), true

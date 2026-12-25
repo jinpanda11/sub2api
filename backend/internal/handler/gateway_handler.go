@@ -2685,8 +2685,7 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	setOpsSelectedAccount(c, account.ID, account.Platform)
 
 	if apiKey != nil && apiKey.IsSmartRouting() {
-		nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
-		if subErr != nil {
+		if _, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked); subErr != nil {
 			h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
 			status, code, message, retryAfter := billingErrorDetails(subErr)
 			if retryAfter > 0 {
@@ -2695,7 +2694,6 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 			h.errorResponse(c, status, code, message)
 			return
 		}
-		subscription = nextSub
 	}
 
 	// 转发请求（不记录使用量）

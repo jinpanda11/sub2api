@@ -329,18 +329,6 @@ func routeGroupComparableByRate(group *Group, model string, userSubsiteID *int64
 		groupAllowsRequestedModel(group, model)
 }
 
-// routeCostTerms scores price: the cheapest comparable group gets 1 and a group that
-// costs k times as much gets 1/k; when a free group competes with paid groups, paid
-// groups are discounted by routePaidVsFreeFactor so free strictly leads. With fewer
-// than two comparable groups there is nothing to compare and everyone stays neutral.
-func routeCostTerms(groupIDs []int64, groups map[int64]*Group, rates map[int64]float64, model string, userSubsiteIDs ...*int64) map[int64]float64 {
-	var userSubsiteID *int64
-	if len(userSubsiteIDs) > 0 {
-		userSubsiteID = userSubsiteIDs[0]
-	}
-	return routeCostTermsWithExcluded(groupIDs, groups, rates, model, nil, userSubsiteID)
-}
-
 // routeCostTermsWithExcluded excludes failing/cooling groups from setting the
 // price baseline unless every comparable group is excluded, so a cheap broken
 // group does not compress the price spread among healthy alternatives.
@@ -547,28 +535,6 @@ func moveGroupToFront(ids []int64, id int64) []int64 {
 		}
 	}
 	return out
-}
-
-type routeSessionContextKey struct{}
-
-// withRouteSessionHash carries the client's session hash down to group selection;
-// the OpenAI-compatible entry points derive it before selection starts.
-func withRouteSessionHash(ctx context.Context, sessionHash string) context.Context {
-	if sessionHash == "" {
-		return ctx
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, routeSessionContextKey{}, sessionHash)
-}
-
-func routeSessionHashFromContext(ctx context.Context) string {
-	if ctx == nil {
-		return ""
-	}
-	hash, _ := ctx.Value(routeSessionContextKey{}).(string)
-	return hash
 }
 
 // routeGroupLookup is the cheap group lookup planning uses: the key's own group when

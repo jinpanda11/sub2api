@@ -121,25 +121,25 @@ func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context
 			skips.add("group_unavailable")
 			continue
 		}
-			if !groupUsableForRequest(group, targetPlatform, requestedModel) {
-				skips.add("group_filtered")
-				continue
-			}
-			if !routeGroupAllowedForSmartFailover(ctx, group) {
-				skips.add("composite_unsupported")
-				continue
-			}
-			routed := cloneAPIKeyWithGroupID(apiKey, group)
-			if !apiKeyRouteGroupAllowed(routed) {
-				skips.add("unauthorized")
-				continue
-			}
-			if !routeGroupSubscriptionUsable(ctx, s.userSubRepo, routed, group) {
-				skips.add("subscription_invalid")
-				continue
-			}
-			routeCtx := ContextWithAPIKeyRoute(ctx, routed)
-			account, err := s.selectAccountForModelWithExclusionsSingleGroup(routeCtx, routed.GroupID, sessionHash, requestedModel, excludedIDs)
+		if !groupUsableForRequest(group, targetPlatform, requestedModel) {
+			skips.add("group_filtered")
+			continue
+		}
+		if !routeGroupAllowedForSmartFailover(ctx, group) {
+			skips.add("composite_unsupported")
+			continue
+		}
+		routed := cloneAPIKeyWithGroupID(apiKey, group)
+		if !apiKeyRouteGroupAllowed(routed) {
+			skips.add("unauthorized")
+			continue
+		}
+		if !routeGroupSubscriptionUsable(ctx, s.userSubRepo, routed, group) {
+			skips.add("subscription_invalid")
+			continue
+		}
+		routeCtx := ContextWithAPIKeyRoute(ctx, routed)
+		account, err := s.selectAccountForModelWithExclusionsSingleGroup(routeCtx, routed.GroupID, sessionHash, requestedModel, excludedIDs)
 		recordRouteSelectionHealth(plan, sourceGroupID, requestedModel, err)
 		if err == nil {
 			plan.releaseUnusedProbes(sourceGroupID)
@@ -188,25 +188,25 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 			skips.add("group_unavailable")
 			continue
 		}
-			if !groupUsableForRequest(group, targetPlatform, requestedModel) {
-				skips.add("group_filtered")
-				continue
-			}
-			if !routeGroupAllowedForSmartFailover(ctx, group) {
-				skips.add("composite_unsupported")
-				continue
-			}
-			routed := cloneAPIKeyWithGroupID(apiKey, group)
-			if !apiKeyRouteGroupAllowed(routed) {
-				skips.add("unauthorized")
-				continue
-			}
-			if !routeGroupSubscriptionUsable(ctx, s.userSubRepo, routed, group) {
-				skips.add("subscription_invalid")
-				continue
-			}
-			routeCtx := ContextWithAPIKeyRoute(ctx, routed)
-			result, err := s.selectAccountWithLoadAwarenessSingleGroup(routeCtx, routed.GroupID, sessionHash, requestedModel, excludedIDs, metadataUserID, sub2apiUserID)
+		if !groupUsableForRequest(group, targetPlatform, requestedModel) {
+			skips.add("group_filtered")
+			continue
+		}
+		if !routeGroupAllowedForSmartFailover(ctx, group) {
+			skips.add("composite_unsupported")
+			continue
+		}
+		routed := cloneAPIKeyWithGroupID(apiKey, group)
+		if !apiKeyRouteGroupAllowed(routed) {
+			skips.add("unauthorized")
+			continue
+		}
+		if !routeGroupSubscriptionUsable(ctx, s.userSubRepo, routed, group) {
+			skips.add("subscription_invalid")
+			continue
+		}
+		routeCtx := ContextWithAPIKeyRoute(ctx, routed)
+		result, err := s.selectAccountWithLoadAwarenessSingleGroup(routeCtx, routed.GroupID, sessionHash, requestedModel, excludedIDs, metadataUserID, sub2apiUserID)
 		recordRouteSelectionHealth(plan, sourceGroupID, requestedModel, err)
 		if err == nil {
 			plan.releaseUnusedProbes(sourceGroupID)
@@ -262,7 +262,7 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForCapability(
 		return selection, decision, err
 	}
 	plan := routePlanForAPIKey(ctx, apiKey, sessionHash, requestedModel, s.routeGroupDeps(ctx, apiKey))
-	basePlatform := PlatformOpenAI
+	var basePlatform string
 	if len(platformOverride) > 0 && strings.TrimSpace(platformOverride[0]) != "" {
 		basePlatform = platformOverride[0]
 	} else {
@@ -277,15 +277,15 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForCapability(
 			skips.add("group_unavailable")
 			continue
 		}
-			if !groupUsableForRequest(group, basePlatform, requestedModel) {
-				skips.add("group_filtered")
-				continue
-			}
-			if !routeGroupAllowedForSmartFailover(ctx, group) {
-				skips.add("composite_unsupported")
-				continue
-			}
-			routed := cloneAPIKeyWithGroupID(apiKey, group)
+		if !groupUsableForRequest(group, basePlatform, requestedModel) {
+			skips.add("group_filtered")
+			continue
+		}
+		if !routeGroupAllowedForSmartFailover(ctx, group) {
+			skips.add("composite_unsupported")
+			continue
+		}
+		routed := cloneAPIKeyWithGroupID(apiKey, group)
 		if !apiKeyRouteGroupAllowed(routed) {
 			skips.add("unauthorized")
 			continue
@@ -358,25 +358,25 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForImages(
 			skips.add("group_unavailable")
 			continue
 		}
-			if !groupUsableForRequest(group, targetPlatform, requestedModel) {
-				skips.add("group_filtered")
-				continue
-			}
-			if !routeGroupAllowedForSmartFailover(ctx, group) {
-				skips.add("composite_unsupported")
-				continue
-			}
-			routed := cloneAPIKeyWithGroupID(apiKey, group)
-			if !apiKeyRouteGroupAllowed(routed) {
-				skips.add("unauthorized")
-				continue
-			}
-			if !routeGroupSubscriptionUsable(ctx, s.userSubRepo, routed, group) {
-				skips.add("subscription_invalid")
-				continue
-			}
-			routeCtx := ContextWithAPIKeyRoute(ctx, routed)
-			selection, decision, err := s.selectAccountWithSchedulerForImagesSingleGroup(routeCtx, routed.GroupID, sessionHash, requestedModel, excludedIDs, requiredCapability)
+		if !groupUsableForRequest(group, targetPlatform, requestedModel) {
+			skips.add("group_filtered")
+			continue
+		}
+		if !routeGroupAllowedForSmartFailover(ctx, group) {
+			skips.add("composite_unsupported")
+			continue
+		}
+		routed := cloneAPIKeyWithGroupID(apiKey, group)
+		if !apiKeyRouteGroupAllowed(routed) {
+			skips.add("unauthorized")
+			continue
+		}
+		if !routeGroupSubscriptionUsable(ctx, s.userSubRepo, routed, group) {
+			skips.add("subscription_invalid")
+			continue
+		}
+		routeCtx := ContextWithAPIKeyRoute(ctx, routed)
+		selection, decision, err := s.selectAccountWithSchedulerForImagesSingleGroup(routeCtx, routed.GroupID, sessionHash, requestedModel, excludedIDs, requiredCapability)
 		recordRouteSelectionHealth(plan, sourceGroupID, requestedModel, err)
 		if err == nil {
 			plan.releaseUnusedProbes(sourceGroupID)

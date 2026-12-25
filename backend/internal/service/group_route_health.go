@@ -471,7 +471,6 @@ func (s *OpenAIGatewayService) routeGroupHealthTracker() *RouteGroupHealthTracke
 	return DefaultRouteGroupHealthTracker()
 }
 
-type routeHealthOutcomeContextKey struct{}
 type routeHealthOutcomeSkippedContextKey struct{}
 
 // WithRouteHealthOutcomeSkipped marks a detached async billing submission so it
@@ -481,14 +480,6 @@ func WithRouteHealthOutcomeSkipped(ctx context.Context) context.Context {
 		ctx = context.Background()
 	}
 	return context.WithValue(ctx, routeHealthOutcomeSkippedContextKey{}, true)
-}
-
-func routeHealthOutcomeSkipped(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-	v, _ := ctx.Value(routeHealthOutcomeSkippedContextKey{}).(bool)
-	return v
 }
 
 // WithRouteHealthOutcomeContext preserves the parent context; local routing keeps

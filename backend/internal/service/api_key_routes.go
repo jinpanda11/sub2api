@@ -3,10 +3,8 @@ package service
 import (
 	"context"
 	"errors"
-	"sort"
 	"strings"
 
-	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 )
 
@@ -87,10 +85,6 @@ func groupAllowsRequestedModel(group *Group, model string) bool {
 	return group.ModelAllowlist.Allows(model)
 }
 
-func isOpenAICompatibleUpstreamPlatform(platform string) bool {
-	return domain.UsesOpenAIGateway(platform)
-}
-
 func groupPlatformFitsRequest(groupPlatform, requestPlatform string) bool {
 	groupPlatform = strings.TrimSpace(groupPlatform)
 	requestPlatform = strings.TrimSpace(requestPlatform)
@@ -133,23 +127,6 @@ func groupUsableForRequest(group *Group, requestPlatform, model string, schedula
 	}
 	for platform := range platforms {
 		if groupPlatformFitsRequest(platform, requestPlatform) {
-			return true
-		}
-	}
-	return false
-}
-
-func modelsAdmitRequestedModel(models []string, requestedModel string) bool {
-	requestedModel = strings.TrimSpace(requestedModel)
-	if requestedModel == "" || len(models) == 0 {
-		return false
-	}
-	for _, id := range models {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			continue
-		}
-		if strings.EqualFold(id, requestedModel) || matchWildcard(id, requestedModel) {
 			return true
 		}
 	}
@@ -276,11 +253,4 @@ func errorsIs(err error, targets ...error) bool {
 
 func isNoAvailableRouteError(err error) bool {
 	return errors.Is(err, ErrNoAvailableAccounts)
-}
-
-// sortedGroupIDsCopy is a small helper used by tests and logs.
-func sortedGroupIDsCopy(ids []int64) []int64 {
-	out := append([]int64(nil), ids...)
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return out
 }
