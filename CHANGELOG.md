@@ -10,9 +10,14 @@
 - 增加可选的自动发版模式。启用后，合并版本升级和对应说明可触发发布。接入自有仓库后的实际运行结果待确认。
 - 补充 [发版指南](发版指南.md)、[协作约定](AGENTS.md) 和 [项目交接](PROJECT.md)，记录首次接入、验证及后续维护流程。
 
+### 安装与更新
+
+- 后台更新检查、二进制安装脚本、Docker 一键部署脚本、Docker Compose、Apple container 默认镜像及版本回退命令改为指向本 fork（`jinpanda11/sub2api` 与 `ghcr.io/jinpanda11/sub2api`）。
+- 同步更新 `deploy/` 安装文档、systemd 文档链接和镜像源码仓库标签。
+
 ### 升级影响
 
-本批改动仅涉及工作流与文档，未修改应用代码、数据库结构或计费逻辑。
+除工作流与文档外，本次也修改了更新检查仓库、安装脚本默认地址和默认镜像地址。Docker Compose 与 Apple container 默认暂用 `ghcr.io/jinpanda11/sub2api:latest`，首次发布后应按发版指南固定到具体版本；已有部署请核对实际使用的 Compose 文件、环境变量和镜像配置。未修改数据库结构、计费逻辑或 API 行为。
 
 <!--
 维护说明
