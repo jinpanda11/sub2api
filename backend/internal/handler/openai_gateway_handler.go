@@ -617,6 +617,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		h.errorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return
 	}
+	if imageIntent {
+		// 标记生图意图：智能路由选组时跳过未开启生图的分组，避免后续在
+		// OpenAI 能力选号/转发阶段才失败。
+		c.Request = c.Request.WithContext(service.WithOpenAIImageGenerationIntent(c.Request.Context()))
+	}
 	var imageReleaseFunc func()
 	if imageIntent {
 		var imageAcquired bool
@@ -1571,6 +1576,10 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		return
 	}
 	bindOpenAIReasoningEffortPolicyForMessagesRequest(c, apiKey, body)
+	// 标记本次请求来自 Anthropic /v1/messages 入口：智能路由选组按候选分组校验
+	// allow_messages_dispatch，而不是选到分组后才在切换检查里拒绝（见
+	// service.WithOpenAIMessagesDispatchIntent）。
+	c.Request = c.Request.WithContext(service.WithOpenAIMessagesDispatchIntent(c.Request.Context()))
 	preferredMappedModel := resolveOpenAIMessagesDispatchMappedModel(c, apiKey, reqModel)
 	reqStream := gjson.GetBytes(body, "stream").Bool()
 
