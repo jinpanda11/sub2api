@@ -44,6 +44,12 @@ declare module 'vue-router' {
     hideInMenu?: boolean
 
     /**
+     * Whether this route requires the AI Tools feature (ai_tools_enabled) to be enabled
+     * @default false
+     */
+    requiresAITools?: boolean
+
+    /**
      * Whether this route requires internal payment system to be enabled
      * @default false
      */

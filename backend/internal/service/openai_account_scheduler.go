@@ -2170,7 +2170,7 @@ func (s *OpenAIGatewayService) SelectAccountWithScheduler(
 // SelectAccountWithSchedulerForCapability 按能力要求调度账号。
 // previousResponseCanMove 表示首包 input 可自行重建工具续链，previous_response_id 允许跨账号迁移
 // （粘性加权模式下改为加权偏好而非硬粘连）。
-func (s *OpenAIGatewayService) SelectAccountWithSchedulerForCapability(
+func (s *OpenAIGatewayService) selectAccountWithSchedulerForCapabilitySingleGroup(
 	ctx context.Context,
 	groupID *int64,
 	previousResponseID string,
@@ -2191,7 +2191,7 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForCapability(
 	return s.selectAccountWithScheduler(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, "", requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 }
 
-func (s *OpenAIGatewayService) SelectAccountWithSchedulerForImages(
+func (s *OpenAIGatewayService) selectAccountWithSchedulerForImagesSingleGroup(
 	ctx context.Context,
 	groupID *int64,
 	sessionHash string,

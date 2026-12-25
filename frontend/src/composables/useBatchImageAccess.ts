@@ -1,7 +1,14 @@
 import { computed, ref } from 'vue'
+import { getActivePinia } from 'pinia'
 import { keysAPI } from '@/api/keys'
+import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import type { ApiKey } from '@/types'
+
+function isAIToolsDisabled(): boolean {
+  if (!getActivePinia()) return false
+  return useAppStore().cachedPublicSettings?.ai_tools_enabled === false
+}
 
 const loaded = ref(false)
 const loading = ref(false)
@@ -22,6 +29,10 @@ async function loadBatchImageAccess(force = false): Promise<boolean> {
   if (!authStore.isAuthenticated) {
     loaded.value = true
     hasAllowedBatchImageKey.value = false
+    return false
+  }
+
+  if (isAIToolsDisabled()) {
     return false
   }
 
@@ -72,7 +83,7 @@ async function loadBatchImageAccess(force = false): Promise<boolean> {
 }
 
 export function useBatchImageAccess() {
-  const canUseBatchImage = computed(() => hasAllowedBatchImageKey.value)
+  const canUseBatchImage = computed(() => !isAIToolsDisabled() && hasAllowedBatchImageKey.value)
 
   return {
     canUseBatchImage,

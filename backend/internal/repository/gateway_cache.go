@@ -250,6 +250,64 @@ func (c *gatewayCache) CompareAndDeleteOpenAIResponsesSessionWindow(ctx context.
 	return n == 1, err
 }
 
+const routeGroupPrefix = "route_group:"
+
+// buildRouteGroupKey names the binding of one conversation to one of an API key's
+// groups: route_group:{apiKeyID}:{model}:{session}. The model and session hash are
+// digested so the key stays short and safe whatever the client sent.
+func buildRouteGroupKey(apiKeyID int64, model, sessionHash string) string {
+	m := sha256.Sum256([]byte(model))
+	h := sha256.Sum256([]byte(sessionHash))
+	return fmt.Sprintf("%s%d:%s:%s", routeGroupPrefix, apiKeyID, hex.EncodeToString(m[:6]), hex.EncodeToString(h[:12]))
+}
+
+var _ service.RouteGroupBindingCache = (*gatewayCache)(nil)
+var _ service.RouteGroupBindingDeleter = (*gatewayCache)(nil)
+
+var compareAndDeleteRouteGroupScript = redis.NewScript(`
+local current = redis.call('GET', KEYS[1])
+if current == false or current ~= ARGV[1] then
+  return 0
+end
+redis.call('DEL', KEYS[1])
+return 1
+`)
+
+func (c *gatewayCache) GetRouteGroup(ctx context.Context, apiKeyID int64, model, sessionHash string) (int64, error) {
+	if c == nil || c.rdb == nil {
+		return 0, errors.New("gateway cache unavailable")
+	}
+	if apiKeyID <= 0 || sessionHash == "" {
+		return 0, service.ErrStickySessionNotFound
+	}
+	groupID, err := c.rdb.Get(ctx, buildRouteGroupKey(apiKeyID, model, sessionHash)).Int64()
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return 0, service.ErrStickySessionNotFound
+		}
+		return 0, err
+	}
+	return groupID, nil
+}
+
+func (c *gatewayCache) SetRouteGroup(ctx context.Context, apiKeyID int64, model, sessionHash string, groupID int64, ttl time.Duration) error {
+	if c == nil || c.rdb == nil {
+		return errors.New("gateway cache unavailable")
+	}
+	// 非正 TTL 在 Redis 中意味着永不过期，这里直接拒绝，避免残留绑定。
+	if apiKeyID <= 0 || sessionHash == "" || ttl <= 0 {
+		return errors.New("invalid route group binding")
+	}
+	return c.rdb.Set(ctx, buildRouteGroupKey(apiKeyID, model, sessionHash), groupID, ttl).Err()
+}
+
+func (c *gatewayCache) DeleteRouteGroup(ctx context.Context, apiKeyID int64, model, sessionHash string, expectedGroupID int64) error {
+	if c == nil || c.rdb == nil || apiKeyID <= 0 || sessionHash == "" || expectedGroupID <= 0 {
+		return nil
+	}
+	return compareAndDeleteRouteGroupScript.Run(ctx, c.rdb, []string{buildRouteGroupKey(apiKeyID, model, sessionHash)}, strconv.FormatInt(expectedGroupID, 10)).Err()
+}
+
 var _ service.OpenAIWSSessionPreemptionCache = (*gatewayCache)(nil)
 var _ service.GatewayStickySessionCompareCache = (*gatewayCache)(nil)
 var _ service.GatewayStickySessionRollbackCache = (*gatewayCache)(nil)

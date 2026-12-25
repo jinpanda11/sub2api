@@ -135,6 +135,11 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 	//（记录路径经 service.OpenAIPricingAtFromContext 从请求 ctx 回读）。
 	asPricingCtx, _ := h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), apiKey.GroupID)
 	c.Request = c.Request.WithContext(asPricingCtx)
+	routeBillingChecked := newKeyRouteBillingChecked(apiKey)
+	routeMappingGroupID := int64(0)
+	if apiKey != nil && apiKey.GroupID != nil {
+		routeMappingGroupID = *apiKey.GroupID
+	}
 
 	for {
 		selection, _, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
@@ -173,6 +178,34 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		}
 
 		account := selection.Account
+		if apiKey != nil && apiKey.IsSmartRouting() {
+			nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
+			if subErr != nil {
+				releaseCompositePoolSelection(selection)
+				status, code, message, retryAfter := billingErrorDetails(subErr)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
+				}
+				h.errorResponse(c, status, code, message)
+				return
+			}
+			subscription = nextSub
+		}
+		if apiKey != nil && apiKey.IsSmartRouting() && apiKey.GroupID != nil && *apiKey.GroupID != routeMappingGroupID {
+			if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, service.InflightEstimateRequest{Model: requestedModel, BodyBytes: len(body), MaxTokens: requestMaxOutputTokens(body), Kind: service.InflightEstimateToken, SearchCalls: 1}); inflightErr != nil {
+				releaseCompositePoolSelection(selection)
+				status, code, message, retryAfter := billingErrorDetails(inflightErr)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
+				}
+				h.errorResponse(c, status, code, message)
+				return
+			}
+			nextMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, requestedModel)
+			channelMapping = nextMapping
+			forwardBody = openAIModelMappedBody(body, nextMapping.Mapped, nextMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
+			routeMappingGroupID = *apiKey.GroupID
+		}
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.openAISecurityAuditError) {
 			return
 		}
@@ -199,6 +232,11 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			}
 			return h.gatewayService.ForwardAlphaSearch(c.Request.Context(), c, account, forwardBody)
 		}()
+		if err == nil && result != nil && apiKey != nil {
+			h.gatewayService.SettleRouteGroupForwardResult(c.Request.Context(), c, apiKey, requestedModel, result, service.GetOpsCyberPolicy(c) != nil)
+		} else if err != nil && result == nil {
+			h.gatewayService.RecordRouteGroupForwardFailure(c.Request.Context(), requestedModel, service.GetOpsCyberPolicy(c) != nil)
+		}
 		service.SetOpsLatencyMs(c, service.OpsResponseLatencyMsKey, time.Since(forwardStart).Milliseconds())
 
 		if err == nil {

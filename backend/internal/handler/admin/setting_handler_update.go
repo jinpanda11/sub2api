@@ -361,6 +361,9 @@ type UpdateSettingsRequest struct {
 	// Plugin management menu visibility switch; plugin runtime is unaffected.
 	PluginManagementEnabled *bool `json:"plugin_management_enabled"`
 
+	// AI tools entries (Infinite Canvas / Batch Image) switch
+	AIToolsEnabled *bool `json:"ai_tools_enabled"`
+
 	// Affiliate (邀请返利) feature switch
 	AffiliateEnabled *bool `json:"affiliate_enabled"`
 
@@ -2014,6 +2017,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.PluginManagementEnabled
 		}(),
+		AIToolsEnabled: func() bool {
+			if req.AIToolsEnabled != nil {
+				return *req.AIToolsEnabled
+			}
+			return previousSettings.AIToolsEnabled
+		}(),
 		AffiliateEnabled: func() bool {
 			if req.AffiliateEnabled != nil {
 				return *req.AffiliateEnabled
@@ -2454,6 +2463,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		ModelPlazaRequireAuth:   updatedSettings.ModelPlazaRequireAuth,
 		ModelPlazaDescription:   updatedSettings.ModelPlazaDescription,
 		PluginManagementEnabled: updatedSettings.PluginManagementEnabled,
+		AIToolsEnabled:          updatedSettings.AIToolsEnabled,
 
 		AffiliateEnabled: updatedSettings.AffiliateEnabled,
 

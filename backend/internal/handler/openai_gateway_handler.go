@@ -768,6 +768,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	poolDenials := newCompositePoolPlatformDenials()
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
 	selectionCtx := c.Request.Context()
+	routeBillingChecked := newKeyRouteBillingChecked(apiKey)
+	routeMappingGroupID := int64(0)
+	if apiKey != nil && apiKey.GroupID != nil {
+		routeMappingGroupID = *apiKey.GroupID
+	}
 	var (
 		requestPayloadHashComputed bool
 		requestPayloadHashValue    string
@@ -889,6 +894,36 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			zap.Float64("load_skew", scheduleDecision.LoadSkew),
 		)
 		account := selection.Account
+		if apiKey != nil && apiKey.IsSmartRouting() {
+			nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
+			if subErr != nil {
+				releaseCompositePoolSelection(selection)
+				status, code, message, retryAfter := billingErrorDetails(subErr)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
+				}
+				h.handleStreamingAwareError(c, status, code, message, streamStarted)
+				return
+			}
+			subscription = nextSub
+		}
+		if apiKey != nil && apiKey.IsSmartRouting() && apiKey.GroupID != nil && *apiKey.GroupID != routeMappingGroupID {
+			if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, inflightEstimate); inflightErr != nil {
+				releaseCompositePoolSelection(selection)
+				status, code, message, retryAfter := billingErrorDetails(inflightErr)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
+				}
+				h.handleStreamingAwareError(c, status, code, message, streamStarted)
+				return
+			}
+			nextMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+			channelMapping = nextMapping
+			forwardBody = openAIModelMappedBody(body, nextMapping.Mapped, nextMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
+			forwardModel = openAIChannelForwardModel(nextMapping, reqModel)
+			c.Request = c.Request.WithContext(service.WithOpenAIForwardModel(c.Request.Context(), forwardModel, legacyCompact))
+			routeMappingGroupID = *apiKey.GroupID
+		}
 		if videoRead && (!h.gatewayService.IsCodexVideoReadBridgeEnabled(selectionCtx, account, apiKey) || h.gatewayService.IsOpenAIOAuthRoutedToPlugin(account)) {
 			failedAccountIDs[account.ID] = struct{}{}
 			if selection.ReleaseFunc != nil {
@@ -1068,6 +1103,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if videoSlotErr != nil {
 			h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "server_error", videoSlotErr.Error(), streamStarted)
 			return
+		}
+		if err == nil && result != nil && apiKey != nil {
+			h.gatewayService.SettleRouteGroupForwardResult(c.Request.Context(), c, apiKey, reqModel, result, service.GetOpsCyberPolicy(c) != nil)
+		} else if err != nil && result == nil {
+			h.gatewayService.RecordRouteGroupForwardFailure(c.Request.Context(), reqModel, service.GetOpsCyberPolicy(c) != nil)
 		}
 		if h.handleForwardRequestBodyMemoryOverload(c, err, streamStarted) {
 			return
@@ -1625,6 +1665,11 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	poolDenials := newCompositePoolPlatformDenials()
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
 	selectionCtx := c.Request.Context()
+	routeBillingChecked := newKeyRouteBillingChecked(apiKey)
+	routeMappingGroupID := int64(0)
+	if apiKey != nil && apiKey.GroupID != nil {
+		routeMappingGroupID = *apiKey.GroupID
+	}
 
 	for {
 		if failoverClientGone(c) {
@@ -1693,6 +1738,33 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		account := selection.Account
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.anthropicSecurityAuditError) {
 			return
+		}
+		if apiKey != nil && apiKey.IsSmartRouting() {
+			nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
+			if subErr != nil {
+				releaseCompositePoolSelection(selection)
+				status, code, message, retryAfter := billingErrorDetails(subErr)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
+				}
+				h.anthropicStreamingAwareError(c, status, code, message, streamStarted)
+				return
+			}
+			subscription = nextSub
+		}
+		if apiKey != nil && apiKey.IsSmartRouting() && apiKey.GroupID != nil && *apiKey.GroupID != routeMappingGroupID {
+			if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body)); inflightErr != nil {
+				releaseCompositePoolSelection(selection)
+				status, code, message, retryAfter := billingErrorDetails(inflightErr)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
+				}
+				h.anthropicStreamingAwareError(c, status, code, message, streamStarted)
+				return
+			}
+			nextMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+			channelMappingMsg = nextMapping
+			routeMappingGroupID = *apiKey.GroupID
 		}
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		reqLog.Debug("openai_messages.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
@@ -1768,6 +1840,11 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			}
 			return h.gatewayService.ForwardAsAnthropic(forwardCtx, c, account, forwardBody, promptCacheKey, defaultMappedModel)
 		}()
+		if err == nil && result != nil && apiKey != nil {
+			h.gatewayService.SettleRouteGroupForwardResult(c.Request.Context(), c, apiKey, reqModel, result, service.GetOpsCyberPolicy(c) != nil)
+		} else if err != nil && result == nil {
+			h.gatewayService.RecordRouteGroupForwardFailure(c.Request.Context(), reqModel, service.GetOpsCyberPolicy(c) != nil)
+		}
 		var cyberBlockBodyMsg []byte
 		if service.GetOpsCyberPolicy(c) != nil {
 			cyberBlockBodyMsg = body
@@ -3354,6 +3431,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	}
 	defer inflightDone()
 	ctx = inflightCtx
+	c.Request = c.Request.WithContext(ctx)
 
 	// A WebSocket may outlive a key's remaining spending window. Recheck
 	// after acquiring turn slots, including the first account-selection wait.
@@ -3457,8 +3535,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 建连时刻只用于选号/准入，不作为任何 turn 的计费定价时刻。
 	wsPricingCtx, _ := h.gatewayService.WithOpenAIRequestPricingContext(ctx, apiKey.GroupID)
 	ctx = wsPricingCtx
+	c.Request = c.Request.WithContext(ctx)
 	wsPoolDenials := newCompositePoolPlatformDenials()
 	wsSelectionCtx := ctx
+	routeBillingChecked := newKeyRouteBillingChecked(apiKey)
+	routeGroupID := int64(0)
+	if apiKey != nil && apiKey.GroupID != nil {
+		routeGroupID = *apiKey.GroupID
+	}
 
 	for {
 		if ctx.Err() != nil {
@@ -3506,6 +3590,27 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		account := selection.Account
+		if apiKey != nil && apiKey.IsSmartRouting() {
+			nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
+			if subErr != nil {
+				releaseCompositePoolSelection(selection)
+				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
+				return
+			}
+			subscription = nextSub
+			if apiKey.GroupID != nil && *apiKey.GroupID != routeGroupID {
+				if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, firstMessage)); inflightErr != nil {
+					releaseCompositePoolSelection(selection)
+					closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
+					return
+				}
+				ctx = c.Request.Context()
+				nextMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, wsRouteModel)
+				channelMappingWS = nextMapping
+				wsForwardModel = openAIChannelForwardModel(nextMapping, wsRouteModel)
+				routeGroupID = *apiKey.GroupID
+			}
+		}
 		wsAttemptCtx := ctx
 		if compositePoolAttemptPolicyApplies(c, apiKey) {
 			attemptPolicyWS := evaluateCompositePoolAttemptPolicy(
@@ -3831,6 +3936,17 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				if result != nil {
 					turnUpstreamModel = strings.TrimSpace(result.UpstreamModel)
+				}
+				if apiKey != nil && apiKey.IsSmartRouting() {
+					if turnErr == nil {
+						settleResult := result
+						if settleResult == nil {
+							settleResult = &service.OpenAIForwardResult{Model: turnRequestedModel}
+						}
+						h.gatewayService.SettleRouteGroupForwardResult(ctx, c, apiKey, turnRequestedModel, settleResult, service.GetOpsCyberPolicy(c) != nil)
+					} else if result == nil {
+						h.gatewayService.RecordRouteGroupForwardFailure(ctx, turnRequestedModel, service.GetOpsCyberPolicy(c) != nil)
+					}
 				}
 				var turnMapping service.ChannelMappingResult
 				if snapshot := turnChannelMapping.Load(); snapshot != nil && snapshot.turn == turn {

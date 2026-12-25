@@ -973,6 +973,8 @@ type GatewayService struct {
 	tlsFPProfileService   *TLSFingerprintProfileService
 	balanceNotifyService  *BalanceNotifyService
 	userPlatformQuotaRepo UserPlatformQuotaRepository
+	routeQuality          *GroupRouteQualityCache
+	routeHealth           *RouteGroupHealthTracker
 }
 
 // NewGatewayService creates a new GatewayService

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"sync"
 	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
@@ -122,6 +123,102 @@ func videoReadInflightEstimate(model string, body []byte) service.InflightEstima
 
 func inflightNoop() {}
 
+// inflightReservationBox keeps the reservation swappable per request. Smart
+// routing may select a different group after admission (balance <-> subscription
+// or a different rate/price); the deferred release returned by
+// reserveInflightBalance must always finish whichever reservation is current.
+type inflightReservationBox struct {
+	mu       sync.Mutex
+	res      *service.InflightReservation
+	finished bool
+}
+
+func (b *inflightReservationBox) handlerDone() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	res := b.res
+	b.finished = true
+	b.res = nil
+	b.mu.Unlock()
+	if res != nil {
+		res.HandlerDone()
+	}
+}
+
+func (b *inflightReservationBox) replace(next *service.InflightReservation) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	if b.finished {
+		b.mu.Unlock()
+		if next != nil {
+			next.Release()
+		}
+		return
+	}
+	old := b.res
+	b.res = next
+	b.mu.Unlock()
+	if old != nil {
+		// Drop the handler reference immediately so the old group's reservation
+		// stops counting against the user before the new one is checked. A
+		// billing task that already acquired its own reference keeps it until
+		// the deduction completes.
+		old.HandlerDone()
+	}
+}
+
+type inflightReservationBoxKey struct{}
+
+func withInflightReservationBox(ctx context.Context, box *inflightReservationBox) context.Context {
+	if ctx == nil || box == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, inflightReservationBoxKey{}, box)
+}
+
+func inflightReservationBoxFromContext(ctx context.Context) *inflightReservationBox {
+	if ctx == nil {
+		return nil
+	}
+	box, _ := ctx.Value(inflightReservationBoxKey{}).(*inflightReservationBox)
+	return box
+}
+
+// reserveInflightReservation performs the actual estimate/reserve for the
+// current apiKey group. Extracted so smart-routing group switches can rerun the
+// exact same rules after updating apiKey.Group/subscription.
+func reserveInflightReservation(
+	ctx context.Context,
+	billing *service.BillingCacheService,
+	estimator inflightReservationEstimator,
+	apiKey *service.APIKey,
+	subscription *service.UserSubscription,
+	req service.InflightEstimateRequest,
+) (*service.InflightReservation, error) {
+	if billing == nil || estimator == nil || apiKey == nil || apiKey.User == nil || !billing.InflightReservationEnabled() {
+		return nil, nil
+	}
+	if apiKey.Group != nil && apiKey.Group.IsSubscriptionType() && subscription != nil {
+		return nil, nil
+	}
+	estimate, priced := estimator.EstimateInflightReservation(ctx, apiKey, req)
+	if !priced && billing.InflightReservationFailClosedOnUnpriced() {
+		return nil, service.ErrInsufficientBalance
+	}
+	if estimate <= 0 {
+		return nil, nil
+	}
+	res, err := billing.ReserveInflight(ctx, apiKey.User, apiKey.Group, subscription, estimate)
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
 // reserveInflightBalance 在 CheckBillingEligibility 之后为余额模式请求登记在途预留。
 //
 // 成功时把预留句柄挂到 c.Request 的 context 上：之后通过 submit*UsageRecordTask 提交的
@@ -140,12 +237,45 @@ func reserveInflightBalance(
 	if c == nil || c.Request == nil {
 		return inflightNoop, nil
 	}
-	ctx, done, err := reserveInflightBalanceCtx(c.Request.Context(), billing, estimator, apiKey, subscription, req)
+	ctx := c.Request.Context()
+	res, err := reserveInflightReservation(ctx, billing, estimator, apiKey, subscription, req)
 	if err != nil {
 		return inflightNoop, err
 	}
+	box := &inflightReservationBox{res: res}
+	ctx = withInflightReservationBox(ctx, box)
+	ctx = service.WithInflightReservation(ctx, res)
 	c.Request = c.Request.WithContext(ctx)
-	return done, nil
+	return box.handlerDone, nil
+}
+
+// resyncKeyRouteInflightReservation releases the entry group's reservation and
+// reserves again for the group smart routing just selected. The same deferred
+// done returned by reserveInflightBalance finishes the new reservation.
+func resyncKeyRouteInflightReservation(
+	c *gin.Context,
+	billing *service.BillingCacheService,
+	estimator inflightReservationEstimator,
+	apiKey *service.APIKey,
+	subscription *service.UserSubscription,
+	req service.InflightEstimateRequest,
+) error {
+	if c == nil || c.Request == nil {
+		return nil
+	}
+	ctx := c.Request.Context()
+	box := inflightReservationBoxFromContext(ctx)
+	if box == nil {
+		return nil
+	}
+	box.replace(nil)
+	res, err := reserveInflightReservation(ctx, billing, estimator, apiKey, subscription, req)
+	if err != nil {
+		return err
+	}
+	box.replace(res)
+	c.Request = c.Request.WithContext(service.WithInflightReservation(ctx, res))
+	return nil
 }
 
 // reserveInflightBalanceCtx 同 reserveInflightBalance，但返回携带预留句柄的新 context
@@ -158,27 +288,17 @@ func reserveInflightBalanceCtx(
 	subscription *service.UserSubscription,
 	req service.InflightEstimateRequest,
 ) (context.Context, func(), error) {
-	if billing == nil || estimator == nil || apiKey == nil || apiKey.User == nil || !billing.InflightReservationEnabled() {
-		return ctx, inflightNoop, nil
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	if apiKey.Group != nil && apiKey.Group.IsSubscriptionType() && subscription != nil {
-		return ctx, inflightNoop, nil
-	}
-	estimate, priced := estimator.EstimateInflightReservation(ctx, apiKey, req)
-	if !priced && billing.InflightReservationFailClosedOnUnpriced() {
-		return ctx, inflightNoop, service.ErrInsufficientBalance
-	}
-	if estimate <= 0 {
-		return ctx, inflightNoop, nil
-	}
-	res, err := billing.ReserveInflight(ctx, apiKey.User, apiKey.Group, subscription, estimate)
+	res, err := reserveInflightReservation(ctx, billing, estimator, apiKey, subscription, req)
 	if err != nil {
 		return ctx, inflightNoop, err
 	}
-	if res == nil {
-		return ctx, inflightNoop, nil
-	}
-	return service.WithInflightReservation(ctx, res), res.HandlerDone, nil
+	box := &inflightReservationBox{res: res}
+	ctx = withInflightReservationBox(ctx, box)
+	ctx = service.WithInflightReservation(ctx, res)
+	return ctx, box.handlerDone, nil
 }
 
 // grokMediaInflightEstimate 媒体生成请求的估算输入；状态/内容查询返回空模型（不预留：

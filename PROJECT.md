@@ -14,7 +14,7 @@
 | 已合并改动 | PR #2 `0a2c2e722`：交接文档 + 自有安装/更新地址；PR #3 `25f17c74f`：智能路由；PR #4 `3c818610a`：无限画布集成；PR #5 `0c2144ab1`：交接更新；PR #6 `b8cb93704`：注册 Release 工作流；PR #7 `52518b5e3`：v1.0.0 发布；PR #8 `386e1a1c4`：发布记录；PR #9 `5be4e0c80`：CI shell 迁移 Ubuntu；详见下文与发布记录 |
 | 无限画布 fork | https://github.com/jinpanda11/infinite-canvas （fork 自 basketikun/infinite-canvas，MIT）。`main` 包含 `0b83eb3` Sub2API bridge，基于纯 Web 版 v1.1.0 附近提交；保留原作者信息和页面标识 |
 | 发布进度 | 已发布 [v1.0.0](https://github.com/jinpanda11/sub2api/releases/tag/v1.0.0)（提交 `52518b5e3`，`VERSION=1.0.0`）。`AUTO_RELEASE` 未设置，仍为手动模式。Release 工作流和 GHCR 镜像 `ghcr.io/jinpanda11/sub2api:1.0.0` / `:latest` 已发布。最新 main `5be4e0c80` 的 CI（run 51755698193）与 Security Scan（run 51755698184）均成功；`shell` job 已迁移到 Ubuntu，不再依赖 macOS runner |
-| 部署进度 | 未记录生产部署。无限画布尚未部署和端到端联调；计划使用子域名 `canvas.xiaoqie.xyz`，Sub2API 主页面 origin 暂按 `https://xiaoqie.xyz` 设计（可按实际部署通过环境变量调整） |
+| 部署进度 | 未记录生产部署。无限画布已改为默认同源内置（静态构建随二进制/镜像打包，后端托管 `/canvas/`，SPA 页面 `/infinite-canvas`），不再依赖 `canvas.xiaoqie.xyz` 子域名；工作分支为 `feat/infinite-canvas-same-origin`，尚未完成真实浏览器端到端联调 |
 
 ## 已合并改动
 
@@ -61,6 +61,28 @@
   - 纯 Web 的项目/素材仍保存在浏览器 IndexedDB/localforage，不做云同步；
   - 保留 MIT 协议、原作者信息和前端页面标识。
 
+### 未发布 — 无限画布默认同源内置（分支 `feat/infinite-canvas-same-origin`）
+
+- 新增后端 `backend/internal/web/infinite_canvas.go`：以 `//go:embed all:canvas_dist` 内嵌 Infinite Canvas 构建产物，默认在 `/canvas/` 同源提供；支持 SPA 路由回退 `index.html`，缺失资源返回 404。
+- `/canvas` 307 跳转到 `/canvas/`；响应设置 `X-Frame-Options: SAMEORIGIN`，并把 CSP `frame-ancestors` 放开为 `'self'`。
+- 保留 `INFINITE_CANVAS_STATIC_DIR`（静态目录覆盖）和 `INFINITE_CANVAS_UPSTREAM`（反代外部画布服务）作为可选覆盖；默认使用内嵌产物，开箱即用。
+- `backend/internal/web/canvas_dist/` 提交 Infinite Canvas 生产构建产物（源仓库 `jinpanda11/infinite-canvas`，MIT，保留 LICENSE 与同步说明）。
+- 前端页面路由从 `/canvas` 改为 `/infinite-canvas`（避免与后端 `/canvas/` 冲突），侧栏入口同步更新；`CanvasView.vue` 支持相对 `canvas_url` 解析，默认 `/canvas` 时 iframe 指向同源 `/canvas/`，并通过 postMessage 传递当前页面 origin 作为网关 `/v1` 基址。
+- `server.canvas_url` / `SERVER_CANVAS_URL` 默认值从 `https://canvas.xiaoqie.xyz` 改为 `/canvas`；设为 `off` 时隐藏入口并让 `/canvas/` 返回未安装。外部 URL 配置仍兼容。
+- Infinite Canvas fork：支持 `VITE_BASE=/canvas/` 子路径构建；React Router 使用 `import.meta.env.BASE_URL` 作为 basename；`SUB2API_PARENT_ORIGIN` 默认当前页面 origin；主题初始化内联脚本改为外部 `theme-init.js` 以兼容 CSP。
+- `deploy/nginx-canvas.example.conf` 标记为可选的外部子域名部署示例；默认部署不再需要它。
+- 同步 kiss-kedaya 的 AI 工具开关模块：新增 `SettingKeyAIToolsEnabled` / `ai_tools_enabled`（默认开启，opt-out），接入 `SystemSettings`、`PublicSettings`、SSR 注入、`/api/v1/settings/public`、管理员设置 GET/PUT 与审计 diff；后端 `InfiniteCanvasHandler` 通过 `WithAIToolsEnabledProvider(settingService)` 联动关闭 `/canvas/`。
+- 前端 `FeatureFlags.aiTools` 接入侧栏「无限画布 / 批量生图」、仪表盘快捷操作、`useBatchImageAccess` 和路由守卫；`/infinite-canvas`、`/batch-image` 标记 `requiresAITools`。管理员后台「设置 → 功能开关 → AI 工具」新增开关（`SettingsView.vue`），关闭后隐藏入口并拦截直接访问。
+
+### 未发布 — 智能路由同步（分支 `feat/infinite-canvas-same-origin`）
+
+- 以 kiss-kedaya 为蓝本重写/移植智能路由：跨平台候选分组、模型/协议过滤、倍率与渠道质量评分、健康冷却与半开探测、会话粘性绑定、请求级失败组兜底；新增 `api_key_routes.go`、`group_route_plan.go`、`group_route_quality.go`、`group_route_health.go`、`key_route_selection.go`，并在 `wire.go` / `channel_monitor_v2.go` 接入渠道质量缓存与 `RouteQualityRows`。
+- 新增 `RouteGroupBindingCache`（`repository/gateway_cache.go`）持久化会话路由绑定；修复分组迁移/删除后的 `api_key_route_groups` 同步与主分组提升；API Key 更新/删除、分组迁移/删除及管理员改绑时主动清理 `route_group:*` 绑定。
+- 请求上下文新增动态分组代理：智能路由切换后 `ctxkey.Group` 和计费分组跟随实际服务分组；切换分组时同步渠道映射、利润控制门、订阅绑定并复检分组计费资格，并按新分组释放/重新登记余额在途预留。覆盖 Messages（含 Gemini 分支）、Chat Completions、Responses、CountTokens、OpenAI 各文本/生图/搜索/计数入口、Gemini v1beta / Interactions / CachedContents、SystemOne、Web Search、Grok Media/Voice/Realtime、Live 与 Responses WebSocket。
+- 智能路由选组跳过 composite 候选（入口分组为 composite 时也不切换离开），避免复用入口解析出的 composite 目标平台与请求体。
+- 前后端支持跨平台候选分组选择、排序、移除与 `route_mode` / `route_group_count` / `is_smart_routing` 字段输出。
+- 已补充 `smart_routing_test.go`、`key_route_billing_test.go`、`gateway_inflight_reservation_test.go`、`gateway_cache_route_group_test.go` 单测；仍需真实浏览器/生产环境端到端联调及数据库集成测试。
+
 ## 发布记录
 
 ### v1.0.0 — 2026-12-25
@@ -91,9 +113,10 @@
 | 入口与版本 | `backend/cmd/server/`，`VERSION` 存放不带 v 的版本号 |
 | API 路由与业务 | Go、Gin。先看 `backend/internal/server/` 和 `handler/`，再沿调用进入 `service/`、`repository/` |
 | 数据与缓存 | PostgreSQL、Redis。Ent 模型在 `backend/ent/`，SQL 迁移在 `backend/migrations/` |
-| 智能路由 | `backend/internal/service/smart_routing.go`、`gateway_scheduling.go`、`api_key_service.go`、`backend/migrations/254_add_api_key_smart_routing.sql`；前端在 `frontend/src/views/user/KeysView.vue` |
-| 无限画布宿主 | `frontend/src/views/CanvasView.vue`、`backend/internal/config/config.go` 的 `ServerConfig.CanvasURL`、`backend/internal/service/setting_public.go`、`deploy/nginx-canvas.example.conf` |
-| 无限画布 fork | `apps/web/src/sub2api-bridge.ts`、`apps/web/src/constant/runtime-config.ts`、`packages/shared/src/runtime.ts`、`apps/web/docker-entrypoint.sh` |
+| 智能路由 | `backend/internal/service/{smart_routing.go,api_key_routes.go,key_route_selection.go,group_route_plan.go,group_route_quality.go,group_route_health.go,api_key_route_billing.go}`、`gateway_scheduling.go`、`api_key_service.go`、`repository/gateway_cache.go`、`backend/migrations/254_add_api_key_smart_routing.sql`；前端在 `frontend/src/views/user/KeysView.vue` |
+| 无限画布宿主 | `frontend/src/views/CanvasView.vue`、`backend/internal/web/infinite_canvas.go`、`backend/internal/web/canvas_dist/`、`backend/internal/config/config.go` 的 `ServerConfig.CanvasURL`、`backend/internal/service/setting_public.go` |
+| AI 工具开关 | `backend/internal/service/domain_constants.go` 的 `SettingKeyAIToolsEnabled`、`setting_parse.go`、`setting_public.go`、`setting_update.go`、`handler/admin/setting_handler*.go`、`frontend/src/views/admin/SettingsView.vue`、`frontend/src/utils/featureFlags.ts`、`frontend/src/router/index.ts` |
+| 无限画布 fork | `apps/web/src/sub2api-bridge.ts`、`apps/web/src/router.tsx`、`apps/web/src/constant/runtime-config.ts`、`packages/shared/src/runtime.ts`、`apps/web/index.html`、`packages/workbench/public/theme-init.js`、`apps/web/docker-entrypoint.sh` |
 | 前端 | Vue 3、TypeScript、pnpm。页面在 `frontend/src/views/`，请求在 `frontend/src/api/`，另有 `components/`、`stores/` 和 `i18n/` |
 | 构建与发布 | `.github/workflows/`、`.github/release-tools/`、`.goreleaser.yaml`。原版负责构建制品，新增入口负责检查提交、创建标签和调用发布 |
 | 安装和升级 | `backend/internal/service/update_service.go`、`deploy/install.sh`、`deploy/docker-deploy.sh` 和实际使用的 Compose 文件 |
@@ -112,20 +135,16 @@
 
 ## 无限画布部署与验证
 
-第一阶段只做独立子域名集成，不做项目/素材云端保存。
+默认已同源内置，不需要独立子域名、额外容器或 Nginx 反代，也不做项目/素材云端保存。
 
-1. **DNS**：将 `canvas.xiaoqie.xyz` 的 A/AAAA 记录指向与主域相同的服务器 IP。
-2. **Nginx**：增加 `canvas.xiaoqie.xyz` server 配置，可基于 `deploy/nginx-canvas.example.conf` 修改：
-   - `/` 反代到 Infinite Canvas 容器/静态站点（例如 `127.0.0.1:3000`）；
-   - `/v1/` 反代到 Sub2API 网关（例如 `127.0.0.1:8080`）；
-   - 不要把 `canvas.xiaoqie.xyz/` 直接反代到主站前端。
-3. **HTTPS**：证书覆盖 `canvas.xiaoqie.xyz`（单独签证书或 `*.xiaoqie.xyz` 泛域名证书）；Cloudflare 等代理同样需要配置子域。
-4. **Canvas 服务**：必须用 fork 后的 `jinpanda11/infinite-canvas` 源码重新构建镜像/静态产物，监听 Nginx 上游端口；容器环境变量：
-   ```env
-   SUB2API_PARENT_ORIGIN=https://xiaoqie.xyz
-   ```
-5. **Sub2API**：设置 `SERVER_CANVAS_URL=https://canvas.xiaoqie.xyz`（默认值已是该地址；如果主站实际不是 `https://xiaoqie.xyz`，两边同时调整），重启后检查侧栏出现「无限画布」入口。
-6. **联调检查**：选择已有 Key、在当前页面新建指定分组 Key、画布拉取模型列表、文本/图片/视频请求正常并进入 Sub2API 用量日志、智能路由 Key 的主备分组切换正常、iframe 刷新恢复配置、确认画布页面无法读取 Sub2API JWT。
+1. **默认部署**：Sub2API 二进制/镜像已内嵌 Infinite Canvas 静态产物，后端在 `/canvas/` 同源托管；默认 `server.canvas_url=/canvas`，重启后侧栏出现「无限画布」入口（前端页面路径 `/infinite-canvas`）。
+2. **关闭入口**：管理员后台「设置 → 功能开关 → AI 工具」关闭 `ai_tools_enabled` 后，隐藏侧栏与仪表盘入口，拦截 `/infinite-canvas`、`/batch-image`，并让 `/canvas/` 返回未安装（无需重启）；也可用 `SERVER_CANVAS_URL=off` 强制关闭入口。
+3. **可选覆盖**：
+   - `INFINITE_CANVAS_STATIC_DIR=/path/to/canvas-build`：挂载外部 Infinite Canvas 静态构建目录覆盖内嵌产物（目录需含 `index.html`）；
+   - `INFINITE_CANVAS_UPSTREAM=http://127.0.0.1:3000`：反代外部画布服务（优先级最高）；
+   - `SERVER_CANVAS_URL=https://canvas.example.com`：使用外部子域名画布，此时参考 `deploy/nginx-canvas.example.conf` 配置 Nginx/TLS，并设置 Canvas 的 `SUB2API_PARENT_ORIGIN` 为主站 origin。
+4. **重新生成内嵌产物**：在 `infinite-canvas-source` 以 `VITE_BASE=/canvas/ pnpm --filter @infinite-canvas/web build` 构建，将 `apps/web/dist/.` 同步到 `backend/internal/web/canvas_dist/`（保留 `LICENSE` 和 `README.md`）。
+5. **联调检查**：侧栏进入 `/infinite-canvas`、iframe 加载 `/canvas/`、选择已有 Key、新建指定分组 Key、画布拉取模型列表、文本/图片/视频请求正常并进入 Sub2API 用量日志、智能路由 Key 的主备分组切换正常、iframe 刷新恢复配置、浏览器控制台无 CSP/资源路径错误。
 
 ## 后续发布与待处理
 
@@ -167,7 +186,7 @@ docker compose logs --tail 100 sub2api
 
 ## 下次接手要确认
 
-1. 无限画布是否已按 `deploy/nginx-canvas.example.conf` 部署到 `canvas.xiaoqie.xyz`，DNS/TLS/反向代理和 `/canvas` 端到端验证是否完成。
+1. 无限画布同源内置改动尚未完成真实浏览器端到端联调和正式发布；确认 `/infinite-canvas`、`/canvas/`、CSP 与静态资源加载正常。
 2. 下一次发布前检查 `AUTO_RELEASE`、GHCR 包权限、`VERSION` / release notes 及最新 main CI/Security Scan 状态。
-3. 是否需要继续完善智能路由的边界行为（分组批量替换/删除后的 route 行迁移、订阅分组 fallback 校验等）。
+3. 智能路由核心、剩余 Handler 入口、跨组在途预留与路由绑定清理已完成并过单测；仍需真实浏览器/生产环境端到端联调、数据库集成测试，并确认特殊入口（WebSearch/Grok 媒体/音频/Live）的平台准入仍按入口分组校验是否符合跨平台预期。
 4. 同步上游前检查 `infinite-canvas` 上游存储格式和版本变化；画布 fork 只保留最小 bridge 补丁并保留原作者信息。

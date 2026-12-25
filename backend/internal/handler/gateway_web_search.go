@@ -89,7 +89,8 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 	}
 
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
-	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, service.InflightEstimateRequest{Model: "grok-" + strings.ReplaceAll(searchLabel, "_", "-"), Kind: service.InflightEstimatePerRequest, SearchCalls: 1})
+	inflightReq := service.InflightEstimateRequest{Model: "grok-" + strings.ReplaceAll(searchLabel, "_", "-"), Kind: service.InflightEstimatePerRequest, SearchCalls: 1}
+	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, inflightReq)
 	if inflightErr != nil {
 		status, code, message, retryAfter := billingErrorDetails(inflightErr)
 		if retryAfter > 0 {
@@ -149,6 +150,8 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 		}
 	}()
 
+	routeBillingChecked := newKeyRouteBillingChecked(apiKey)
+	routeGroupID := *groupID
 	// First attempt + up to 3 failover accounts (max 4 total).
 	for attempt := 0; attempt < 4; attempt++ {
 		selected, selectErr := h.gatewayService.SelectAccountWithLoadAwareness(
@@ -175,6 +178,35 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 			break
 		}
 
+		if apiKey != nil && apiKey.IsSmartRouting() {
+			nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
+			if subErr != nil {
+				if selected.Acquired && selected.ReleaseFunc != nil {
+					selected.ReleaseFunc()
+				}
+				status, code, message, retryAfter := billingErrorDetails(subErr)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
+				}
+				c.JSON(status, gin.H{"error": gin.H{"type": code, "message": message}})
+				return
+			}
+			subscription = nextSub
+			if apiKey.GroupID != nil && *apiKey.GroupID != routeGroupID {
+				if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, inflightReq); inflightErr != nil {
+					if selected.Acquired && selected.ReleaseFunc != nil {
+						selected.ReleaseFunc()
+					}
+					status, code, message, retryAfter := billingErrorDetails(inflightErr)
+					if retryAfter > 0 {
+						c.Header("Retry-After", strconv.Itoa(retryAfter))
+					}
+					c.JSON(status, gin.H{"error": gin.H{"type": code, "message": message}})
+					return
+				}
+				routeGroupID = *apiKey.GroupID
+			}
+		}
 		if rejectSelectedAccountIfModerated(c, selected.Account.ID, selectionReleaseFunc(selected), webSearchSecurityAuditError) {
 			return
 		}
@@ -198,8 +230,10 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 			nativeResp, providerName, err = h.doGrokNativeWebSearch(c.Request.Context(), c, account, req.Query, maxResults, searchModel)
 		}
 		if err == nil {
+			h.gatewayService.SettleRouteGroupForwardResult(c.Request.Context(), c, apiKey, searchModel, &service.ForwardResult{Model: searchModel})
 			break
 		}
+		h.gatewayService.RecordRouteGroupForwardFailure(c.Request.Context(), searchModel)
 		var failoverErr *service.UpstreamFailoverError
 		if !errors.As(err, &failoverErr) || !failoverErr.ShouldRetryNextAccount() {
 			break

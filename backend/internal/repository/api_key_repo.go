@@ -760,26 +760,188 @@ func (r *apiKeyRepository) SearchAPIKeys(ctx context.Context, userID int64, keyw
 	return outKeys, nil
 }
 
-// ClearGroupIDByGroupID 将指定分组的所有 API Key 的 group_id 设为 nil
-func (r *apiKeyRepository) ClearGroupIDByGroupID(ctx context.Context, groupID int64) (int64, error) {
-	if _, err := r.client.APIKeyRouteGroup.Delete().Where(apikeyroutegroup.GroupIDEQ(groupID)).Exec(ctx); err != nil {
-		return 0, err
+// ListAPIKeyIDsByGroupID returns IDs of active keys that reference groupID as
+// their primary group or as a smart-routing candidate.
+func (r *apiKeyRepository) ListAPIKeyIDsByGroupID(ctx context.Context, groupID int64) ([]int64, error) {
+	if groupID <= 0 {
+		return nil, nil
 	}
-	n, err := r.client.APIKey.Update().
-		Where(apikey.GroupIDEQ(groupID), apikey.DeletedAtIsNil()).
-		ClearGroupID().
-		Save(ctx)
-	return int64(n), err
+	return r.client.APIKey.Query().
+		Where(
+			apikey.DeletedAtIsNil(),
+			apikey.Or(
+				apikey.GroupIDEQ(groupID),
+				apikey.HasRouteGroupsWith(apikeyroutegroup.GroupIDEQ(groupID)),
+			),
+		).
+		IDs(ctx)
 }
 
-// UpdateGroupIDByUserAndGroup 将用户下绑定 oldGroupID 的所有 Key 迁移到 newGroupID
+// ClearGroupIDByGroupID removes groupID from API keys and their smart-routing
+// route lists. When a smart-routing key loses its primary group, the next
+// remaining route is promoted; when at most one route remains, smart routing is
+// disabled and the key keeps the remaining primary group.
+func (r *apiKeyRepository) ClearGroupIDByGroupID(ctx context.Context, groupID int64) (int64, error) {
+	client := clientFromContext(ctx, r.client)
+	keys, err := client.APIKey.Query().
+		Where(
+			apikey.DeletedAtIsNil(),
+			apikey.Or(
+				apikey.GroupIDEQ(groupID),
+				apikey.HasRouteGroupsWith(apikeyroutegroup.GroupIDEQ(groupID)),
+			),
+		).
+		WithRouteGroups().
+		All(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var cleared int64
+	for _, entity := range keys {
+		rows := make([]*dbent.APIKeyRouteGroup, 0, len(entity.Edges.RouteGroups))
+		for _, row := range entity.Edges.RouteGroups {
+			if row != nil {
+				rows = append(rows, row)
+			}
+		}
+		sort.SliceStable(rows, func(i, j int) bool {
+			if rows[i].Priority == rows[j].Priority {
+				return rows[i].GroupID < rows[j].GroupID
+			}
+			return rows[i].Priority < rows[j].Priority
+		})
+		seen := make(map[int64]struct{}, len(rows))
+		remaining := make([]int64, 0, len(rows))
+		routeChanged := false
+		for _, row := range rows {
+			gid := row.GroupID
+			if gid == groupID {
+				routeChanged = true
+				continue
+			}
+			if _, ok := seen[gid]; ok {
+				routeChanged = true
+				continue
+			}
+			seen[gid] = struct{}{}
+			remaining = append(remaining, gid)
+		}
+		originalPrimary := entity.GroupID
+		var primary *int64
+		if originalPrimary != nil {
+			v := *originalPrimary
+			primary = &v
+		}
+		if primary != nil && *primary == groupID {
+			primary = nil
+			if len(remaining) > 0 {
+				v := remaining[0]
+				primary = &v
+			}
+		}
+		smart := entity.SmartRoutingEnabled && len(remaining) > 1
+		if !smart && primary == nil && len(remaining) > 0 {
+			v := remaining[0]
+			primary = &v
+		}
+		var persistRoutes []int64
+		if smart {
+			persistRoutes = remaining
+		}
+		builder := client.APIKey.UpdateOneID(entity.ID).SetSmartRoutingEnabled(smart)
+		if primary != nil {
+			builder.SetGroupID(*primary)
+		} else {
+			builder.ClearGroupID()
+		}
+		if err := builder.Exec(ctx); err != nil {
+			return cleared, err
+		}
+		if routeChanged || len(entity.Edges.RouteGroups) > 0 {
+			if err := r.replaceRouteGroups(ctx, client, &service.APIKey{ID: entity.ID, RouteGroupIDs: persistRoutes}); err != nil {
+				return cleared, err
+			}
+		}
+		if originalPrimary != nil && *originalPrimary == groupID && primary == nil {
+			cleared++
+		}
+	}
+	return cleared, nil
+}
+
+// UpdateGroupIDByUserAndGroup 将用户下绑定 oldGroupID 的所有 Key 迁移到 newGroupID，
+// 并同步智能路由候选表中的 oldGroupID（去重、保持原有优先级顺序）。
 func (r *apiKeyRepository) UpdateGroupIDByUserAndGroup(ctx context.Context, userID, oldGroupID, newGroupID int64) (int64, error) {
 	client := clientFromContext(ctx, r.client)
 	n, err := client.APIKey.Update().
 		Where(apikey.UserIDEQ(userID), apikey.GroupIDEQ(oldGroupID), apikey.DeletedAtIsNil()).
 		SetGroupID(newGroupID).
 		Save(ctx)
-	return int64(n), err
+	if err != nil {
+		return int64(n), err
+	}
+	if oldGroupID == newGroupID {
+		return int64(n), nil
+	}
+	keys, err := client.APIKey.Query().
+		Where(
+			apikey.UserIDEQ(userID),
+			apikey.DeletedAtIsNil(),
+			apikey.HasRouteGroupsWith(apikeyroutegroup.GroupIDEQ(oldGroupID)),
+		).
+		WithRouteGroups().
+		All(ctx)
+	if err != nil {
+		return int64(n), err
+	}
+	for _, entity := range keys {
+		rows := make([]*dbent.APIKeyRouteGroup, 0, len(entity.Edges.RouteGroups))
+		for _, row := range entity.Edges.RouteGroups {
+			if row != nil {
+				rows = append(rows, row)
+			}
+		}
+		sort.SliceStable(rows, func(i, j int) bool {
+			if rows[i].Priority == rows[j].Priority {
+				return rows[i].GroupID < rows[j].GroupID
+			}
+			return rows[i].Priority < rows[j].Priority
+		})
+		seen := make(map[int64]struct{}, len(rows))
+		routeIDs := make([]int64, 0, len(rows))
+		for _, row := range rows {
+			gid := row.GroupID
+			if gid == oldGroupID {
+				gid = newGroupID
+			}
+			if _, ok := seen[gid]; ok {
+				continue
+			}
+			seen[gid] = struct{}{}
+			routeIDs = append(routeIDs, gid)
+		}
+		update := client.APIKey.UpdateOneID(entity.ID)
+		needsUpdate := false
+		// 候选分组不足两个时智能路由已无意义，关闭开关，与 ClearGroupIDByGroupID 一致。
+		if len(routeIDs) <= 1 && entity.SmartRoutingEnabled {
+			update.SetSmartRoutingEnabled(false)
+			needsUpdate = true
+		}
+		// 主分组需与候选列表首项一致；列表为空时保留批量更新后的 group_id。
+		if len(routeIDs) > 0 && (entity.GroupID == nil || *entity.GroupID != routeIDs[0]) {
+			update.SetGroupID(routeIDs[0])
+			needsUpdate = true
+		}
+		if needsUpdate {
+			if err := update.Exec(ctx); err != nil {
+				return int64(n), err
+			}
+		}
+		if err := r.replaceRouteGroups(ctx, client, &service.APIKey{ID: entity.ID, RouteGroupIDs: routeIDs}); err != nil {
+			return int64(n), err
+		}
+	}
+	return int64(n), nil
 }
 
 // CountByGroupID 获取分组的 API Key 数量

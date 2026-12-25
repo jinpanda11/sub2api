@@ -1,0 +1,62 @@
+package handler
+
+import (
+	"context"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+)
+
+type keyRouteBillingGateway interface {
+	ResolveAPIKeyRouteSubscription(context.Context, *service.APIKey, *service.UserSubscription) (*service.UserSubscription, error)
+	RebindKeyRouteProfitControl(context.Context, *int64) context.Context
+}
+
+func newKeyRouteBillingChecked(apiKey *service.APIKey) map[int64]struct{} {
+	checked := make(map[int64]struct{})
+	if apiKey != nil && apiKey.GroupID != nil && *apiKey.GroupID > 0 {
+		checked[*apiKey.GroupID] = struct{}{}
+	}
+	return checked
+}
+
+// syncSelectedKeyRouteBilling rebinds subscription, profit-control gate and
+// route-group eligibility after smart routing selects a group different from
+// the authenticated entry group. The entry group was already checked at auth.
+func syncSelectedKeyRouteBilling(
+	c *gin.Context,
+	gateway keyRouteBillingGateway,
+	billing *service.BillingCacheService,
+	apiKey *service.APIKey,
+	currentSub *service.UserSubscription,
+	checked map[int64]struct{},
+) (*service.UserSubscription, error) {
+	if c == nil || c.Request == nil || apiKey == nil || apiKey.Group == nil || apiKey.GroupID == nil ||
+		!apiKey.IsSmartRouting() || gateway == nil {
+		return currentSub, nil
+	}
+	groupID := *apiKey.GroupID
+	if groupID <= 0 {
+		return currentSub, nil
+	}
+	if checked == nil {
+		checked = make(map[int64]struct{})
+	}
+	// Failover may switch A -> B -> A. Always restore the selected group's
+	// profit gate and subscription; only the eligibility check is memoized.
+	ctx := gateway.RebindKeyRouteProfitControl(c.Request.Context(), apiKey.GroupID)
+	c.Request = c.Request.WithContext(ctx)
+	sub, err := gateway.ResolveAPIKeyRouteSubscription(ctx, apiKey, currentSub)
+	if err != nil {
+		return currentSub, err
+	}
+	if _, ok := checked[groupID]; !ok {
+		if billing != nil {
+			if err := billing.CheckAPIKeyRouteEligibility(ctx, apiKey.User, apiKey, apiKey.Group, sub, service.QuotaPlatform(ctx, apiKey)); err != nil {
+				return currentSub, err
+			}
+		}
+		checked[groupID] = struct{}{}
+	}
+	return sub, nil
+}

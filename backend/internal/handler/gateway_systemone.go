@@ -136,6 +136,11 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 	defer inflightRelease()
 
 	fs := NewFailoverState(h.maxAccountSwitches, false)
+	routeBillingChecked := newKeyRouteBillingChecked(apiKey)
+	routeGroupID := int64(0)
+	if apiKey != nil && apiKey.GroupID != nil {
+		routeGroupID = *apiKey.GroupID
+	}
 	for {
 		if failoverClientGone(c) {
 			return
@@ -175,6 +180,33 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 			}
 		}
 		account := selection.Account
+		if apiKey != nil && apiKey.IsSmartRouting() {
+			nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
+			if subErr != nil {
+				releaseCompositePoolSelection(selection)
+				status, code, message, retryAfter := billingErrorDetails(subErr)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
+				}
+				h.errorResponse(c, status, code, message)
+				return
+			}
+			subscription = nextSub
+		}
+		if apiKey != nil && apiKey.IsSmartRouting() && apiKey.GroupID != nil && *apiKey.GroupID != routeGroupID {
+			if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(model, body)); inflightErr != nil {
+				releaseCompositePoolSelection(selection)
+				status, code, message, retryAfter := billingErrorDetails(inflightErr)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
+				}
+				h.errorResponse(c, status, code, message)
+				return
+			}
+			nextMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, model)
+			channelMapping = nextMapping
+			routeGroupID = *apiKey.GroupID
+		}
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.anthropicSecurityAuditError) {
 			return
 		}
@@ -215,6 +247,11 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 
 		forwardStart := time.Now()
 		result, forwardErr := h.gatewayService.ForwardSystemOne(c.Request.Context(), c, account, body, model)
+		if forwardErr == nil && result != nil && apiKey != nil {
+			h.gatewayService.SettleRouteGroupForwardResult(c.Request.Context(), c, apiKey, model, &service.ForwardResult{Model: model})
+		} else if forwardErr != nil && result == nil {
+			h.gatewayService.RecordRouteGroupForwardFailure(c.Request.Context(), model)
+		}
 		if accountRelease != nil {
 			accountRelease()
 		}

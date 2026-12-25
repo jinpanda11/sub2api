@@ -65,6 +65,15 @@ type GatewayHandler struct {
 	openAIHandler *OpenAIGatewayHandler
 }
 
+// UpstreamPlatformForModel resolves a request model to the platform that should
+// handle it across a smart-routing key's candidate groups.
+func (h *GatewayHandler) UpstreamPlatformForModel(ctx context.Context, apiKey *service.APIKey, model string) (string, bool) {
+	if h == nil || h.gatewayService == nil {
+		return "", false
+	}
+	return h.gatewayService.UpstreamPlatformForModel(ctx, apiKey, model)
+}
+
 // NewGatewayHandler creates a new GatewayHandler
 func NewGatewayHandler(
 	gatewayService *service.GatewayService,
@@ -364,6 +373,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		// 是否单账号分组在 antigravity 账号遇到 503 或模型限流预检查时才判定。
 		c.Request = c.Request.WithContext(h.gatewayService.WithSingleAntigravityAccountGroupProbe(c.Request.Context(), apiKey.GroupID))
 
+		geminiRouteBillingChecked := newKeyRouteBillingChecked(apiKey)
+		geminiRouteGroupID := int64(0)
+		if apiKey != nil && apiKey.GroupID != nil {
+			geminiRouteGroupID = *apiKey.GroupID
+		}
+
 		for {
 			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, "", int64(0)) // Gemini 不使用会话限制
 			if err != nil {
@@ -409,6 +424,35 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
+			if apiKey != nil && apiKey.IsSmartRouting() {
+				nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, geminiRouteBillingChecked)
+				if subErr != nil {
+					releaseCompositePoolSelection(selection)
+					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+					status, code, message, retryAfter := billingErrorDetails(subErr)
+					if retryAfter > 0 {
+						c.Header("Retry-After", strconv.Itoa(retryAfter))
+					}
+					h.handleStreamingAwareError(c, status, code, message, streamStarted)
+					return
+				}
+				subscription = nextSub
+			}
+			if apiKey != nil && apiKey.IsSmartRouting() && apiKey.GroupID != nil && *apiKey.GroupID != geminiRouteGroupID {
+				if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body)); inflightErr != nil {
+					releaseCompositePoolSelection(selection)
+					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+					status, code, message, retryAfter := billingErrorDetails(inflightErr)
+					if retryAfter > 0 {
+						c.Header("Retry-After", strconv.Itoa(retryAfter))
+					}
+					h.handleStreamingAwareError(c, status, code, message, streamStarted)
+					return
+				}
+				nextMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+				channelMapping = nextMapping
+				geminiRouteGroupID = *apiKey.GroupID
+			}
 			stickyGuard.RecordSelection(apiKey.GroupID, selection)
 			if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.anthropicSecurityAuditError) {
 				return
@@ -536,6 +580,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				)
 			} else {
 				result, err = h.geminiCompatService.Forward(requestCtx, c, account, body)
+			}
+			if err == nil && result != nil && apiKey != nil {
+				h.gatewayService.SettleRouteGroupForwardResult(requestCtx, c, apiKey, reqModel, result)
+			} else if err != nil && result == nil {
+				h.gatewayService.RecordRouteGroupForwardFailure(requestCtx, reqModel)
 			}
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
@@ -671,6 +720,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 	currentAPIKey := apiKey
 	currentSubscription := subscription
+	routeBillingChecked := newKeyRouteBillingChecked(apiKey)
+	routeMappingGroupID := int64(0)
+	if apiKey != nil && apiKey.GroupID != nil {
+		routeMappingGroupID = *apiKey.GroupID
+	}
 	var fallbackGroupID *int64
 	if apiKey.Group != nil {
 		fallbackGroupID = apiKey.Group.FallbackGroupIDOnInvalidRequest
@@ -815,6 +869,40 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			var nextCtx context.Context
 			schedAPIKey, nextCtx, schedChannelMapping, schedReqModel, isPoolRequest, poolDenials, switchedGroup = h.syncSelectionEffectiveGroup(
 				c, currentAPIKey, schedAPIKey, c.Request.Context(), schedChannelMapping, reqModel, schedReqModel, isPoolRequest, poolDenials, selection)
+			if currentAPIKey != nil && currentAPIKey.IsSmartRouting() {
+				nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, currentAPIKey, currentSubscription, routeBillingChecked)
+				if subErr != nil {
+					releaseCompositePoolSelection(selection)
+					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+					status, code, message, retryAfter := billingErrorDetails(subErr)
+					if retryAfter > 0 {
+						c.Header("Retry-After", strconv.Itoa(retryAfter))
+					}
+					h.handleStreamingAwareError(c, status, code, message, streamStarted)
+					return
+				}
+				currentSubscription = nextSub
+			}
+			if apiKey != nil && apiKey.IsSmartRouting() && currentAPIKey.GroupID != nil &&
+				*currentAPIKey.GroupID != routeMappingGroupID {
+				if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, currentAPIKey, currentSubscription, tokenInflightEstimate(reqModel, body)); inflightErr != nil {
+					releaseCompositePoolSelection(selection)
+					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+					status, code, message, retryAfter := billingErrorDetails(inflightErr)
+					if retryAfter > 0 {
+						c.Header("Retry-After", strconv.Itoa(retryAfter))
+					}
+					h.handleStreamingAwareError(c, status, code, message, streamStarted)
+					return
+				}
+				nextMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), currentAPIKey.GroupID, reqModel)
+				channelMapping = nextMapping
+				schedChannelMapping = nextMapping
+				routeMappingGroupID = *currentAPIKey.GroupID
+				if currentAPIKey.Group != nil {
+					fallbackGroupID = currentAPIKey.Group.FallbackGroupIDOnInvalidRequest
+				}
+			}
 			if switchedGroup && compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) {
 				bindOpenAIReasoningEffortPolicyForMessagesRequest(c, schedAPIKey, body)
 				if !schedAPIKey.Group.AllowMessagesDispatch {
@@ -1143,6 +1231,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				err = delegateErr
 			} else {
 				result, err = h.gatewayService.Forward(requestCtx, c, account, attemptParsedReq)
+			}
+			if err == nil && result != nil && schedAPIKey != nil {
+				h.gatewayService.SettleRouteGroupForwardResult(requestCtx, c, schedAPIKey, reqModel, result)
+			} else if err != nil && result == nil {
+				h.gatewayService.RecordRouteGroupForwardFailure(requestCtx, reqModel)
 			}
 			nonStreamDrain.noteForward(account, result, err)
 
@@ -2553,6 +2646,7 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	// OpenAI 族账号时该账号不可计数：跳过（记入排除集重选）而不是对
 	// /v1/messages/count_tokens 报 500；可计数账号与单目标请求按既有语义直接转发。
 	isPoolRequest := service.GenericCompositePoolActive(c.Request.Context())
+	routeBillingChecked := newKeyRouteBillingChecked(apiKey)
 	var excludedAccountIDs map[int64]struct{}
 	var account *service.Account
 	for {
@@ -2590,14 +2684,30 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	}
 	setOpsSelectedAccount(c, account.ID, account.Platform)
 
+	if apiKey != nil && apiKey.IsSmartRouting() {
+		nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
+		if subErr != nil {
+			h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
+			status, code, message, retryAfter := billingErrorDetails(subErr)
+			if retryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(retryAfter))
+			}
+			h.errorResponse(c, status, code, message)
+			return
+		}
+		subscription = nextSub
+	}
+
 	// 转发请求（不记录使用量）
 	if err := h.gatewayService.ForwardCountTokens(c.Request.Context(), c, account, parsedReq); err != nil {
+		h.gatewayService.RecordRouteGroupForwardFailure(c.Request.Context(), parsedReq.Model)
 		reqLog.Error("gateway.count_tokens_forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		// 错误响应已在 ForwardCountTokens 中处理
 		// 上游未服务该会话，立即释放选号时注册的会话槽（客户端可能已断开，用独立 ctx）
 		h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
 		return
 	}
+	h.gatewayService.SettleRouteGroupForwardResult(c.Request.Context(), c, apiKey, parsedReq.Model, &service.ForwardResult{Model: parsedReq.Model})
 }
 
 // InterceptType 表示请求拦截类型

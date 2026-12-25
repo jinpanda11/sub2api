@@ -510,7 +510,8 @@ func (s *APIKeyService) canUserBindGroup(ctx context.Context, user *User, group 
 	return user.CanBindGroup(group.ID, group.IsExclusive)
 }
 
-// validateSmartRouteGroups 校验智能路由分组列表：非空、去重、存在且启用、同平台、用户有权限。
+// validateSmartRouteGroups 校验智能路由分组列表：非空、去重、存在且启用、用户有权限。
+// 候选分组可跨平台，实际请求按模型解析目标平台后再选择适配分组。
 func (s *APIKeyService) validateSmartRouteGroups(ctx context.Context, user *User, ids []int64) ([]int64, *Group, error) {
 	if len(ids) == 0 {
 		return nil, nil, ErrSmartRoutingEmpty
@@ -527,7 +528,6 @@ func (s *APIKeyService) validateSmartRouteGroups(ctx context.Context, user *User
 		seen[id] = struct{}{}
 		normalized = append(normalized, id)
 	}
-	var platform string
 	var primary *Group
 	for i, id := range normalized {
 		group, err := s.groupRepo.GetByID(ctx, id)
@@ -538,10 +538,7 @@ func (s *APIKeyService) validateSmartRouteGroups(ctx context.Context, user *User
 			return nil, nil, ErrSmartRoutingInvalidGroup
 		}
 		if i == 0 {
-			platform = group.Platform
 			primary = group
-		} else if group.Platform != platform {
-			return nil, nil, ErrSmartRoutingPlatform
 		}
 		if !s.canUserBindGroup(ctx, user, group) {
 			return nil, nil, ErrGroupNotAllowed
@@ -1058,6 +1055,9 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	}
 
 	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
+	if fields.RouteGroups || fields.GroupID || fields.SmartRoutingEnabled {
+		s.invalidateRouteGroupBindings(ctx, apiKey.ID)
+	}
 	s.compileAPIKeyIPRules(apiKey)
 
 	// Invalidate Redis rate limit cache so reset takes effect immediately
@@ -1088,6 +1088,7 @@ func (s *APIKeyService) Delete(ctx context.Context, id int64, userID int64) erro
 	// 删除成功后再清理缓存,避免"缓存已清但删除失败"的竞态。
 	// 注意:不清零创建相关计数,否则"删除后反复新建"即可绕过创建限流。
 	s.InvalidateAuthCacheByKey(ctx, key)
+	s.invalidateRouteGroupBindings(ctx, id)
 	s.lastUsedTouchL1.Delete(id)
 
 	return nil

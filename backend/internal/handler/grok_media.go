@@ -238,6 +238,12 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 	}
 	defer releaseAccount()
+	routeBillingChecked := newKeyRouteBillingChecked(apiKey)
+	routeGroupID := int64(0)
+	if apiKey != nil && apiKey.GroupID != nil {
+		routeGroupID = *apiKey.GroupID
+	}
+	inflightReq := grokMediaInflightEstimate(endpoint, routingModel, requestInfo, body)
 
 	for {
 		releaseAccount()
@@ -341,6 +347,35 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		)
 
 		account := selection.Account
+		if apiKey != nil && apiKey.IsSmartRouting() {
+			nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
+			if subErr != nil {
+				releaseCompositePoolSelection(selection)
+				status, code, message, retryAfter := billingErrorDetails(subErr)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
+				}
+				h.errorResponse(c, status, code, message)
+				return
+			}
+			subscription = nextSub
+			if apiKey.GroupID != nil && *apiKey.GroupID != routeGroupID {
+				if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, inflightReq); inflightErr != nil {
+					releaseCompositePoolSelection(selection)
+					status, code, message, retryAfter := billingErrorDetails(inflightErr)
+					if retryAfter > 0 {
+						c.Header("Retry-After", strconv.Itoa(retryAfter))
+					}
+					h.errorResponse(c, status, code, message)
+					return
+				}
+				routeGroupID = *apiKey.GroupID
+				requestCtx = service.WithOpenAIProfitControlSuppressed(c.Request.Context())
+				if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
+					requestCtx = service.WithResolvedTargetPlatform(service.WithoutCompositeRouteContext(requestCtx), platform)
+				}
+			}
+		}
 		if endpoint.IsGenerationRequest() && !endpoint.IsSeedance() {
 			eligible, eligibilityReason, eligibilityErr := h.ensureGrokMediaAccountEligibility(requestCtx, account)
 			if !eligible {
@@ -401,6 +436,15 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			return h.gatewayService.ForwardGrokMedia(requestCtx, c, account, endpoint, requestID, body, contentType)
 		}()
 
+		if err == nil && apiKey != nil {
+			settleResult := result
+			if settleResult == nil {
+				settleResult = &service.OpenAIForwardResult{Model: requestModel}
+			}
+			h.gatewayService.SettleRouteGroupForwardResult(requestCtx, c, apiKey, requestModel, settleResult, service.GetOpsCyberPolicy(c) != nil)
+		} else if err != nil && result == nil {
+			h.gatewayService.RecordRouteGroupForwardFailure(requestCtx, requestModel, service.GetOpsCyberPolicy(c) != nil)
+		}
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
 		upstreamLatencyMs, _ := getContextInt64(c, service.OpsUpstreamLatencyMsKey)
 		responseLatencyMs := forwardDurationMs

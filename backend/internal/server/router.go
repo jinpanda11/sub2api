@@ -71,6 +71,12 @@ func SetupRouter(
 		return nil
 	}))
 	r.Use(middleware2.ServerTiming(cfg.Server.EnableServerTiming))
+	// Serve the bundled Infinite Canvas app on the same origin at /canvas/.
+	canvasOpts := []web.InfiniteCanvasOption{web.WithInfiniteCanvasEnabled(cfg.Server.CanvasURL != "")}
+	if settingService != nil {
+		canvasOpts = append(canvasOpts, web.WithAIToolsEnabledProvider(settingService))
+	}
+	r.Use(web.InfiniteCanvasHandler(canvasOpts...))
 
 	// Serve embedded frontend with settings injection if available
 	if web.HasEmbeddedFrontend() {

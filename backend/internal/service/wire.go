@@ -1099,6 +1099,7 @@ func ProvideChannelMonitorRunner(
 func ProvideChannelMonitorV2Service(repo ChannelMonitorV2Repository, settingService *SettingService) *ChannelMonitorV2Service {
 	svc := NewChannelMonitorV2Service(repo)
 	svc.SetRuntimeReader(settingService)
+	SetDefaultGroupRouteQualityCache(NewGroupRouteQualityCache(NewChannelMonitorRouteQualitySource(svc)))
 	return svc
 }
 

@@ -121,7 +121,7 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			c.Request.Context(), apiKey.User.ID, apiKey.ID, apiKey.GroupID)
 		ctx = service.WithRequestAPIKey(ctx, apiKey)
 		c.Request = c.Request.WithContext(ctx)
-		smartRoutingActive := apiKey.SmartRoutingEnabled && len(apiKey.RouteGroupIDs) > 1
+		smartRoutingActive := apiKey.IsSmartRouting()
 		if !smartRoutingActive {
 			if code, message, ok := validateAPIKeyGroupAvailable(apiKey); !ok {
 				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonAPIKeyGroupUnavailable)

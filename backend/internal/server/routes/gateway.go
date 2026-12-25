@@ -56,7 +56,7 @@ func RegisterGatewayRoutes(
 	if h != nil && h.OpenAIGateway != nil {
 		videoReadEnabled = h.OpenAIGateway.IsVideoReadBridgeEnabledForAPIKey
 	}
-	compositeTarget := compositeTargetPlatformMiddleware(compositeResolver, videoReadEnabled)
+	compositeTarget := compositeTargetPlatformMiddlewareWithUpstream(compositeResolver, h.Gateway, videoReadEnabled)
 	compositeGeminiTarget := compositeGeminiTargetPlatformMiddleware(compositeResolver)
 
 	// 未分组 Key 拦截中间件（按协议格式区分错误响应）
@@ -553,7 +553,7 @@ func getGroupPlatform(c *gin.Context) string {
 	if !ok || apiKey.Group == nil {
 		return ""
 	}
-	if apiKey.Group.Platform == service.PlatformComposite {
+	if apiKey.UsesRequestTargetPlatform() {
 		if platform, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context()); ok {
 			return platform
 		}
@@ -671,6 +671,14 @@ func compositeTargetPlatformMiddleware(
 	resolver *service.CompositeRouteResolver,
 	videoReadEnabled ...func(context.Context, *service.APIKey) bool,
 ) gin.HandlerFunc {
+	return compositeTargetPlatformMiddlewareWithUpstream(resolver, nil, videoReadEnabled...)
+}
+
+func compositeTargetPlatformMiddlewareWithUpstream(
+	resolver *service.CompositeRouteResolver,
+	upstream service.UpstreamPlatformResolver,
+	videoReadEnabled ...func(context.Context, *service.APIKey) bool,
+) gin.HandlerFunc {
 	if resolver == nil {
 		resolver = service.NewCompositeRouteResolver(nil)
 	}
@@ -680,7 +688,7 @@ func compositeTargetPlatformMiddleware(
 	}
 	return func(c *gin.Context) {
 		apiKey, ok := middleware.GetAPIKeyFromContext(c)
-		if !ok || apiKey == nil || apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite {
+		if !ok || apiKey == nil || apiKey.Group == nil || !apiKey.UsesRequestTargetPlatform() {
 			c.Next()
 			return
 		}
@@ -702,6 +710,20 @@ func compositeTargetPlatformMiddleware(
 		// 解析保持一致），避免顶层 model 别名与 session 模型不一致时改错对象。
 		routePath := c.FullPath()
 		model := requestmodel.FromBodyForRoute(routePath, c.GetHeader("Content-Type"), body)
+		if apiKey.Group.Platform != service.PlatformComposite {
+			if model != "" {
+				if upstream != nil {
+					if platform, ok := upstream.UpstreamPlatformForModel(c.Request.Context(), apiKey, model); ok {
+						c.Request = c.Request.WithContext(service.WithResolvedTargetPlatform(c.Request.Context(), platform))
+					}
+				} else if platform, ok := service.DetectModelPlatform(model); ok {
+					c.Request = c.Request.WithContext(service.WithResolvedTargetPlatform(c.Request.Context(), platform))
+				}
+			}
+			requestmodel.ResetRequestBody(c.Request, body)
+			c.Next()
+			return
+		}
 		if model != "" {
 			decision, err := resolver.Resolve(c.Request.Context(), apiKey.Group.ID, model, compositeRouteEndpointForPath(c.Request.URL.Path))
 			if err != nil {
@@ -792,7 +814,14 @@ func compositeGeminiTargetPlatformMiddleware(resolver *service.CompositeRouteRes
 	}
 	return func(c *gin.Context) {
 		apiKey, ok := middleware.GetAPIKeyFromContext(c)
-		if ok && apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
+		if ok && apiKey != nil && apiKey.Group != nil && apiKey.UsesRequestTargetPlatform() {
+			if apiKey.Group.Platform != service.PlatformComposite {
+				if _, resolved := service.ResolvedTargetPlatformFromContext(c.Request.Context()); !resolved {
+					c.Request = c.Request.WithContext(service.WithResolvedTargetPlatform(c.Request.Context(), service.PlatformGemini))
+				}
+				c.Next()
+				return
+			}
 			model := compositeGeminiModelFromParams(c)
 			if model == "" && c.Request != nil && (c.Request.Method == http.MethodPost || c.Request.Method == http.MethodPut || c.Request.Method == http.MethodPatch) {
 				body, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request)

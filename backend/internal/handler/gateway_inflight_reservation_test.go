@@ -163,6 +163,48 @@ func TestWrapUsageRecordTaskContext_HandsReservationToBillingTask(t *testing.T) 
 	require.Equal(t, 0, cache.count())
 }
 
+func TestResyncKeyRouteInflightReservationSwapsGroup(t *testing.T) {
+	cache := newHandlerInflightCache(10)
+	cfg := &config.Config{}
+	cfg.Billing.InflightReservation = config.InflightReservationConfig{Enabled: true, TTLSeconds: 60}
+	billing := service.NewBillingCacheService(cache, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billing.Stop)
+
+	groupAID := int64(1)
+	apiKey := &service.APIKey{
+		ID:      7,
+		User:    &service.User{ID: 5},
+		GroupID: &groupAID,
+		Group:   &service.Group{ID: groupAID, Platform: service.PlatformOpenAI},
+	}
+	est := &countingEstimator{cost: 1, priced: true}
+	c := newInflightTestGinContext()
+	done, err := reserveInflightBalance(c, billing, est, apiKey, nil, tokenInflightEstimate("m", nil))
+	require.NoError(t, err)
+	require.Equal(t, 1, cache.count())
+	require.NotNil(t, service.InflightReservationFromContext(c.Request.Context()))
+
+	// Smart routing selects a subscription group: old balance reservation is
+	// released and the request continues without a balance reservation.
+	groupBID := int64(2)
+	apiKey.GroupID = &groupBID
+	apiKey.Group = &service.Group{ID: groupBID, Platform: service.PlatformOpenAI, SubscriptionType: service.SubscriptionTypeSubscription}
+	sub := &service.UserSubscription{ID: 11, UserID: 5, GroupID: groupBID}
+	require.NoError(t, resyncKeyRouteInflightReservation(c, billing, est, apiKey, sub, tokenInflightEstimate("m", nil)))
+	require.Equal(t, 0, cache.count())
+	require.Nil(t, service.InflightReservationFromContext(c.Request.Context()))
+
+	// Failover back to a balance group reserves again for the selected group.
+	apiKey.GroupID = &groupAID
+	apiKey.Group = &service.Group{ID: groupAID, Platform: service.PlatformOpenAI}
+	require.NoError(t, resyncKeyRouteInflightReservation(c, billing, est, apiKey, nil, tokenInflightEstimate("m", nil)))
+	require.Equal(t, 1, cache.count())
+	require.NotNil(t, service.InflightReservationFromContext(c.Request.Context()))
+
+	done()
+	require.Equal(t, 0, cache.count())
+}
+
 // 新接入的端点（独立 web_search）：在途预留超过余额时拒绝，且不残留预留。
 func TestWebSearch_RejectsWhenInflightExceedsBalance(t *testing.T) {
 	cache := newHandlerInflightCache(1.5)

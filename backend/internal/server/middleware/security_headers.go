@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"log"
+	"net/http"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -149,6 +150,50 @@ func SecurityHeaders(cfg config.CSPConfig, getFrameSrcOrigins func() []string) g
 		}
 		c.Next()
 	}
+}
+
+// AllowSameOriginCanvasEmbedHeaders relaxes frame embedding headers for the
+// same-origin Infinite Canvas route (/canvas/), which is displayed in an iframe
+// by the Sub2API SPA page /infinite-canvas.
+func AllowSameOriginCanvasEmbedHeaders(header http.Header) {
+	if header == nil {
+		return
+	}
+	header.Set("X-Frame-Options", "SAMEORIGIN")
+	values := header.Values("Content-Security-Policy")
+	if len(values) == 0 {
+		return
+	}
+	header.Del("Content-Security-Policy")
+	for _, value := range values {
+		header.Add("Content-Security-Policy", allowSameOriginFrameAncestors(value))
+	}
+}
+
+func allowSameOriginFrameAncestors(policy string) string {
+	segments := strings.Split(policy, ";")
+	replaced := false
+	for i, segment := range segments {
+		fields := strings.Fields(segment)
+		if len(fields) == 0 {
+			continue
+		}
+		if strings.EqualFold(fields[0], "frame-ancestors") {
+			segments[i] = " frame-ancestors 'self'"
+			replaced = true
+		}
+	}
+	if replaced {
+		return strings.Join(segments, ";")
+	}
+	trimmed := strings.TrimSpace(policy)
+	if trimmed != "" && !strings.HasSuffix(trimmed, ";") {
+		trimmed += ";"
+	}
+	if trimmed == "" {
+		return "frame-ancestors 'self';"
+	}
+	return trimmed + " frame-ancestors 'self';"
 }
 
 func isAPIRoutePath(c *gin.Context) bool {

@@ -114,6 +114,8 @@ const createApiKey = (): ApiKey => ({
   key: 'sk-test-key',
   name: 'test-key',
   group_id: null,
+  smart_routing_enabled: false,
+  route_group_ids: [],
   status: 'active',
   ip_whitelist: [],
   ip_blacklist: [],
@@ -748,6 +750,140 @@ describe('user KeysView column settings', () => {
       await getButtonByText(wrapper, 'common.edit').trigger('click')
       expect(wrapper.find('[data-tour="key-form-provider"]').exists()).toBe(false)
       expect(optionIds(wrapper)).toHaveLength(12)
+    })
+  })
+
+  describe('smart routing', () => {
+    const smartRoutingGroups = [
+      { id: 1, name: 'Anthropic group', platform: 'anthropic', rate_multiplier: 1, subscription_type: 'standard' },
+      { id: 2, name: 'OpenAI group', platform: 'openai', rate_multiplier: 1, subscription_type: 'standard' },
+      { id: 3, name: 'Gemini group', platform: 'gemini', rate_multiplier: 1, subscription_type: 'standard' },
+    ]
+    const smartSwitch = (wrapper: VueWrapper) => wrapper.get('[role="dialog"] button[role="switch"]')
+    const toggleSmartRouting = async (wrapper: VueWrapper) => {
+      await smartSwitch(wrapper).trigger('click')
+      await nextTick()
+    }
+    const smartAddSelect = (wrapper: VueWrapper) => wrapper.get('select.input')
+    const availableSmartRouteIds = (wrapper: VueWrapper) =>
+      smartAddSelect(wrapper)
+        .findAll('option')
+        .filter((option) => option.text().includes(' · '))
+        .map((option) => Number((option.element as HTMLOptionElement).value))
+    const addSmartRouteGroup = async (wrapper: VueWrapper, groupId: number) => {
+      await smartAddSelect(wrapper).setValue(String(groupId))
+      await nextTick()
+      await getButtonByText(wrapper, 'keys.smartRoutingAddButton').trigger('click')
+      await nextTick()
+    }
+    const chooseProvider = (wrapper: VueWrapper, value: string) =>
+      wrapper.get(`input[name="key-provider"][value="${value}"]`).setValue()
+    const openCreate = async (groups = smartRoutingGroups) => {
+      getAvailableGroups.mockResolvedValue(groups)
+      const wrapper = await mountView()
+      await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
+      await nextTick()
+      return wrapper
+    }
+
+    it('initializes smart routing with the current provider group as the primary route', async () => {
+      const wrapper = await openCreate()
+      await toggleSmartRouting(wrapper)
+
+      expect(availableSmartRouteIds(wrapper)).toEqual([2, 3])
+      await wrapper.get('[data-tour="key-form-name"]').setValue('Smart key')
+      vi.mocked(keysAPI.create).mockResolvedValue({ ...createApiKey(), group_id: 1 })
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+
+      expect(vi.mocked(keysAPI.create).mock.calls[0][1]).toBe(1)
+      expect(vi.mocked(keysAPI.create).mock.calls[0][8]).toEqual({
+        smart_routing_enabled: true,
+        route_group_ids: [1],
+      })
+    })
+
+    it('adds and reorders smart route groups by their raw indices', async () => {
+      const wrapper = await openCreate()
+      await toggleSmartRouting(wrapper)
+      await addSmartRouteGroup(wrapper, 2)
+      await addSmartRouteGroup(wrapper, 3)
+
+      expect(availableSmartRouteIds(wrapper)).toEqual([])
+      const moveDownButtons = wrapper.findAll('button[aria-label="keys.smartRoutingMoveDown"]')
+      expect(moveDownButtons).toHaveLength(3)
+      await moveDownButtons[0].trigger('click')
+      await nextTick()
+      await wrapper.get('[data-tour="key-form-name"]').setValue('Smart key')
+      vi.mocked(keysAPI.create).mockResolvedValue({ ...createApiKey(), group_id: 2 })
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+
+      expect(vi.mocked(keysAPI.create).mock.calls[0][1]).toBe(2)
+      expect(vi.mocked(keysAPI.create).mock.calls[0][8]).toEqual({
+        smart_routing_enabled: true,
+        route_group_ids: [2, 1, 3],
+      })
+    })
+
+    it('removes the displayed smart route group using its raw index when stale ids are present', async () => {
+      const key: ApiKey = {
+        ...createApiKey(),
+        group_id: 1,
+        smart_routing_enabled: true,
+        route_group_ids: [1, 999, 2],
+        group: { id: 1, name: 'Anthropic group', platform: 'anthropic' } as ApiKey['group'],
+      }
+      listKeys.mockResolvedValueOnce({ items: [key], total: 1, page: 1, page_size: 20, pages: 1 })
+      getAvailableGroups.mockResolvedValue(smartRoutingGroups)
+      updateKey.mockResolvedValue({ ...key, route_group_ids: [1, 999] })
+      const wrapper = await mountView()
+      await getButtonByText(wrapper, 'common.edit').trigger('click')
+      await nextTick()
+
+      const removeButtons = wrapper.findAll('button[aria-label="keys.smartRoutingRemove"]')
+      expect(removeButtons).toHaveLength(2)
+      await removeButtons[1].trigger('click')
+      await nextTick()
+
+      expect(wrapper.findAll('button[aria-label="keys.smartRoutingRemove"]')).toHaveLength(1)
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+
+      expect(updateKey).toHaveBeenCalledWith(
+        key.id,
+        expect.objectContaining({
+          group_id: 1,
+          smart_routing_enabled: true,
+          route_group_ids: [1, 999],
+        })
+      )
+    })
+
+    it('keeps cross-platform route candidates and selected routes when switching provider tabs', async () => {
+      const wrapper = await openCreate()
+      await toggleSmartRouting(wrapper)
+
+      expect(availableSmartRouteIds(wrapper)).toEqual([2, 3])
+      await chooseProvider(wrapper, 'openai')
+      await nextTick()
+
+      expect(availableSmartRouteIds(wrapper)).toEqual([2, 3])
+      expect(wrapper.findAll('button[aria-label="keys.smartRoutingRemove"]')).toHaveLength(1)
+    })
+
+    it('syncs group_id and the provider tab to the primary route when smart routing is disabled', async () => {
+      const wrapper = await openCreate()
+      await toggleSmartRouting(wrapper)
+      await chooseProvider(wrapper, 'openai')
+      await nextTick()
+      await addSmartRouteGroup(wrapper, 2)
+
+      await toggleSmartRouting(wrapper)
+
+      expect(wrapper.get<HTMLInputElement>('input[name="key-provider"][value="anthropic"]').element.checked).toBe(true)
+      expect(wrapper.get<HTMLInputElement>('input[name="key-provider"][value="openai"]').element.checked).toBe(false)
+      expect(wrapper.findComponent('[data-tour="key-form-group"]').props('modelValue')).toBe(1)
     })
   })
 

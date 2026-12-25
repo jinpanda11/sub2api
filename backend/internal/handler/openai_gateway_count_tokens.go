@@ -98,6 +98,11 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 	c.Request = c.Request.WithContext(service.WithOpenAIProfitControlSuppressed(c.Request.Context()))
 	requestPlatform := openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
 	sessionHash := h.gatewayService.GenerateSessionHash(c, body)
+	routeBillingChecked := newKeyRouteBillingChecked(apiKey)
+	routeGroupID := int64(0)
+	if apiKey != nil && apiKey.GroupID != nil {
+		routeGroupID = *apiKey.GroupID
+	}
 	requestStart := time.Now()
 	account, err := h.gatewayService.SelectAccountForTokenCount(
 		c.Request.Context(),
@@ -129,6 +134,31 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 	if rejectSelectedAccountIfModerated(c, account.ID, nil, h.openAISecurityAuditError) {
 		return
 	}
+	if apiKey != nil && apiKey.IsSmartRouting() {
+		nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
+		if subErr != nil {
+			status, code, message, retryAfter := billingErrorDetails(subErr)
+			if retryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(retryAfter))
+			}
+			h.errorResponse(c, status, code, message)
+			return
+		}
+		subscription = nextSub
+		if apiKey.GroupID != nil && *apiKey.GroupID != routeGroupID {
+			channelMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+			if compositePoolAttemptPolicyApplies(c, apiKey) {
+				channelMapping = service.ChannelMappingResult{MappedModel: reqModel}
+			}
+			routingModel = reqModel
+			forwardBody = body
+			if channelMapping.Mapped {
+				routingModel = channelMapping.MappedModel
+				forwardBody = h.gatewayService.ReplaceModelInBody(body, routingModel)
+			}
+			routeGroupID = *apiKey.GroupID
+		}
+	}
 	setOpsSelectedAccount(c, account.ID, account.Platform)
 	if compositePoolAttemptPolicyApplies(c, apiKey) {
 		attemptMapping := h.gatewayService.CompositePoolAttemptChannelMapping(
@@ -138,8 +168,11 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 		}
 	}
 	if err := h.gatewayService.ForwardResponsesInputTokens(c.Request.Context(), c, account, forwardBody); err != nil {
+		h.gatewayService.RecordRouteGroupForwardFailure(c.Request.Context(), routingModel, service.GetOpsCyberPolicy(c) != nil)
 		reqLog.Error("openai_input_tokens.forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+		return
 	}
+	h.gatewayService.SettleRouteGroupForwardResult(c.Request.Context(), c, apiKey, routingModel, &service.OpenAIForwardResult{Model: routingModel}, service.GetOpsCyberPolicy(c) != nil)
 }
 
 // GrokCountTokens handles Anthropic-compatible count_tokens requests locally.
@@ -282,6 +315,11 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 	// token 计数都返回 no available accounts。
 	c.Request = c.Request.WithContext(service.WithOpenAIProfitControlSuppressed(c.Request.Context()))
 	sessionHash := h.gatewayService.GenerateSessionHash(c, body)
+	routeBillingChecked := newKeyRouteBillingChecked(apiKey)
+	routeGroupID := int64(0)
+	if apiKey != nil && apiKey.GroupID != nil {
+		routeGroupID = *apiKey.GroupID
+	}
 	currentRoutingModel := routingModel
 	if preferredMappedModel != "" {
 		currentRoutingModel = preferredMappedModel
@@ -319,6 +357,26 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 	if rejectSelectedAccountIfModerated(c, account.ID, nil, h.anthropicSecurityAuditError) {
 		return
 	}
+	if apiKey != nil && apiKey.IsSmartRouting() {
+		nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
+		if subErr != nil {
+			status, code, message, retryAfter := billingErrorDetails(subErr)
+			if retryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(retryAfter))
+			}
+			h.anthropicErrorResponse(c, status, code, message)
+			return
+		}
+		subscription = nextSub
+		if apiKey.GroupID != nil && *apiKey.GroupID != routeGroupID {
+			channelMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+			if compositePoolAttemptPolicyApplies(c, apiKey) {
+				channelMapping = service.ChannelMappingResult{MappedModel: reqModel}
+			}
+			preferredMappedModel = resolveOpenAIMessagesDispatchMappedModel(c, apiKey, reqModel)
+			routeGroupID = *apiKey.GroupID
+		}
+	}
 	setOpsSelectedAccount(c, account.ID, account.Platform)
 	attemptMapping := channelMapping
 	if compositePoolAttemptPolicyApplies(c, apiKey) {
@@ -329,6 +387,9 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 	defaultMappedModel := preferredMappedModel
 
 	if err := h.gatewayService.ForwardCountTokensAsAnthropic(c.Request.Context(), c, account, forwardBody, defaultMappedModel); err != nil {
+		h.gatewayService.RecordRouteGroupForwardFailure(c.Request.Context(), currentRoutingModel, service.GetOpsCyberPolicy(c) != nil)
 		reqLog.Error("openai_count_tokens.forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+		return
 	}
+	h.gatewayService.SettleRouteGroupForwardResult(c.Request.Context(), c, apiKey, currentRoutingModel, &service.OpenAIForwardResult{Model: currentRoutingModel}, service.GetOpsCyberPolicy(c) != nil)
 }

@@ -4,6 +4,24 @@
 
 ## 未发布
 
+### 无限画布
+
+- 无限画布改为默认同源内置：Infinite Canvas 纯 Web 构建产物随 Sub2API 二进制和镜像一起打包，由后端在 `/canvas/` 同源托管，SPA 新增 `/infinite-canvas` 页面以 iframe 嵌入，默认无需独立子域名、额外容器或 Nginx 反代即可使用。
+- `server.canvas_url` / `SERVER_CANVAS_URL` 默认改为 `/canvas`，设为 `off` 可关闭入口；仍支持配置外部 URL 覆盖。保留 `INFINITE_CANVAS_STATIC_DIR` 和 `INFINITE_CANVAS_UPSTREAM` 作为可选覆盖方式。
+- `/canvas/` 响应放开同源 iframe 所需的 `X-Frame-Options: SAMEORIGIN` 和 CSP `frame-ancestors 'self'`；画布页面改为从当前页面 origin 获取网关地址，直接调用同源 `/v1`。
+- Infinite Canvas fork 支持以 `/canvas/` 子路径构建（路由 basename、静态资源 base 修正），并移除内联主题脚本以兼容 Sub2API CSP；`SUB2API_PARENT_ORIGIN` 默认改为当前页面 origin。
+- 同步 kiss-kedaya 的 AI 工具开关模块：新增 `ai_tools_enabled` 设置（管理员后台「设置 → 功能开关 → AI 工具」，默认开启）。关闭后隐藏侧栏（无限画布、批量生图）和仪表盘快捷入口，直接访问 `/infinite-canvas`、`/batch-image` 自动重定向到仪表盘，后端 `/canvas/` 返回未安装（404）；`GET /api/v1/settings/public` 和 SSR 注入同步返回该开关。
+
+### 智能路由
+
+- 同步 kiss-kedaya 智能路由核心：API Key 可绑定跨平台候选分组，网关按模型与协议过滤适配分组；选组综合分组倍率、用户倍率、渠道质量（成功率、缓存率、TTFT）、优先级、实时健康冷却/半开探测与会话粘性排序，当前组不可用时按顺序兜底并记录请求级失败组。
+- 新增 `api_key_routes.go`、`group_route_plan.go`、`group_route_quality.go`、`group_route_health.go`、`key_route_selection.go`，以及路由绑定缓存 `RouteGroupBindingCache`、渠道质量行 `RouteQualityRows` / `RouteGroupQualityCache`；转发成功后结算路由健康，选组失败记录健康与请求级失败。
+- API Key 的 `route_mode`、`route_group_count`、`is_smart_routing` 通过 DTO 输出；前端 Key 创建/编辑支持跨平台候选分组添加、排序与移除，并同步中英文说明。
+- 智能路由请求上下文动态跟随实际选中分组：`ctxkey.Group` 与计费分组使用实际服务分组；切换分组时同步渠道映射、利润控制门、订阅绑定与分组计费资格复检，并在组间切换时释放旧分组的余额在途预留、按新分组重新登记/取消。已覆盖 Gateway Messages（含 Gemini 分支）/Chat Completions/Responses/CountTokens、OpenAI Responses/Messages/Chat Completions/Embeddings/Images/AlphaSearch/CountTokens、Gemini v1beta/Interactions/CachedContents 创建、SystemOne、Web Search、Grok Media/Voice/Realtime、Live 及 Responses WebSocket。
+- 复合分组（composite）作为入口分组保持既有路由决策，智能路由不会把流量切入或切出 composite 候选分组，避免复用入口解析出的目标平台/请求体。
+- 分组生命周期与路由绑定缓存：用户分组迁移或分组删除清空时同步更新 `api_key_route_groups`；智能路由主分组失效时提升下一个候选分组，仅剩一个分组时自动停用智能路由。API Key 更新/删除或分组迁移/删除时主动清理 `route_group:*` 会话绑定，避免移除后重新加入分组时命中旧绑定。
+- 当前已完成编译、相关 Go 包与前端测试；真实浏览器/生产环境端到端联调及数据库集成测试仍需补做。
+
 ### 开发与发布
 
 - CI 的 `shell` 检查迁移到 Ubuntu，`apple-container` 权限校验和 `plutil` 测试夹具兼容 Linux，不再依赖 macOS runner；合并后 main 的 CI 与 Security Scan 全部通过。

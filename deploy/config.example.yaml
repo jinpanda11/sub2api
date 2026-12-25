@@ -27,8 +27,8 @@ server:
   # 用于生成邮件中的外部链接（例如：重置密码链接）的前端基础地址
   # Example: "https://example.com"
   frontend_url: ""
-  # Infinite Canvas 子站地址；留空默认 https://canvas.xiaoqie.xyz，设为 off 可关闭入口
-  canvas_url: "https://canvas.xiaoqie.xyz"
+  # Infinite Canvas 已内置在同源 /canvas；留空默认使用内置地址，设为 off 可关闭入口；也可配置外部 URL
+  canvas_url: "/canvas"
   # Maximum time to receive complete request headers. Does not limit response streams.
   # 完整读取请求头的最大时间；不限制响应流持续时间。
   read_header_timeout: 10

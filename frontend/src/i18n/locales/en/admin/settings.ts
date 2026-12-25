@@ -76,6 +76,12 @@ export default {
           enabled: 'Show Plugin Management',
           enabledHint: 'Turning this off only hides the sidebar entry; loaded or running plugins are not stopped.',
         },
+        aiTools: {
+          title: 'AI Tools',
+          description: 'Control the console AI Tools entries (Infinite Canvas and Batch Image). Enabled by default.',
+          enabled: 'Enable AI Tools',
+          enabledHint: 'When off, Infinite Canvas and Batch Image are hidden from the sidebar and dashboard quick actions, and direct route visits are redirected.',
+        },
         riskControl: {
           title: 'Risk Control',
           description: 'Enable the content moderation menu and gateway audit entry point. Disabled by default.',

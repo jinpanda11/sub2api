@@ -165,7 +165,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			AbortWithError(c, 401, "USER_INACTIVE", "User account is not active")
 			return
 		}
-		smartRoutingActive := apiKey.SmartRoutingEnabled && len(apiKey.RouteGroupIDs) > 1
+		smartRoutingActive := apiKey.IsSmartRouting()
 		if !smartRoutingActive {
 			if abortIfAPIKeyGroupUnavailable(c, apiKey) {
 				return
