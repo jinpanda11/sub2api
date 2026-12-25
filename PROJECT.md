@@ -11,9 +11,9 @@
 | 上游基线 | [上游提交 7c874acaf](https://github.com/Wei-Shaw/sub2api/tree/7c874acaf2f58dda0652ede6d23d3a707f2a5554)，当时 VERSION 为 `0.2.32`。当前 fork 在此基础上维护 |
 | 自有 fork | https://github.com/jinpanda11/sub2api ，默认分支 `main`；`origin` 指向自有 fork，`upstream` 指向 Wei-Shaw/sub2api。交接文档已随 `main` 提交 |
 | 本地工作区 | 交接文档原件目录保留；源码工作副本在同级 `sub2api-source`，当前位于 `main`。无限画布 fork 工作副本在同级 `infinite-canvas-source`，当前位于 `main` |
-| 已合并改动 | PR #2 `0a2c2e722`：交接文档 + 自有安装/更新地址；PR #3 `25f17c74f`：智能路由；PR #4 `3c818610a`：无限画布集成 |
+| 已合并改动 | PR #2 `0a2c2e722`：交接文档 + 自有安装/更新地址；PR #3 `25f17c74f`：智能路由；PR #4 `3c818610a`：无限画布集成；PR #5 `0c2144ab1`：交接更新；PR #6 `b8cb93704`：注册 Release 工作流；PR #7 `52518b5e3`：v1.0.0 发布；详见下文与发布记录 |
 | 无限画布 fork | https://github.com/jinpanda11/infinite-canvas （fork 自 basketikun/infinite-canvas，MIT）。`main` 包含 `0b83eb3` Sub2API bridge，基于纯 Web 版 v1.1.0 附近提交；保留原作者信息和页面标识 |
-| 发布进度 | `AUTO_RELEASE` 未设置，当前为手动模式；`VERSION` 仍为 `0.2.32`，尚无本 fork 的 Release 和 GHCR 镜像发布记录。Actions 列表已有 CI、CLA Assistant、Security Scan、Start Release；`release.yml` 尚未出现在 Workflows 列表中，需要继续核实并完成原版 Release 试跑。GHCR 包权限未验证 |
+| 发布进度 | 已发布 [v1.0.0](https://github.com/jinpanda11/sub2api/releases/tag/v1.0.0)（提交 `52518b5e3`，`VERSION=1.0.0`）。`AUTO_RELEASE` 未设置，仍为手动模式。Release 工作流已注册；GHCR `ghcr.io/jinpanda11/sub2api:1.0.0` 和 `:latest` 已发布。CI `shell` job 的 macOS runner 长期排队，本次发布通过 dry_run + 手工标签完成 |
 | 部署进度 | 未记录生产部署。无限画布尚未部署和端到端联调；计划使用子域名 `canvas.xiaoqie.xyz`，Sub2API 主页面 origin 暂按 `https://xiaoqie.xyz` 设计（可按实际部署通过环境变量调整） |
 
 ## 已合并改动
@@ -53,6 +53,22 @@
   - `apps/web/src/sub2api-bridge.ts` 接收 `sub2api:hello/configure/clear`，在现有渠道存储中更新 `Sub2API` 渠道和分组，拉取 `/v1/models` 并映射模型；
   - 纯 Web 的项目/素材仍保存在浏览器 IndexedDB/localforage，不做云同步；
   - 保留 MIT 协议、原作者信息和前端页面标识。
+
+## 发布记录
+
+### v1.0.0 — 2026-12-25
+
+- 标签：`v1.0.0`
+- 提交：`52518b5e3`（`release: v1.0.0 (#7)`）；`backend/cmd/server/VERSION` = `1.0.0`
+- GitHub Release：https://github.com/jinpanda11/sub2api/releases/tag/v1.0.0
+- 附件：`checksums.txt`、`sub2api_1.0.0_linux_amd64.tar.gz`、`sub2api_1.0.0_linux_arm64.tar.gz`、`sub2api_1.0.0_darwin_amd64.tar.gz`、`sub2api_1.0.0_darwin_arm64.tar.gz`、`sub2api_1.0.0_windows_amd64.zip`
+- GHCR 镜像：
+  - `ghcr.io/jinpanda11/sub2api:1.0.0`（多架构 digest `sha256:9fc240a7d5fbb10b68e79ee67c1e892f1f7b16f6b98933b3351cc17c2d3cb140`）
+  - `ghcr.io/jinpanda11/sub2api:latest` 指向同一 digest
+  - `1.0.0-amd64` / `1.0.0-arm64` 已发布
+- 发布方式：`Start Release` 的 `dry_run`（run 51751220318）成功；`v1.0.0` 标签触发正式 `Release`（run 51752174108）。首次正式发布因 macOS `shell` CI 队列阻塞无法满足 Start Release 的 CI 检查，按发版指南使用原版手工标签入口；首次推送 GHCR 因已有包未授权写入失败，授权包 Actions Write 后重跑成功。
+- 迁移：`254_add_api_key_smart_routing.sql`（`api_keys.smart_routing_enabled`、`api_key_route_groups`）
+- 发布说明：`.github/release-notes/v1.0.0.md`
 
 ## 本地工作区与远程
 
@@ -104,12 +120,12 @@
 5. **Sub2API**：设置 `SERVER_CANVAS_URL=https://canvas.xiaoqie.xyz`（默认值已是该地址；如果主站实际不是 `https://xiaoqie.xyz`，两边同时调整），重启后检查侧栏出现「无限画布」入口。
 6. **联调检查**：选择已有 Key、在当前页面新建指定分组 Key、画布拉取模型列表、文本/图片/视频请求正常并进入 Sub2API 用量日志、智能路由 Key 的主备分组切换正常、iframe 刷新恢复配置、确认画布页面无法读取 Sub2API JWT。
 
-## 发版前还要处理
+## 后续发布与待处理
 
-1. 核实自定义发布工作流与 Actions 列表：当前 `release.yml` 文件存在但未出现在 Actions workflows 列表中，需要确认是否已注册；确认 `AUTO_RELEASE` 仍为空/手动模式。
-2. 用原版 `Release` 对 `main` 做一次 `dry_run`，确认前端、五个平台二进制和镜像构建；再准备首次正式发布 PR（提升 `VERSION` 并新增 `.github/release-notes/vX.Y.Z.md`）。
-3. 确认 GHCR 包 `ghcr.io/jinpanda11/sub2api` 的 Actions 写入权限和可见性；首次发布后按发版指南固定 Compose/Apple container 镜像版本。
-4. 合并后 main 的 CI/Security Scan 结果、Canvas 部署和真实浏览器端到端联调仍需在部署环境确认。
+1. CI 的 `shell` job 在合并后多次长时间排队（macOS runner 未分配，最终被取消）；需确认是否有可用 macOS runner 或调整该 CI 检查后再依赖 Start Release 的自动 CI 校验。
+2. 确认 `AUTO_RELEASE` 保持未启用；下一次发布前更新 `VERSION` 和 `.github/release-notes/vX.Y.Z.md`，可按 `Start Release` 试跑后正式发布。
+3. 生产部署前按 `1.0.0` 固定 Compose / Apple container 镜像标签；核对 GHCR 包 `ghcr.io/jinpanda11/sub2api` 的 Actions 写入权限和可见性。
+4. 无限画布部署到 `canvas.xiaoqie.xyz` 并完成 DNS/TLS/Nginx 和真实浏览器端到端联调。
 
 ## 已有原版实例如何切换到自己的镜像
 
@@ -144,7 +160,7 @@ docker compose logs --tail 100 sub2api
 
 ## 下次接手要确认
 
-1. Actions 中 `Release` 工作流是否已注册，首次 `dry_run`、正式发布和 GHCR 制品/镜像是否完成。
-2. 无限画布是否已按 `deploy/nginx-canvas.example.conf` 部署到 `canvas.xiaoqie.xyz`，DNS/TLS/反向代理和 `/canvas` 端到端验证是否完成。
+1. 无限画布是否已按 `deploy/nginx-canvas.example.conf` 部署到 `canvas.xiaoqie.xyz`，DNS/TLS/反向代理和 `/canvas` 端到端验证是否完成。
+2. 下一次发布前检查 `AUTO_RELEASE`、CI `shell` 队列问题、GHCR 包权限及 `VERSION` / release notes。
 3. 是否需要继续完善智能路由的边界行为（分组批量替换/删除后的 route 行迁移、订阅分组 fallback 校验等）。
 4. 同步上游前检查 `infinite-canvas` 上游存储格式和版本变化；画布 fork 只保留最小 bridge 补丁并保留原作者信息。
