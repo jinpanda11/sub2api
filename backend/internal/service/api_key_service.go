@@ -27,8 +27,12 @@ import (
 )
 
 var (
-	ErrAPIKeyNotFound  = infraerrors.NotFound("API_KEY_NOT_FOUND", "api key not found")
-	ErrGroupNotAllowed = infraerrors.Forbidden("GROUP_NOT_ALLOWED", "user is not allowed to bind this group")
+	ErrAPIKeyNotFound           = infraerrors.NotFound("API_KEY_NOT_FOUND", "api key not found")
+	ErrGroupNotAllowed          = infraerrors.Forbidden("GROUP_NOT_ALLOWED", "user is not allowed to bind this group")
+	ErrSmartRoutingEmpty        = infraerrors.BadRequest("SMART_ROUTING_EMPTY", "smart routing requires at least one group")
+	ErrSmartRoutingDuplicate    = infraerrors.BadRequest("SMART_ROUTING_DUPLICATE_GROUP", "route groups must not contain duplicates")
+	ErrSmartRoutingInvalidGroup = infraerrors.BadRequest("SMART_ROUTING_INVALID_GROUP", "route group not found, inactive, or unavailable")
+	ErrSmartRoutingPlatform     = infraerrors.BadRequest("SMART_ROUTING_PLATFORM_MISMATCH", "all route groups must have the same platform")
 	// ErrAPIKeyExists is internal only: it may describe a unique-constraint race
 	// or an existing key owned by another user. It must never reach API clients,
 	// otherwise key creation becomes an API key existence oracle.
@@ -74,11 +78,13 @@ const (
 // 若编辑 Key 时无条件整行回写，并发累计的配额与限流计数就会被旧快照覆盖。
 // 因此调用方必须显式声明要改的列。
 type APIKeyUpdateFields struct {
-	Name      bool
-	Status    bool
-	Quota     bool
-	GroupID   bool
-	ExpiresAt bool
+	Name                bool
+	Status              bool
+	Quota               bool
+	GroupID             bool
+	SmartRoutingEnabled bool
+	RouteGroups         bool
+	ExpiresAt           bool
 	// QuotaUsed 仅供"重置配额用量"路径声明；常规计费走 IncrementQuotaUsed。
 	QuotaUsed bool
 	// RateLimits 覆盖 rate_limit_5h / _1d / _7d 三个阈值。
@@ -224,11 +230,13 @@ type APIKeyAuthCacheInvalidator interface {
 
 // CreateAPIKeyRequest 创建API Key请求
 type CreateAPIKeyRequest struct {
-	Name        string   `json:"name"`
-	GroupID     *int64   `json:"group_id"`
-	CustomKey   *string  `json:"custom_key"`   // 可选的自定义key
-	IPWhitelist []string `json:"ip_whitelist"` // IP 白名单
-	IPBlacklist []string `json:"ip_blacklist"` // IP 黑名单
+	Name                string   `json:"name"`
+	GroupID             *int64   `json:"group_id"`
+	SmartRoutingEnabled bool     `json:"smart_routing_enabled"`
+	RouteGroupIDs       []int64  `json:"route_group_ids"`
+	CustomKey           *string  `json:"custom_key"`   // 可选的自定义key
+	IPWhitelist         []string `json:"ip_whitelist"` // IP 白名单
+	IPBlacklist         []string `json:"ip_blacklist"` // IP 黑名单
 
 	// Quota fields
 	Quota         float64 `json:"quota"`           // Quota limit in USD (0 = unlimited)
@@ -242,11 +250,13 @@ type CreateAPIKeyRequest struct {
 
 // UpdateAPIKeyRequest 更新API Key请求
 type UpdateAPIKeyRequest struct {
-	Name        *string   `json:"name"`
-	GroupID     *int64    `json:"group_id"`
-	Status      *string   `json:"status"`
-	IPWhitelist *[]string `json:"ip_whitelist"` // IP 白名单（nil 不修改，空数组清空）
-	IPBlacklist *[]string `json:"ip_blacklist"` // IP 黑名单（nil 不修改，空数组清空）
+	Name                *string   `json:"name"`
+	GroupID             *int64    `json:"group_id"`
+	SmartRoutingEnabled *bool     `json:"smart_routing_enabled"`
+	RouteGroupIDs       *[]int64  `json:"route_group_ids"`
+	Status              *string   `json:"status"`
+	IPWhitelist         *[]string `json:"ip_whitelist"` // IP 白名单（nil 不修改，空数组清空）
+	IPBlacklist         *[]string `json:"ip_blacklist"` // IP 黑名单（nil 不修改，空数组清空）
 
 	// Quota fields
 	Quota           *float64   `json:"quota"`       // Quota limit in USD (nil = no change, 0 = unlimited)
@@ -500,6 +510,46 @@ func (s *APIKeyService) canUserBindGroup(ctx context.Context, user *User, group 
 	return user.CanBindGroup(group.ID, group.IsExclusive)
 }
 
+// validateSmartRouteGroups 校验智能路由分组列表：非空、去重、存在且启用、同平台、用户有权限。
+func (s *APIKeyService) validateSmartRouteGroups(ctx context.Context, user *User, ids []int64) ([]int64, *Group, error) {
+	if len(ids) == 0 {
+		return nil, nil, ErrSmartRoutingEmpty
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	normalized := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			return nil, nil, ErrSmartRoutingInvalidGroup
+		}
+		if _, exists := seen[id]; exists {
+			return nil, nil, ErrSmartRoutingDuplicate
+		}
+		seen[id] = struct{}{}
+		normalized = append(normalized, id)
+	}
+	var platform string
+	var primary *Group
+	for i, id := range normalized {
+		group, err := s.groupRepo.GetByID(ctx, id)
+		if err != nil {
+			return nil, nil, ErrSmartRoutingInvalidGroup
+		}
+		if !group.IsActive() {
+			return nil, nil, ErrSmartRoutingInvalidGroup
+		}
+		if i == 0 {
+			platform = group.Platform
+			primary = group
+		} else if group.Platform != platform {
+			return nil, nil, ErrSmartRoutingPlatform
+		}
+		if !s.canUserBindGroup(ctx, user, group) {
+			return nil, nil, ErrGroupNotAllowed
+		}
+	}
+	return normalized, primary, nil
+}
+
 // Create 创建API Key
 func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIKeyRequest) (*APIKey, error) {
 	if err := validateCreateAPIKeyRequest(req); err != nil {
@@ -525,9 +575,24 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		}
 	}
 
-	// 验证分组权限（如果指定了分组）
-	if req.GroupID != nil {
-		group, err := s.groupRepo.GetByID(ctx, *req.GroupID)
+	// 验证分组权限（如果指定了分组）。智能路由开启时按列表校验，group_id 同步为首项。
+	smartRoutingEnabled := req.SmartRoutingEnabled
+	groupID := req.GroupID
+	var routeGroupIDs []int64
+	if smartRoutingEnabled {
+		ids := req.RouteGroupIDs
+		if len(ids) == 0 && groupID != nil {
+			ids = []int64{*groupID}
+		}
+		normalized, primary, err := s.validateSmartRouteGroups(ctx, user, ids)
+		if err != nil {
+			return nil, err
+		}
+		routeGroupIDs = normalized
+		primaryID := primary.ID
+		groupID = &primaryID
+	} else if groupID != nil {
+		group, err := s.groupRepo.GetByID(ctx, *groupID)
 		if err != nil {
 			return nil, fmt.Errorf("get group: %w", err)
 		}
@@ -584,18 +649,20 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 
 	// 创建API Key记录
 	apiKey := &APIKey{
-		UserID:      userID,
-		Key:         key,
-		Name:        html.EscapeString(req.Name),
-		GroupID:     req.GroupID,
-		Status:      StatusActive,
-		IPWhitelist: req.IPWhitelist,
-		IPBlacklist: req.IPBlacklist,
-		Quota:       req.Quota,
-		QuotaUsed:   0,
-		RateLimit5h: req.RateLimit5h,
-		RateLimit1d: req.RateLimit1d,
-		RateLimit7d: req.RateLimit7d,
+		UserID:              userID,
+		Key:                 key,
+		Name:                html.EscapeString(req.Name),
+		GroupID:             groupID,
+		SmartRoutingEnabled: smartRoutingEnabled,
+		RouteGroupIDs:       routeGroupIDs,
+		Status:              StatusActive,
+		IPWhitelist:         req.IPWhitelist,
+		IPBlacklist:         req.IPBlacklist,
+		Quota:               req.Quota,
+		QuotaUsed:           0,
+		RateLimit5h:         req.RateLimit5h,
+		RateLimit1d:         req.RateLimit1d,
+		RateLimit7d:         req.RateLimit7d,
 	}
 
 	// Set expiration time if specified
@@ -854,24 +921,59 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		fields.Name = true
 	}
 
-	if req.GroupID != nil {
-		// 验证分组权限
+	if req.SmartRoutingEnabled != nil || req.RouteGroupIDs != nil || req.GroupID != nil {
 		user, err := s.userRepo.GetByID(ctx, userID)
 		if err != nil {
 			return nil, fmt.Errorf("get user: %w", err)
 		}
-
-		group, err := s.groupRepo.GetByID(ctx, *req.GroupID)
-		if err != nil {
-			return nil, fmt.Errorf("get group: %w", err)
+		targetSmart := apiKey.SmartRoutingEnabled
+		if req.SmartRoutingEnabled != nil {
+			targetSmart = *req.SmartRoutingEnabled
 		}
-
-		if !s.canUserBindGroup(ctx, user, group) {
-			return nil, ErrGroupNotAllowed
+		if targetSmart {
+			var ids []int64
+			if req.RouteGroupIDs != nil {
+				ids = *req.RouteGroupIDs
+			} else if req.GroupID != nil {
+				ids = []int64{*req.GroupID}
+			} else {
+				ids = append([]int64(nil), apiKey.RouteGroupIDs...)
+			}
+			if len(ids) == 0 && apiKey.GroupID != nil {
+				ids = []int64{*apiKey.GroupID}
+			}
+			normalized, primary, err := s.validateSmartRouteGroups(ctx, user, ids)
+			if err != nil {
+				return nil, err
+			}
+			apiKey.SmartRoutingEnabled = true
+			apiKey.RouteGroupIDs = normalized
+			primaryID := primary.ID
+			apiKey.GroupID = &primaryID
+			fields.SmartRoutingEnabled = true
+			fields.GroupID = true
+			fields.RouteGroups = true
+		} else {
+			if apiKey.SmartRoutingEnabled {
+				apiKey.SmartRoutingEnabled = false
+				fields.SmartRoutingEnabled = true
+			}
+			if len(apiKey.RouteGroupIDs) > 0 {
+				apiKey.RouteGroupIDs = nil
+				fields.RouteGroups = true
+			}
+			if req.GroupID != nil {
+				group, err := s.groupRepo.GetByID(ctx, *req.GroupID)
+				if err != nil {
+					return nil, fmt.Errorf("get group: %w", err)
+				}
+				if !s.canUserBindGroup(ctx, user, group) {
+					return nil, ErrGroupNotAllowed
+				}
+				apiKey.GroupID = req.GroupID
+				fields.GroupID = true
+			}
 		}
-
-		apiKey.GroupID = req.GroupID
-		fields.GroupID = true
 	}
 
 	if req.Status != nil {

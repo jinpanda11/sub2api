@@ -44,6 +44,9 @@ func (APIKey) Fields() []ent.Field {
 		field.Int64("group_id").
 			Optional().
 			Nillable(),
+		field.Bool("smart_routing_enabled").
+			Default(false).
+			Comment("Whether smart routing across ordered route groups is enabled"),
 		field.String("status").
 			MaxLen(20).
 			Default(domain.StatusActive),
@@ -130,6 +133,7 @@ func (APIKey) Edges() []ent.Edge {
 			Field("group_id").
 			Unique(),
 		edge.To("usage_logs", UsageLog.Type),
+		edge.To("route_groups", APIKeyRouteGroup.Type),
 	}
 }
 

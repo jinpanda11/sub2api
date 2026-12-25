@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/apikey"
+	"github.com/Wei-Shaw/sub2api/ent/apikeyroutegroup"
 	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	"github.com/Wei-Shaw/sub2api/ent/user"
@@ -55,7 +57,8 @@ func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) erro
 		SetNillableExpiresAt(key.ExpiresAt).
 		SetRateLimit5h(key.RateLimit5h).
 		SetRateLimit1d(key.RateLimit1d).
-		SetRateLimit7d(key.RateLimit7d)
+		SetRateLimit7d(key.RateLimit7d).
+		SetSmartRoutingEnabled(key.SmartRoutingEnabled)
 
 	if len(key.IPWhitelist) > 0 {
 		builder.SetIPWhitelist(key.IPWhitelist)
@@ -70,8 +73,27 @@ func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) erro
 		key.LastUsedAt = created.LastUsedAt
 		key.CreatedAt = created.CreatedAt
 		key.UpdatedAt = created.UpdatedAt
+		if routeErr := r.replaceRouteGroups(ctx, r.client, key); routeErr != nil {
+			return routeErr
+		}
 	}
 	return translatePersistenceError(err, nil, service.ErrAPIKeyExists)
+}
+
+func (r *apiKeyRepository) replaceRouteGroups(ctx context.Context, client *dbent.Client, key *service.APIKey) error {
+	if _, err := client.APIKeyRouteGroup.Delete().Where(apikeyroutegroup.APIKeyIDEQ(key.ID)).Exec(ctx); err != nil {
+		return err
+	}
+	for priority, groupID := range key.RouteGroupIDs {
+		if _, err := client.APIKeyRouteGroup.Create().
+			SetAPIKeyID(key.ID).
+			SetGroupID(groupID).
+			SetPriority(priority).
+			Save(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIKey, error) {
@@ -79,6 +101,7 @@ func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIK
 		Where(apikey.IDEQ(id)).
 		WithUser().
 		WithGroup().
+		WithRouteGroups().
 		Only(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {
@@ -117,6 +140,7 @@ func (r *apiKeyRepository) GetByKey(ctx context.Context, key string) (*service.A
 			})
 		}).
 		WithGroup().
+		WithRouteGroups().
 		Only(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {
@@ -134,6 +158,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 			apikey.FieldID,
 			apikey.FieldUserID,
 			apikey.FieldGroupID,
+			apikey.FieldSmartRoutingEnabled,
 			apikey.FieldName,
 			apikey.FieldStatus,
 			apikey.FieldIPWhitelist,
@@ -237,6 +262,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 				group.FieldRequirePrivacySet,
 			)
 		}).
+		WithRouteGroups().
 		Only(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {
@@ -311,6 +337,9 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fiel
 			builder.ClearGroupID()
 		}
 	}
+	if fields.SmartRoutingEnabled {
+		builder.SetSmartRoutingEnabled(key.SmartRoutingEnabled)
+	}
 
 	// Expiration time
 	if fields.ExpiresAt {
@@ -346,6 +375,11 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fiel
 
 	// 使用同一时间戳回填，避免并发删除导致二次查询失败。
 	key.UpdatedAt = now
+	if fields.RouteGroups {
+		if err := r.replaceRouteGroups(ctx, client, key); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -470,6 +504,7 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 
 	keysQuery := q.
 		WithGroup().
+		WithRouteGroups().
 		Offset(params.Offset()).
 		Limit(params.Limit())
 	for _, order := range apiKeyListOrder(params) {
@@ -495,6 +530,7 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 func (r *apiKeyRepository) ListAllByUserID(ctx context.Context, userID int64, filters service.APIKeyListFilters) ([]service.APIKey, error) {
 	keys, err := r.apiKeyListByUserIDQuery(userID, filters).
 		WithGroup().
+		WithRouteGroups().
 		Order(dbent.Asc(apikey.FieldID)).
 		All(ctx)
 	if err != nil {
@@ -634,6 +670,7 @@ func (r *apiKeyRepository) ListByGroupID(ctx context.Context, groupID int64, par
 
 	keysQuery := q.
 		WithUser().
+		WithRouteGroups().
 		Offset(params.Offset()).
 		Limit(params.Limit())
 	for _, order := range apiKeyListOrder(params) {
@@ -711,7 +748,7 @@ func (r *apiKeyRepository) SearchAPIKeys(ctx context.Context, userID int64, keyw
 		q = q.Where(apikey.NameContainsFold(keyword))
 	}
 
-	keys, err := q.Limit(limit).Order(dbent.Desc(apikey.FieldID)).All(ctx)
+	keys, err := q.WithRouteGroups().Limit(limit).Order(dbent.Desc(apikey.FieldID)).All(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -725,6 +762,9 @@ func (r *apiKeyRepository) SearchAPIKeys(ctx context.Context, userID int64, keyw
 
 // ClearGroupIDByGroupID 将指定分组的所有 API Key 的 group_id 设为 nil
 func (r *apiKeyRepository) ClearGroupIDByGroupID(ctx context.Context, groupID int64) (int64, error) {
+	if _, err := r.client.APIKeyRouteGroup.Delete().Where(apikeyroutegroup.GroupIDEQ(groupID)).Exec(ctx); err != nil {
+		return 0, err
+	}
 	n, err := r.client.APIKey.Update().
 		Where(apikey.GroupIDEQ(groupID), apikey.DeletedAtIsNil()).
 		ClearGroupID().
@@ -761,7 +801,10 @@ func (r *apiKeyRepository) ListKeysByUserID(ctx context.Context, userID int64) (
 
 func (r *apiKeyRepository) ListKeysByGroupID(ctx context.Context, groupID int64) ([]string, error) {
 	keys, err := r.activeQuery().
-		Where(apikey.GroupIDEQ(groupID)).
+		Where(apikey.Or(
+			apikey.GroupIDEQ(groupID),
+			apikey.HasRouteGroupsWith(apikeyroutegroup.GroupIDEQ(groupID)),
+		)).
 		Select(apikey.FieldKey).
 		Strings(ctx)
 	if err != nil {
@@ -889,29 +932,30 @@ func apiKeyEntityToService(m *dbent.APIKey) *service.APIKey {
 		return nil
 	}
 	out := &service.APIKey{
-		ID:            m.ID,
-		UserID:        m.UserID,
-		Key:           m.Key,
-		Name:          m.Name,
-		Status:        m.Status,
-		IPWhitelist:   m.IPWhitelist,
-		IPBlacklist:   m.IPBlacklist,
-		LastUsedAt:    m.LastUsedAt,
-		CreatedAt:     m.CreatedAt,
-		UpdatedAt:     m.UpdatedAt,
-		GroupID:       m.GroupID,
-		Quota:         m.Quota,
-		QuotaUsed:     m.QuotaUsed,
-		ExpiresAt:     m.ExpiresAt,
-		RateLimit5h:   m.RateLimit5h,
-		RateLimit1d:   m.RateLimit1d,
-		RateLimit7d:   m.RateLimit7d,
-		Usage5h:       m.Usage5h,
-		Usage1d:       m.Usage1d,
-		Usage7d:       m.Usage7d,
-		Window5hStart: m.Window5hStart,
-		Window1dStart: m.Window1dStart,
-		Window7dStart: m.Window7dStart,
+		ID:                  m.ID,
+		UserID:              m.UserID,
+		Key:                 m.Key,
+		Name:                m.Name,
+		Status:              m.Status,
+		IPWhitelist:         m.IPWhitelist,
+		IPBlacklist:         m.IPBlacklist,
+		LastUsedAt:          m.LastUsedAt,
+		CreatedAt:           m.CreatedAt,
+		UpdatedAt:           m.UpdatedAt,
+		GroupID:             m.GroupID,
+		SmartRoutingEnabled: m.SmartRoutingEnabled,
+		Quota:               m.Quota,
+		QuotaUsed:           m.QuotaUsed,
+		ExpiresAt:           m.ExpiresAt,
+		RateLimit5h:         m.RateLimit5h,
+		RateLimit1d:         m.RateLimit1d,
+		RateLimit7d:         m.RateLimit7d,
+		Usage5h:             m.Usage5h,
+		Usage1d:             m.Usage1d,
+		Usage7d:             m.Usage7d,
+		Window5hStart:       m.Window5hStart,
+		Window1dStart:       m.Window1dStart,
+		Window7dStart:       m.Window7dStart,
 	}
 	if m.Edges.User != nil {
 		out.User = userEntityToService(m.Edges.User)
@@ -921,6 +965,21 @@ func apiKeyEntityToService(m *dbent.APIKey) *service.APIKey {
 				if g != nil {
 					out.User.AllowedGroups = append(out.User.AllowedGroups, g.ID)
 				}
+			}
+		}
+	}
+	if len(m.Edges.RouteGroups) > 0 {
+		routeGroups := append([]*dbent.APIKeyRouteGroup(nil), m.Edges.RouteGroups...)
+		sort.SliceStable(routeGroups, func(i, j int) bool {
+			if routeGroups[i].Priority == routeGroups[j].Priority {
+				return routeGroups[i].GroupID < routeGroups[j].GroupID
+			}
+			return routeGroups[i].Priority < routeGroups[j].Priority
+		})
+		out.RouteGroupIDs = make([]int64, 0, len(routeGroups))
+		for _, routeGroup := range routeGroups {
+			if routeGroup != nil {
+				out.RouteGroupIDs = append(out.RouteGroupIDs, routeGroup.GroupID)
 			}
 		}
 	}

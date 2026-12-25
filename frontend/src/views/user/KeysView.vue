@@ -177,6 +177,12 @@
                 <span v-else class="text-sm text-gray-400 dark:text-dark-500">{{
                   t('keys.noGroup')
                 }}</span>
+                <span
+                  v-if="row.smart_routing_enabled && row.route_group_ids?.length"
+                  class="inline-flex items-center rounded-full bg-primary-50 px-1.5 py-0.5 text-[10px] font-medium text-primary-700 dark:bg-primary-500/10 dark:text-primary-300"
+                >
+                  {{ smartRouteBadge(row) }}
+                </span>
                 <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.selectGroup') }}</span>
                 <svg
                   class="h-3.5 w-3.5 text-gray-400 opacity-60 transition-opacity group-hover/dropdown:opacity-100"
@@ -545,50 +551,149 @@
         </fieldset>
 
         <div>
-          <label class="input-label" for="key-form-group">{{ t('keys.groupLabel') }}</label>
-          <Select
-            :key="showEditModal ? 'edit' : createProvider"
-            id="key-form-group"
-            :aria-label="t('keys.groupLabel')"
-            v-model="formData.group_id"
-            :options="formGroupOptions"
-            :placeholder="t('keys.selectGroup')"
-            :empty-text="t('common.noGroupsAvailable')"
-            :searchable="true"
-            :search-placeholder="t('keys.searchGroup')"
-            data-tour="key-form-group"
-          >
-            <template #selected="{ option }">
-              <GroupBadge
-                v-if="option"
-                :name="(option as unknown as GroupOption).label"
-                :platform="(option as unknown as GroupOption).platform"
-                :subscription-type="(option as unknown as GroupOption).subscriptionType"
-                :rate-multiplier="(option as unknown as GroupOption).rate"
-                :user-rate-multiplier="(option as unknown as GroupOption).userRate"
-                :peak-rate-enabled="(option as unknown as GroupOption).peakRateEnabled"
-                :peak-start="(option as unknown as GroupOption).peakStart"
-                :peak-end="(option as unknown as GroupOption).peakEnd"
-                :peak-rate-multiplier="(option as unknown as GroupOption).peakRateMultiplier"
-              />
-              <span v-else class="text-gray-400">{{ t('keys.selectGroup') }}</span>
-            </template>
-            <template #option="{ option, selected }">
-              <GroupOptionItem
-                :name="(option as unknown as GroupOption).label"
-                :platform="(option as unknown as GroupOption).platform"
-                :subscription-type="(option as unknown as GroupOption).subscriptionType"
-                :rate-multiplier="(option as unknown as GroupOption).rate"
-                :user-rate-multiplier="(option as unknown as GroupOption).userRate"
-                :peak-rate-enabled="(option as unknown as GroupOption).peakRateEnabled"
-                :peak-start="(option as unknown as GroupOption).peakStart"
-                :peak-end="(option as unknown as GroupOption).peakEnd"
-                :peak-rate-multiplier="(option as unknown as GroupOption).peakRateMultiplier"
-                :description="(option as unknown as GroupOption).description"
-                :selected="selected"
-              />
-            </template>
-          </Select>
+          <div class="flex items-center justify-between gap-2">
+            <label class="input-label mb-0" for="key-form-group">{{ t('keys.groupLabel') }}</label>
+            <div class="flex items-center gap-2">
+              <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.smartRoutingLabel') }}</span>
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="formData.smart_routing_enabled"
+                @click="toggleSmartRouting"
+                :class="[
+                  'relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none',
+                  formData.smart_routing_enabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+                ]"
+              >
+                <span
+                  :class="[
+                    'pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                    formData.smart_routing_enabled ? 'translate-x-4' : 'translate-x-0'
+                  ]"
+                />
+              </button>
+            </div>
+          </div>
+          <template v-if="!formData.smart_routing_enabled">
+            <Select
+              :key="showEditModal ? 'edit' : createProvider"
+              id="key-form-group"
+              :aria-label="t('keys.groupLabel')"
+              v-model="formData.group_id"
+              :options="formGroupOptions"
+              :placeholder="t('keys.selectGroup')"
+              :empty-text="t('common.noGroupsAvailable')"
+              :searchable="true"
+              :search-placeholder="t('keys.searchGroup')"
+              data-tour="key-form-group"
+            >
+              <template #selected="{ option }">
+                <GroupBadge
+                  v-if="option"
+                  :name="(option as unknown as GroupOption).label"
+                  :platform="(option as unknown as GroupOption).platform"
+                  :subscription-type="(option as unknown as GroupOption).subscriptionType"
+                  :rate-multiplier="(option as unknown as GroupOption).rate"
+                  :user-rate-multiplier="(option as unknown as GroupOption).userRate"
+                  :peak-rate-enabled="(option as unknown as GroupOption).peakRateEnabled"
+                  :peak-start="(option as unknown as GroupOption).peakStart"
+                  :peak-end="(option as unknown as GroupOption).peakEnd"
+                  :peak-rate-multiplier="(option as unknown as GroupOption).peakRateMultiplier"
+                />
+                <span v-else class="text-gray-400">{{ t('keys.selectGroup') }}</span>
+              </template>
+              <template #option="{ option, selected }">
+                <GroupOptionItem
+                  :name="(option as unknown as GroupOption).label"
+                  :platform="(option as unknown as GroupOption).platform"
+                  :subscription-type="(option as unknown as GroupOption).subscriptionType"
+                  :rate-multiplier="(option as unknown as GroupOption).rate"
+                  :user-rate-multiplier="(option as unknown as GroupOption).userRate"
+                  :peak-rate-enabled="(option as unknown as GroupOption).peakRateEnabled"
+                  :peak-start="(option as unknown as GroupOption).peakStart"
+                  :peak-end="(option as unknown as GroupOption).peakEnd"
+                  :peak-rate-multiplier="(option as unknown as GroupOption).peakRateMultiplier"
+                  :description="(option as unknown as GroupOption).description"
+                  :selected="selected"
+                />
+              </template>
+            </Select>
+          </template>
+          <template v-else>
+            <div class="mt-2 space-y-2" data-tour="key-form-group">
+              <div
+                v-if="smartRouteGroups.length === 0"
+                class="rounded-lg border border-dashed border-gray-300 px-3 py-2 text-sm text-gray-500 dark:border-dark-600 dark:text-gray-400"
+              >
+                {{ t('keys.smartRoutingEmpty') }}
+              </div>
+              <div
+                v-for="(group, index) in smartRouteGroups"
+                :key="group.value"
+                class="flex items-center justify-between gap-2 rounded-lg border border-gray-200 bg-gray-50/60 px-2 py-2 dark:border-dark-600 dark:bg-dark-800/60"
+              >
+                <div class="flex min-w-0 items-center gap-1.5">
+                  <span class="shrink-0 text-xs font-semibold text-primary-600 dark:text-primary-300">
+                    {{ smartRoutePriorityLabel(index) }}
+                  </span>
+                  <GroupBadge
+                    :name="group.label"
+                    :platform="group.platform"
+                    :subscription-type="group.subscriptionType"
+                    :rate-multiplier="group.rate"
+                    :user-rate-multiplier="group.userRate"
+                    :peak-rate-enabled="group.peakRateEnabled"
+                    :peak-start="group.peakStart"
+                    :peak-end="group.peakEnd"
+                    :peak-rate-multiplier="group.peakRateMultiplier"
+                  />
+                </div>
+                <div class="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    class="rounded px-1.5 py-0.5 text-xs text-gray-500 hover:bg-gray-200 disabled:opacity-30 dark:hover:bg-dark-700"
+                    :disabled="index === 0"
+                    :aria-label="t('keys.smartRoutingMoveUp')"
+                    @click="moveSmartRouteGroup(index, -1)"
+                  >↑</button>
+                  <button
+                    type="button"
+                    class="rounded px-1.5 py-0.5 text-xs text-gray-500 hover:bg-gray-200 disabled:opacity-30 dark:hover:bg-dark-700"
+                    :disabled="index === smartRouteGroups.length - 1"
+                    :aria-label="t('keys.smartRoutingMoveDown')"
+                    @click="moveSmartRouteGroup(index, 1)"
+                  >↓</button>
+                  <button
+                    type="button"
+                    class="rounded px-1.5 py-0.5 text-xs text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10"
+                    :aria-label="t('keys.smartRoutingRemove')"
+                    @click="removeSmartRouteGroup(index)"
+                  >×</button>
+                </div>
+              </div>
+              <div class="flex gap-2">
+                <select
+                  v-model="smartRouteAddGroupId"
+                  class="input min-w-0 flex-1"
+                  :disabled="availableSmartRouteGroups.length === 0"
+                >
+                  <option :value="null">{{ t('keys.smartRoutingAddGroup') }}</option>
+                  <option v-for="group in availableSmartRouteGroups" :key="group.value" :value="group.value">
+                    {{ group.label }} · {{ group.rate }}x
+                  </option>
+                </select>
+                <button
+                  type="button"
+                  class="btn btn-secondary whitespace-nowrap"
+                  :disabled="smartRouteAddGroupId === null"
+                  @click="addSmartRouteGroup"
+                >
+                  {{ t('keys.smartRoutingAddButton') }}
+                </button>
+              </div>
+              <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t('keys.smartRoutingHint') }}</p>
+            </div>
+          </template>
         </div>
 
         <!-- Custom Key Section (only for create) -->
@@ -1456,6 +1561,8 @@ const setGroupButtonRef = (keyId: number, el: Element | ComponentPublicInstance 
 const formData = ref({
   name: '',
   group_id: null as number | null,
+  smart_routing_enabled: false,
+  route_group_ids: [] as number[],
   status: 'active' as 'active' | 'inactive',
   use_custom_key: false,
   custom_key: '',
@@ -1563,10 +1670,78 @@ const formGroupOptions = computed(() => showEditModal.value
   : groupOptions.value.filter((group) => getKeyGroupProvider(group.platform) === createProvider.value)
 )
 
+const smartRouteAddGroupId = ref<number | null>(null)
+const smartRouteGroups = computed(() =>
+  formData.value.route_group_ids
+    .map((id) => groupOptions.value.find((opt) => opt.value === id))
+    .filter((opt): opt is NonNullable<typeof opt> => !!opt)
+)
+const smartRoutePlatform = computed(() => smartRouteGroups.value[0]?.platform ?? null)
+const availableSmartRouteGroups = computed(() =>
+  groupOptions.value.filter((group) =>
+    !formData.value.route_group_ids.includes(group.value) &&
+    (!smartRoutePlatform.value || group.platform === smartRoutePlatform.value)
+  )
+)
+const smartRoutePriorityLabel = (index: number) =>
+  index === 0 ? t('keys.smartRoutingPrimary') : t('keys.smartRoutingBackup', { n: index })
+const smartRouteBadge = (key: ApiKey) => {
+  const backupCount = Math.max(0, (key.route_group_ids?.length || 1) - 1)
+  return backupCount > 0 ? `+${backupCount} ${t('keys.smartRoutingBackupShort')}` : t('keys.smartRoutingLabel')
+}
+const syncSmartRoutePrimary = () => {
+  if (formData.value.smart_routing_enabled) {
+    formData.value.group_id = formData.value.route_group_ids[0] ?? null
+  }
+}
+const toggleSmartRouting = () => {
+  const next = !formData.value.smart_routing_enabled
+  formData.value.smart_routing_enabled = next
+  if (next) {
+    if (formData.value.route_group_ids.length === 0) {
+      const initial = formData.value.group_id ?? formGroupOptions.value[0]?.value ?? null
+      if (initial !== null) {
+        formData.value.route_group_ids = [Number(initial)]
+      }
+    }
+  } else if (formData.value.route_group_ids.length > 0) {
+    formData.value.group_id = formData.value.route_group_ids[0] ?? null
+  }
+  smartRouteAddGroupId.value = null
+  syncSmartRoutePrimary()
+}
+const addSmartRouteGroup = () => {
+  if (smartRouteAddGroupId.value === null) return
+  const id = Number(smartRouteAddGroupId.value)
+  if (!formData.value.route_group_ids.includes(id)) {
+    formData.value.route_group_ids.push(id)
+  }
+  smartRouteAddGroupId.value = null
+  syncSmartRoutePrimary()
+}
+const removeSmartRouteGroup = (index: number) => {
+  formData.value.route_group_ids.splice(index, 1)
+  smartRouteAddGroupId.value = null
+  syncSmartRoutePrimary()
+}
+const moveSmartRouteGroup = (index: number, delta: number) => {
+  const target = index + delta
+  if (target < 0 || target >= formData.value.route_group_ids.length) return
+  const ids = [...formData.value.route_group_ids]
+  ;[ids[index], ids[target]] = [ids[target]!, ids[index]!]
+  formData.value.route_group_ids = ids
+  smartRouteAddGroupId.value = null
+  syncSmartRoutePrimary()
+}
+
 const selectCreateProvider = (provider: KeyGroupProvider) => {
   if (createProvider.value === provider) return
   createProvider.value = provider
   formData.value.group_id = null
+  if (formData.value.smart_routing_enabled) {
+    formData.value.route_group_ids = []
+  }
+  smartRouteAddGroupId.value = null
 }
 
 // Also handles groups arriving after the create dialog has already opened.
@@ -1734,6 +1909,10 @@ const editKey = (key: ApiKey) => {
   formData.value = {
     name: key.name,
     group_id: key.group_id,
+    smart_routing_enabled: !!key.smart_routing_enabled,
+    route_group_ids: key.smart_routing_enabled
+      ? [...(key.route_group_ids || [])]
+      : (key.group_id != null ? [key.group_id] : []),
     status: key.status === 'quota_exhausted' || key.status === 'expired' ? 'inactive' : key.status,
     use_custom_key: false,
     custom_key: '',
@@ -1832,11 +2011,20 @@ const confirmDelete = (key: ApiKey) => {
 }
 
 const handleSubmit = async () => {
-  // Validate group_id is required
-  if (formData.value.group_id === null) {
+  // Validate smart routing groups or the single group_id.
+  const effectiveRouteGroupIds = formData.value.smart_routing_enabled ? [...formData.value.route_group_ids] : []
+  if (formData.value.smart_routing_enabled) {
+    if (effectiveRouteGroupIds.length === 0) {
+      appStore.showError(t('keys.smartRoutingGroupRequired'))
+      return
+    }
+  } else if (formData.value.group_id === null) {
     appStore.showError(t('keys.groupRequired'))
     return
   }
+  const effectiveGroupId = formData.value.smart_routing_enabled
+    ? effectiveRouteGroupIds[0]!
+    : formData.value.group_id
 
   // Validate custom key if enabled
   if (!showEditModal.value && formData.value.use_custom_key) {
@@ -1890,7 +2078,9 @@ const handleSubmit = async () => {
     if (showEditModal.value && selectedKey.value) {
       const updates: UpdateApiKeyRequest = {
         name: formData.value.name,
-        group_id: formData.value.group_id,
+        group_id: effectiveGroupId,
+        smart_routing_enabled: formData.value.smart_routing_enabled,
+        route_group_ids: effectiveRouteGroupIds,
         ip_whitelist: ipWhitelist,
         ip_blacklist: ipBlacklist,
         quota: quota,
@@ -1908,13 +2098,17 @@ const handleSubmit = async () => {
       const customKey = formData.value.use_custom_key ? formData.value.custom_key : undefined
       await keysAPI.create(
         formData.value.name,
-        formData.value.group_id,
+        effectiveGroupId,
         customKey,
         ipWhitelist,
         ipBlacklist,
         quota,
         expiresInDays,
-        rateLimitData
+        rateLimitData,
+        {
+          smart_routing_enabled: formData.value.smart_routing_enabled,
+          route_group_ids: effectiveRouteGroupIds
+        }
       )
       appStore.showSuccess(t('keys.keyCreatedSuccess'))
       // Only advance tour if active, on submit step, and creation succeeded
@@ -1960,6 +2154,8 @@ const closeModals = () => {
   formData.value = {
     name: '',
     group_id: null,
+    smart_routing_enabled: false,
+    route_group_ids: [],
     status: 'active',
     use_custom_key: false,
     custom_key: '',

@@ -29,6 +29,8 @@ const (
 	FieldName = "name"
 	// FieldGroupID holds the string denoting the group_id field in the database.
 	FieldGroupID = "group_id"
+	// FieldSmartRoutingEnabled holds the string denoting the smart_routing_enabled field in the database.
+	FieldSmartRoutingEnabled = "smart_routing_enabled"
 	// FieldStatus holds the string denoting the status field in the database.
 	FieldStatus = "status"
 	// FieldLastUsedAt holds the string denoting the last_used_at field in the database.
@@ -67,6 +69,8 @@ const (
 	EdgeGroup = "group"
 	// EdgeUsageLogs holds the string denoting the usage_logs edge name in mutations.
 	EdgeUsageLogs = "usage_logs"
+	// EdgeRouteGroups holds the string denoting the route_groups edge name in mutations.
+	EdgeRouteGroups = "route_groups"
 	// Table holds the table name of the apikey in the database.
 	Table = "api_keys"
 	// UserTable is the table that holds the user relation/edge.
@@ -90,6 +94,13 @@ const (
 	UsageLogsInverseTable = "usage_logs"
 	// UsageLogsColumn is the table column denoting the usage_logs relation/edge.
 	UsageLogsColumn = "api_key_id"
+	// RouteGroupsTable is the table that holds the route_groups relation/edge.
+	RouteGroupsTable = "api_key_route_groups"
+	// RouteGroupsInverseTable is the table name for the APIKeyRouteGroup entity.
+	// It exists in this package in order to avoid circular dependency with the "apikeyroutegroup" package.
+	RouteGroupsInverseTable = "api_key_route_groups"
+	// RouteGroupsColumn is the table column denoting the route_groups relation/edge.
+	RouteGroupsColumn = "api_key_id"
 )
 
 // Columns holds all SQL columns for apikey fields.
@@ -102,6 +113,7 @@ var Columns = []string{
 	FieldKey,
 	FieldName,
 	FieldGroupID,
+	FieldSmartRoutingEnabled,
 	FieldStatus,
 	FieldLastUsedAt,
 	FieldIPWhitelist,
@@ -148,6 +160,8 @@ var (
 	KeyValidator func(string) error
 	// NameValidator is a validator for the "name" field. It is called by the builders before save.
 	NameValidator func(string) error
+	// DefaultSmartRoutingEnabled holds the default value on creation for the "smart_routing_enabled" field.
+	DefaultSmartRoutingEnabled bool
 	// DefaultStatus holds the default value on creation for the "status" field.
 	DefaultStatus string
 	// StatusValidator is a validator for the "status" field. It is called by the builders before save.
@@ -211,6 +225,11 @@ func ByName(opts ...sql.OrderTermOption) OrderOption {
 // ByGroupID orders the results by the group_id field.
 func ByGroupID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldGroupID, opts...).ToFunc()
+}
+
+// BySmartRoutingEnabled orders the results by the smart_routing_enabled field.
+func BySmartRoutingEnabled(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSmartRoutingEnabled, opts...).ToFunc()
 }
 
 // ByStatus orders the results by the status field.
@@ -310,6 +329,20 @@ func ByUsageLogs(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
 		sqlgraph.OrderByNeighborTerms(s, newUsageLogsStep(), append([]sql.OrderTerm{term}, terms...)...)
 	}
 }
+
+// ByRouteGroupsCount orders the results by route_groups count.
+func ByRouteGroupsCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newRouteGroupsStep(), opts...)
+	}
+}
+
+// ByRouteGroups orders the results by route_groups terms.
+func ByRouteGroups(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newRouteGroupsStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
 func newUserStep() *sqlgraph.Step {
 	return sqlgraph.NewStep(
 		sqlgraph.From(Table, FieldID),
@@ -329,5 +362,12 @@ func newUsageLogsStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(UsageLogsInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2M, false, UsageLogsTable, UsageLogsColumn),
+	)
+}
+func newRouteGroupsStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(RouteGroupsInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2M, false, RouteGroupsTable, RouteGroupsColumn),
 	)
 }

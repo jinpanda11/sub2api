@@ -12,6 +12,7 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
 	"github.com/Wei-Shaw/sub2api/ent/apikey"
+	"github.com/Wei-Shaw/sub2api/ent/apikeyroutegroup"
 	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/ent/usagelog"
 	"github.com/Wei-Shaw/sub2api/ent/user"
@@ -95,6 +96,20 @@ func (_c *APIKeyCreate) SetGroupID(v int64) *APIKeyCreate {
 func (_c *APIKeyCreate) SetNillableGroupID(v *int64) *APIKeyCreate {
 	if v != nil {
 		_c.SetGroupID(*v)
+	}
+	return _c
+}
+
+// SetSmartRoutingEnabled sets the "smart_routing_enabled" field.
+func (_c *APIKeyCreate) SetSmartRoutingEnabled(v bool) *APIKeyCreate {
+	_c.mutation.SetSmartRoutingEnabled(v)
+	return _c
+}
+
+// SetNillableSmartRoutingEnabled sets the "smart_routing_enabled" field if the given value is not nil.
+func (_c *APIKeyCreate) SetNillableSmartRoutingEnabled(v *bool) *APIKeyCreate {
+	if v != nil {
+		_c.SetSmartRoutingEnabled(*v)
 	}
 	return _c
 }
@@ -332,6 +347,21 @@ func (_c *APIKeyCreate) AddUsageLogs(v ...*UsageLog) *APIKeyCreate {
 	return _c.AddUsageLogIDs(ids...)
 }
 
+// AddRouteGroupIDs adds the "route_groups" edge to the APIKeyRouteGroup entity by IDs.
+func (_c *APIKeyCreate) AddRouteGroupIDs(ids ...int64) *APIKeyCreate {
+	_c.mutation.AddRouteGroupIDs(ids...)
+	return _c
+}
+
+// AddRouteGroups adds the "route_groups" edges to the APIKeyRouteGroup entity.
+func (_c *APIKeyCreate) AddRouteGroups(v ...*APIKeyRouteGroup) *APIKeyCreate {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _c.AddRouteGroupIDs(ids...)
+}
+
 // Mutation returns the APIKeyMutation object of the builder.
 func (_c *APIKeyCreate) Mutation() *APIKeyMutation {
 	return _c.mutation
@@ -382,6 +412,10 @@ func (_c *APIKeyCreate) defaults() error {
 		}
 		v := apikey.DefaultUpdatedAt()
 		_c.mutation.SetUpdatedAt(v)
+	}
+	if _, ok := _c.mutation.SmartRoutingEnabled(); !ok {
+		v := apikey.DefaultSmartRoutingEnabled
+		_c.mutation.SetSmartRoutingEnabled(v)
 	}
 	if _, ok := _c.mutation.Status(); !ok {
 		v := apikey.DefaultStatus
@@ -448,6 +482,9 @@ func (_c *APIKeyCreate) check() error {
 		if err := apikey.NameValidator(v); err != nil {
 			return &ValidationError{Name: "name", err: fmt.Errorf(`ent: validator failed for field "APIKey.name": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.SmartRoutingEnabled(); !ok {
+		return &ValidationError{Name: "smart_routing_enabled", err: errors.New(`ent: missing required field "APIKey.smart_routing_enabled"`)}
 	}
 	if _, ok := _c.mutation.Status(); !ok {
 		return &ValidationError{Name: "status", err: errors.New(`ent: missing required field "APIKey.status"`)}
@@ -530,6 +567,10 @@ func (_c *APIKeyCreate) createSpec() (*APIKey, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Name(); ok {
 		_spec.SetField(apikey.FieldName, field.TypeString, value)
 		_node.Name = value
+	}
+	if value, ok := _c.mutation.SmartRoutingEnabled(); ok {
+		_spec.SetField(apikey.FieldSmartRoutingEnabled, field.TypeBool, value)
+		_node.SmartRoutingEnabled = value
 	}
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(apikey.FieldStatus, field.TypeString, value)
@@ -638,6 +679,22 @@ func (_c *APIKeyCreate) createSpec() (*APIKey, *sqlgraph.CreateSpec) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(usagelog.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.RouteGroupsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   apikey.RouteGroupsTable,
+			Columns: []string{apikey.RouteGroupsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikeyroutegroup.FieldID, field.TypeInt64),
 			},
 		}
 		for _, k := range nodes {
@@ -778,6 +835,18 @@ func (u *APIKeyUpsert) UpdateGroupID() *APIKeyUpsert {
 // ClearGroupID clears the value of the "group_id" field.
 func (u *APIKeyUpsert) ClearGroupID() *APIKeyUpsert {
 	u.SetNull(apikey.FieldGroupID)
+	return u
+}
+
+// SetSmartRoutingEnabled sets the "smart_routing_enabled" field.
+func (u *APIKeyUpsert) SetSmartRoutingEnabled(v bool) *APIKeyUpsert {
+	u.Set(apikey.FieldSmartRoutingEnabled, v)
+	return u
+}
+
+// UpdateSmartRoutingEnabled sets the "smart_routing_enabled" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateSmartRoutingEnabled() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldSmartRoutingEnabled)
 	return u
 }
 
@@ -1203,6 +1272,20 @@ func (u *APIKeyUpsertOne) UpdateGroupID() *APIKeyUpsertOne {
 func (u *APIKeyUpsertOne) ClearGroupID() *APIKeyUpsertOne {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.ClearGroupID()
+	})
+}
+
+// SetSmartRoutingEnabled sets the "smart_routing_enabled" field.
+func (u *APIKeyUpsertOne) SetSmartRoutingEnabled(v bool) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetSmartRoutingEnabled(v)
+	})
+}
+
+// UpdateSmartRoutingEnabled sets the "smart_routing_enabled" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateSmartRoutingEnabled() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateSmartRoutingEnabled()
 	})
 }
 
@@ -1841,6 +1924,20 @@ func (u *APIKeyUpsertBulk) UpdateGroupID() *APIKeyUpsertBulk {
 func (u *APIKeyUpsertBulk) ClearGroupID() *APIKeyUpsertBulk {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.ClearGroupID()
+	})
+}
+
+// SetSmartRoutingEnabled sets the "smart_routing_enabled" field.
+func (u *APIKeyUpsertBulk) SetSmartRoutingEnabled(v bool) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetSmartRoutingEnabled(v)
+	})
+}
+
+// UpdateSmartRoutingEnabled sets the "smart_routing_enabled" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateSmartRoutingEnabled() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateSmartRoutingEnabled()
 	})
 }
 
