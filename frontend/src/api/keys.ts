@@ -55,6 +55,9 @@ export async function getById(id: number): Promise<ApiKey> {
  * @param quota - Optional quota limit in USD (0 = unlimited)
  * @param expiresInDays - Optional days until expiry (undefined = never expires)
  * @param rateLimitData - Optional rate limit fields
+ * @param smartRouting - Optional smart routing fields. Sends `route_group_ids`
+ *   (the backend keeps accepting it); responses that only expose `group_ids`
+ *   are still readable via the shared `getKeyRouteGroupIds` fallback.
  * @returns Created API key
  */
 export async function create(

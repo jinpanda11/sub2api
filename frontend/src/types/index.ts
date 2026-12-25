@@ -760,7 +760,13 @@ export interface ApiKey {
   name: string
   group_id: number | null
   smart_routing_enabled: boolean
-  route_group_ids: number[]
+  /**
+   * 路由候选分组（主路由在首位）。新版后端总会输出；
+   * 若响应缺失则前端回退读取等价的 `group_ids`。
+   */
+  route_group_ids?: number[]
+  /** 与 route_group_ids 等价的兼容字段，部分后端版本只输出该字段。 */
+  group_ids?: number[]
   route_mode?: 'none' | 'single' | 'smart'
   route_group_count?: number
   is_smart_routing?: boolean
@@ -795,6 +801,8 @@ export interface CreateApiKeyRequest {
   group_id?: number | null
   smart_routing_enabled?: boolean
   route_group_ids?: number[]
+  /** 兼容字段：与 route_group_ids 等价，仅在显式需要旧版后端时发送。 */
+  group_ids?: number[]
   custom_key?: string // Optional custom API Key
   ip_whitelist?: string[]
   ip_blacklist?: string[]
@@ -810,6 +818,8 @@ export interface UpdateApiKeyRequest {
   group_id?: number | null
   smart_routing_enabled?: boolean
   route_group_ids?: number[]
+  /** 兼容字段：与 route_group_ids 等价，仅在显式需要旧版后端时发送。 */
+  group_ids?: number[]
   status?: 'active' | 'inactive'
   ip_whitelist?: string[]
   ip_blacklist?: string[]

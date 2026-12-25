@@ -15,9 +15,11 @@ const {
   getUserGroupRates,
   showError,
   showSuccess,
+  showWarning,
   copyToClipboard,
   isCurrentStep,
   nextStep,
+  listChannelMonitors,
 } = vi.hoisted(() => ({
   listKeys: vi.fn(),
   updateKey: vi.fn(),
@@ -27,9 +29,11 @@ const {
   getUserGroupRates: vi.fn(),
   showError: vi.fn(),
   showSuccess: vi.fn(),
+  showWarning: vi.fn(),
   copyToClipboard: vi.fn(),
   isCurrentStep: vi.fn(),
   nextStep: vi.fn(),
+  listChannelMonitors: vi.fn(),
 }))
 
 const messages: Record<string, string> = {
@@ -82,7 +86,14 @@ vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     showError,
     showSuccess,
+    showWarning,
   }),
+}))
+
+vi.mock('@/api/channelMonitor', () => ({
+  channelMonitorUserAPI: {
+    list: listChannelMonitors,
+  },
 }))
 
 vi.mock('@/stores/onboarding', () => ({
@@ -175,6 +186,9 @@ const DataTableStub = {
           <slot name="cell-id" :value="row.id" :row="row" />
         </div>
         <slot name="cell-name" :value="row.name" :row="row" />
+        <div data-test="group-cell">
+          <slot name="cell-group" :row="row" />
+        </div>
         <slot name="cell-actions" :row="row" />
         <div data-test="current-concurrency">
           <slot name="cell-current_concurrency" :value="row.current_concurrency" :row="row" />
@@ -198,7 +212,13 @@ const SelectStub = {
   name: 'Select',
   props: ['modelValue', 'options'],
   emits: ['update:modelValue'],
-  template: '<select :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"></select>',
+  template: `
+    <select :value="modelValue" @change="$emit('update:modelValue', $event.target.value)">
+      <option v-for="option in (options || [])" :key="String(option.value)" :value="option.value">
+        {{ option.label }}
+      </option>
+    </select>
+  `,
 }
 
 const SearchInputStub = {
@@ -225,6 +245,16 @@ const IconStub = {
   template: '<span data-test="icon">{{ name }}</span>',
 }
 
+const GroupBadgeStub = {
+  props: ['name', 'platform'],
+  template: '<span data-test="group-badge">{{ name }}</span>',
+}
+
+const GroupOptionItemStub = {
+  props: ['name', 'selected'],
+  template: '<span data-test="group-option">{{ name }}</span>',
+}
+
 const mountView = async () => {
   const wrapper = mount(KeysView, {
     global: {
@@ -246,8 +276,8 @@ const mountView = async () => {
         UseKeyModal: true,
         BulkEditKeysModal: true,
         EndpointPopover: true,
-        GroupBadge: true,
-        GroupOptionItem: true,
+        GroupBadge: GroupBadgeStub,
+        GroupOptionItem: GroupOptionItemStub,
         Teleport: true,
       },
     },
@@ -284,9 +314,12 @@ describe('user KeysView column settings', () => {
     getUserGroupRates.mockReset()
     showError.mockReset()
     showSuccess.mockReset()
+    showWarning.mockReset()
     copyToClipboard.mockReset()
     isCurrentStep.mockReset()
     nextStep.mockReset()
+    listChannelMonitors.mockReset()
+    listChannelMonitors.mockResolvedValue({ items: [] })
 
     listKeys.mockResolvedValue({
       items: [createApiKey()],
@@ -764,16 +797,15 @@ describe('user KeysView column settings', () => {
       await smartSwitch(wrapper).trigger('click')
       await nextTick()
     }
-    const smartAddSelect = (wrapper: VueWrapper) => wrapper.get('select.input')
+    const smartAddSelect = (wrapper: VueWrapper) => wrapper.get('[data-test="smart-route-add-select"]')
     const availableSmartRouteIds = (wrapper: VueWrapper) =>
       smartAddSelect(wrapper)
         .findAll('option')
-        .filter((option) => option.text().includes(' · '))
         .map((option) => Number((option.element as HTMLOptionElement).value))
     const addSmartRouteGroup = async (wrapper: VueWrapper, groupId: number) => {
       await smartAddSelect(wrapper).setValue(String(groupId))
       await nextTick()
-      await getButtonByText(wrapper, 'keys.smartRoutingAddButton').trigger('click')
+      await wrapper.get('[data-test="smart-route-add-button"]').trigger('click')
       await nextTick()
     }
     const chooseProvider = (wrapper: VueWrapper, value: string) =>
@@ -841,6 +873,11 @@ describe('user KeysView column settings', () => {
       await getButtonByText(wrapper, 'common.edit').trigger('click')
       await nextTick()
 
+      // 备用路由默认折叠，展开后才显示移除/排序操作
+      expect(wrapper.find('[data-test="smart-route-backups"]').exists()).toBe(false)
+      await wrapper.get('[data-test="smart-route-toggle"]').trigger('click')
+      await nextTick()
+
       const removeButtons = wrapper.findAll('button[aria-label="keys.smartRoutingRemove"]')
       expect(removeButtons).toHaveLength(2)
       await removeButtons[1].trigger('click')
@@ -858,6 +895,150 @@ describe('user KeysView column settings', () => {
           route_group_ids: [1, 999],
         })
       )
+    })
+
+    it('falls back to group_ids when a key response omits route_group_ids', async () => {
+      const key = {
+        ...createApiKey(),
+        group_id: 2,
+        // 兼容后端：只有 group_ids + smart_routing_enabled，没有 route_group_ids
+        group_ids: [2, 3],
+        smart_routing_enabled: true,
+        group: { id: 2, name: 'OpenAI group', platform: 'openai' } as ApiKey['group'],
+      }
+      delete (key as { route_group_ids?: number[] }).route_group_ids
+      listKeys.mockResolvedValueOnce({ items: [key as ApiKey], total: 1, page: 1, page_size: 20, pages: 1 })
+      getAvailableGroups.mockResolvedValue(smartRoutingGroups)
+      updateKey.mockResolvedValue({ ...key, route_group_ids: [2, 3] })
+      const wrapper = await mountView()
+
+      expect(wrapper.get('[data-test="smart-route-badge"]').text()).toContain('+1')
+
+      await getButtonByText(wrapper, 'common.edit').trigger('click')
+      await nextTick()
+      expect(wrapper.get('[data-test="smart-route-primary"]').text()).toContain('OpenAI group')
+      await wrapper.get('[data-test="smart-route-toggle"]').trigger('click')
+      await nextTick()
+      expect(wrapper.get('[data-test="smart-route-backups"]').text()).toContain('Gemini group')
+
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+      expect(updateKey).toHaveBeenCalledWith(
+        key.id,
+        expect.objectContaining({ route_group_ids: [2, 3] })
+      )
+    })
+
+    it('keeps the primary route visible while backup routes stay collapsed', async () => {
+      const wrapper = await openCreate()
+      await toggleSmartRouting(wrapper)
+      await addSmartRouteGroup(wrapper, 2)
+      await addSmartRouteGroup(wrapper, 3)
+
+      expect(wrapper.get('[data-test="smart-route-primary"]').text()).toContain('Anthropic group')
+      expect(wrapper.get('[data-test="smart-route-toggle"]').text()).toContain('keys.smartRoutingBackupSection')
+      // 新增备用路由后自动展开一次，便于确认顺序
+      expect(wrapper.get('[data-test="smart-route-backups"]').text()).toContain('OpenAI group')
+      await wrapper.get('[data-test="smart-route-toggle"]').trigger('click')
+      await nextTick()
+      expect(wrapper.find('[data-test="smart-route-backups"]').exists()).toBe(false)
+      // 主路由常显
+      expect(wrapper.find('[data-test="smart-route-primary"]').exists()).toBe(true)
+    })
+
+    it('shows channel monitor health dots for groups with monitor data only', async () => {
+      listChannelMonitors.mockResolvedValue({
+        items: [
+          { group_name: 'Anthropic group', primary_status: 'operational' },
+          { group_name: 'OpenAI group', primary_status: 'failed' },
+        ],
+      })
+      const wrapper = await openCreate()
+      await toggleSmartRouting(wrapper)
+      await addSmartRouteGroup(wrapper, 2)
+
+      const dots = wrapper.findAll('[data-test="smart-route-primary"] [data-test="group-health-dot"], [data-test="smart-route-backups"] [data-test="group-health-dot"]')
+      expect(dots.map((dot) => dot.attributes('data-health'))).toEqual(['healthy', 'failed'])
+      // 无监控数据的候选分组不渲染假健康点
+      expect(wrapper.findAll('[data-test="smart-route-add-select"] [data-test="group-health-dot"]')).toHaveLength(0)
+    })
+
+    it('marks an empty smart route list as an error and blocks submission', async () => {
+      const wrapper = await openCreate()
+      await toggleSmartRouting(wrapper)
+      await wrapper.get('[data-test="smart-route-primary"] button[aria-label="keys.smartRoutingRemove"]').trigger('click')
+      await nextTick()
+      await wrapper.get('[data-tour="key-form-name"]').setValue('Empty routes')
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+
+      expect(keysAPI.create).not.toHaveBeenCalled()
+      expect(wrapper.get('[data-test="smart-route-error"]').text()).toBe('keys.smartRoutingGroupRequired')
+      expect(wrapper.get('[data-test="smart-route-empty"]').classes().join(' ')).toContain('border-red-400')
+    })
+
+    it('marks the name field as an error and blocks submission when it is blank', async () => {
+      const wrapper = await openCreate()
+      await wrapper.get('[data-tour="key-form-name"]').setValue('   ')
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+
+      expect(keysAPI.create).not.toHaveBeenCalled()
+      expect(showError).toHaveBeenCalledWith('keys.nameRequired')
+      expect(wrapper.get('[data-test="key-form-name-error"]').text()).toBe('keys.nameRequired')
+      expect(wrapper.get('[data-test="key-form-name"]').classes().join(' ')).toContain('border-red-500')
+
+      await wrapper.get('[data-tour="key-form-name"]').setValue('Named key')
+      await nextTick()
+      expect(wrapper.find('[data-test="key-form-name-error"]').exists()).toBe(false)
+    })
+
+    it('blocks quick group changes for smart routing keys without calling update', async () => {
+      const key: ApiKey = {
+        ...createApiKey(),
+        group_id: 1,
+        smart_routing_enabled: true,
+        route_group_ids: [1, 2],
+        group: { id: 1, name: 'Anthropic group', platform: 'anthropic' } as ApiKey['group'],
+      }
+      listKeys.mockResolvedValueOnce({ items: [key], total: 1, page: 1, page_size: 20, pages: 1 })
+      getAvailableGroups.mockResolvedValue(smartRoutingGroups)
+      const wrapper = await mountView()
+
+      const trigger = wrapper.get('[data-test="key-group-trigger"]')
+      expect(trigger.attributes('title')).toBe('keys.smartRoutingQuickGroupDisabled')
+      await trigger.trigger('click')
+      await flushPromises()
+
+      expect(updateKey).not.toHaveBeenCalled()
+      expect(showWarning).toHaveBeenCalledWith('keys.smartRoutingQuickGroupDisabled')
+      // 浮层没有被打开
+      expect(wrapper.find('input[placeholder="keys.searchGroup"]').exists()).toBe(false)
+    })
+
+    it('keeps quick group changes working for single-group keys', async () => {
+      const key: ApiKey = {
+        ...createApiKey(),
+        group_id: 1,
+        route_mode: 'single',
+        route_group_ids: [1],
+        group: { id: 1, name: 'Anthropic group', platform: 'anthropic' } as ApiKey['group'],
+      }
+      listKeys.mockResolvedValueOnce({ items: [key], total: 1, page: 1, page_size: 20, pages: 1 })
+      getAvailableGroups.mockResolvedValue(smartRoutingGroups)
+      updateKey.mockResolvedValue({ ...key, group_id: 2 })
+      const wrapper = await mountView()
+
+      await wrapper.get('[data-test="key-group-trigger"]').trigger('click')
+      await nextTick()
+      const option = wrapper.findAll('button')
+        .find((button) => button.text().includes('OpenAI group'))
+      expect(option).toBeDefined()
+      await option!.trigger('click')
+      await flushPromises()
+
+      expect(updateKey).toHaveBeenCalledWith(key.id, { group_id: 2 })
+      expect(showWarning).not.toHaveBeenCalled()
     })
 
     it('keeps cross-platform route candidates and selected routes when switching provider tabs', async () => {

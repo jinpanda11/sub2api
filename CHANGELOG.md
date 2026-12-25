@@ -2,6 +2,16 @@
 
 这里记录本 fork 相对 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 的改动。上游版本见[原版发布记录](https://github.com/Wei-Shaw/sub2api/releases)。当前已发布版本见下文。
 
+## 未发布
+
+### 改进
+
+- 智能路由前端对齐 kiss-kedaya 交互：API 密钥编辑弹窗中主路由始终直接展示，备用路由默认折叠（可展开查看数量、顺序，上移/下移/移除），新增候选分组后自动展开一次便于确认顺序。
+- 智能路由添加分组下拉改用与单分组一致的分组选择组件，展示平台、名称、倍率、订阅类型和描述；分组存在渠道监控数据时展示健康点（复用 `/channel-monitors` 的 `group_name` + `primary_status`，监控关闭或无数据时不渲染）。
+- 密钥名称为空或智能路由列表为空时标红对应字段并阻止提交，不再只弹全局错误提示。
+- 密钥列表与管理员用户密钥弹窗中，智能路由 Key 的快捷改组被禁用并提示到编辑弹窗调整路由顺序，避免后端拒绝请求或清空备用路由；管理员弹窗新增「智能路由 +N」/「单分组」标识。
+- 前端兼容后端 `group_ids` 字段：`ApiKey` 的 `route_group_ids` 缺失时回退读取 `group_ids`，`CreateApiKeyRequest` / `UpdateApiKeyRequest` 增加可选 `group_ids`；`keysAPI.create`/`update` 仍发送 `route_group_ids`（后端继续接受该字段）。
+
 ## [v1.0.1](https://github.com/jinpanda11/sub2api/releases/tag/v1.0.1) — 2026-12-25
 
 ### 无限画布
