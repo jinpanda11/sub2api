@@ -1,3 +1,4 @@
+# Fork release pipeline: registered on main; see 发版指南.md for release procedure.
 name: Release
 
 on:
