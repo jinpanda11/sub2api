@@ -328,45 +328,27 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		var switchedGroup bool
 		schedAPIKey, requestCtx, schedChannelMapping, schedReqModel, isPoolRequest, poolDenials, switchedGroup = h.syncSelectionEffectiveGroup(
 			c, apiKey, schedAPIKey, requestCtx, schedChannelMapping, reqModel, schedReqModel, isPoolRequest, poolDenials, selection)
-		if apiKey != nil && apiKey.IsSmartRouting() {
-			nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
-			if subErr != nil {
-				releaseCompositePoolSelection(selection)
-				h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
-				status, code, message, retryAfter := billingErrorDetails(subErr)
-				if retryAfter > 0 {
-					c.Header("Retry-After", strconv.Itoa(retryAfter))
-				}
-				if streamStarted {
-					h.handleStreamingAwareError(c, status, code, message, true)
-				} else {
-					h.responsesErrorResponse(c, status, code, message)
-				}
-				return
+		binding, bindErr := bindSelectedKeyRoute(c, h.gatewayService, h.billingCacheService, apiKey, subscription,
+			routeBillingChecked, &routeMappingGroupID, reqModel, true, tokenInflightEstimate(reqModel, body))
+		if bindErr != nil {
+			releaseCompositePoolSelection(selection)
+			h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
+			status, code, message, retryAfter := billingErrorDetails(bindErr)
+			if retryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(retryAfter))
 			}
-			subscription = nextSub
-			requestCtx = c.Request.Context()
+			if streamStarted {
+				h.handleStreamingAwareError(c, status, code, message, true)
+			} else {
+				h.responsesErrorResponse(c, status, code, message)
+			}
+			return
 		}
-		if apiKey != nil && apiKey.IsSmartRouting() && apiKey.GroupID != nil && *apiKey.GroupID != routeMappingGroupID {
-			if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body)); inflightErr != nil {
-				releaseCompositePoolSelection(selection)
-				h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
-				status, code, message, retryAfter := billingErrorDetails(inflightErr)
-				if retryAfter > 0 {
-					c.Header("Retry-After", strconv.Itoa(retryAfter))
-				}
-				if streamStarted {
-					h.handleStreamingAwareError(c, status, code, message, true)
-				} else {
-					h.responsesErrorResponse(c, status, code, message)
-				}
-				return
-			}
-			requestCtx = c.Request.Context()
-			nextMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
-			channelMapping = nextMapping
-			schedChannelMapping = nextMapping
-			routeMappingGroupID = *apiKey.GroupID
+		subscription = binding.Subscription
+		requestCtx = c.Request.Context()
+		if binding.GroupChanged {
+			channelMapping = binding.Mapping
+			schedChannelMapping = binding.Mapping
 		}
 		if switchedGroup && compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) {
 			// 跨组降级进入 composite 组（单目标或账号池）前从未做过 previous_response_id 租户校验，

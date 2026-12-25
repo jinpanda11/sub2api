@@ -427,34 +427,21 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
-			if apiKey != nil && apiKey.IsSmartRouting() {
-				nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, geminiRouteBillingChecked)
-				if subErr != nil {
-					releaseCompositePoolSelection(selection)
-					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
-					status, code, message, retryAfter := billingErrorDetails(subErr)
-					if retryAfter > 0 {
-						c.Header("Retry-After", strconv.Itoa(retryAfter))
-					}
-					h.handleStreamingAwareError(c, status, code, message, streamStarted)
-					return
+			binding, bindErr := bindSelectedKeyRoute(c, h.gatewayService, h.billingCacheService, apiKey, subscription,
+				geminiRouteBillingChecked, &geminiRouteGroupID, reqModel, true, tokenInflightEstimate(reqModel, body))
+			if bindErr != nil {
+				releaseCompositePoolSelection(selection)
+				h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+				status, code, message, retryAfter := billingErrorDetails(bindErr)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
 				}
-				subscription = nextSub
+				h.handleStreamingAwareError(c, status, code, message, streamStarted)
+				return
 			}
-			if apiKey != nil && apiKey.IsSmartRouting() && apiKey.GroupID != nil && *apiKey.GroupID != geminiRouteGroupID {
-				if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body)); inflightErr != nil {
-					releaseCompositePoolSelection(selection)
-					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
-					status, code, message, retryAfter := billingErrorDetails(inflightErr)
-					if retryAfter > 0 {
-						c.Header("Retry-After", strconv.Itoa(retryAfter))
-					}
-					h.handleStreamingAwareError(c, status, code, message, streamStarted)
-					return
-				}
-				nextMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
-				channelMapping = nextMapping
-				geminiRouteGroupID = *apiKey.GroupID
+			subscription = binding.Subscription
+			if binding.GroupChanged {
+				channelMapping = binding.Mapping
 			}
 			stickyGuard.RecordSelection(apiKey.GroupID, selection)
 			if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.anthropicSecurityAuditError) {
@@ -872,37 +859,23 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			var nextCtx context.Context
 			schedAPIKey, nextCtx, schedChannelMapping, schedReqModel, isPoolRequest, poolDenials, switchedGroup = h.syncSelectionEffectiveGroup(
 				c, currentAPIKey, schedAPIKey, c.Request.Context(), schedChannelMapping, reqModel, schedReqModel, isPoolRequest, poolDenials, selection)
-			if currentAPIKey != nil && currentAPIKey.IsSmartRouting() {
-				nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, currentAPIKey, currentSubscription, routeBillingChecked)
-				if subErr != nil {
-					releaseCompositePoolSelection(selection)
-					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
-					status, code, message, retryAfter := billingErrorDetails(subErr)
-					if retryAfter > 0 {
-						c.Header("Retry-After", strconv.Itoa(retryAfter))
-					}
-					h.handleStreamingAwareError(c, status, code, message, streamStarted)
-					return
+			binding, bindErr := bindSelectedKeyRoute(c, h.gatewayService, h.billingCacheService, currentAPIKey, currentSubscription,
+				routeBillingChecked, &routeMappingGroupID, reqModel, true, tokenInflightEstimate(reqModel, body))
+			if bindErr != nil {
+				releaseCompositePoolSelection(selection)
+				h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+				status, code, message, retryAfter := billingErrorDetails(bindErr)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
 				}
-				currentSubscription = nextSub
+				h.handleStreamingAwareError(c, status, code, message, streamStarted)
+				return
 			}
-			if apiKey != nil && apiKey.IsSmartRouting() && currentAPIKey.GroupID != nil &&
-				*currentAPIKey.GroupID != routeMappingGroupID {
-				if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, currentAPIKey, currentSubscription, tokenInflightEstimate(reqModel, body)); inflightErr != nil {
-					releaseCompositePoolSelection(selection)
-					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
-					status, code, message, retryAfter := billingErrorDetails(inflightErr)
-					if retryAfter > 0 {
-						c.Header("Retry-After", strconv.Itoa(retryAfter))
-					}
-					h.handleStreamingAwareError(c, status, code, message, streamStarted)
-					return
-				}
-				nextMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), currentAPIKey.GroupID, reqModel)
-				channelMapping = nextMapping
-				schedChannelMapping = nextMapping
-				routeMappingGroupID = *currentAPIKey.GroupID
-				if currentAPIKey.Group != nil {
+			currentSubscription = binding.Subscription
+			if binding.GroupChanged {
+				channelMapping = binding.Mapping
+				schedChannelMapping = binding.Mapping
+				if currentAPIKey != nil && currentAPIKey.Group != nil {
 					fallbackGroupID = currentAPIKey.Group.FallbackGroupIDOnInvalidRequest
 				}
 			}
@@ -1533,8 +1506,12 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		platform = apiKey.Group.Platform
 	}
 	ctx := c.Request.Context()
-	if forcedPlatform, ok := middleware2.GetForcePlatformFromContext(c); ok && strings.TrimSpace(forcedPlatform) != "" {
-		platform = strings.TrimSpace(forcedPlatform)
+	// forcedPlatform (from /antigravity etc.) scopes the smart-route candidate
+	// union: only groups able to serve that platform are advertised.
+	forcedPlatform := ""
+	if fp, ok := middleware2.GetForcePlatformFromContext(c); ok && strings.TrimSpace(fp) != "" {
+		platform = strings.TrimSpace(fp)
+		forcedPlatform = platform
 		ctx = context.WithValue(ctx, ctxkey.ForcePlatform, platform)
 	}
 
@@ -1575,7 +1552,36 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 			availableModels = expanded
 		}
 	}
-	if apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
+	allowlisted := apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled()
+
+	// Smart routing: the key can serve a model through any authorized candidate
+	// group, so advertise the union (primary group first, stable dedupe) instead
+	// of only the entry group's catalog. Non-smart keys and candidates that add
+	// nothing keep the legacy per-platform output untouched.
+	if extraModels, ok := h.smartRouteAdditionalModels(ctx, apiKey, forcedPlatform); ok && len(extraModels) > 0 {
+		var primary []string
+		switch {
+		case allowlisted:
+			primary = apiKey.Group.ModelAllowlist.FilterForListing(modelListingSource(platform, availableModels, defaultModelIDsForPlatform(platform)))
+		case len(availableModels) > 0 || (platform == service.PlatformOpenAI && availableModels != nil):
+			primary = availableModels
+		default:
+			// Same catalog the legacy fallbacks would advertise for this platform,
+			// so adding candidate models never hides the entry group's defaults.
+			primary = defaultModelIDsForPlatform(platform)
+		}
+		merged := mergeModelIDs(filter.FilterIDs(primary), extraModels)
+		if len(merged) > 0 {
+			if allowlisted {
+				writeAllowlistedModelsList(c, platform, merged)
+			} else {
+				writeModelsList(c, platform, merged)
+			}
+			return
+		}
+	}
+
+	if allowlisted {
 		source := modelListingSource(platform, availableModels, defaultModelIDsForPlatform(platform))
 		writeAllowlistedModelsList(c, platform, filter.FilterIDs(apiKey.Group.ModelAllowlist.FilterForListing(source)))
 		return
@@ -1613,6 +1619,50 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 	}
 
 	writeModelsListResponse(c, filterDefaultModels(claude.DefaultModels, filter, func(m claude.Model) string { return m.ID }))
+}
+
+// smartRouteAdditionalModels lists models served by the API key's non-entry
+// candidate groups (smart routing). The entry group is listed by the caller
+// with its own platform/allowlist rules; every other candidate is resolved,
+// checked for authorization (active + bindable / active subscription) and
+// filtered by that group's own model allowlist. The ok result reports whether
+// smart routing applies at all so the caller can keep legacy behavior for
+// single-group keys.
+func (h *GatewayHandler) smartRouteAdditionalModels(ctx context.Context, apiKey *service.APIKey, forcedPlatform string) ([]string, bool) {
+	if h == nil || h.gatewayService == nil || apiKey == nil || !apiKey.IsSmartRouting() {
+		return nil, false
+	}
+	primaryID := int64(0)
+	if apiKey.Group != nil {
+		primaryID = apiKey.Group.ID
+	} else if apiKey.GroupID != nil {
+		primaryID = *apiKey.GroupID
+	}
+	var models []string
+	for _, groupID := range apiKey.CandidateGroupIDs() {
+		if groupID <= 0 || groupID == primaryID {
+			continue
+		}
+		group, err := h.gatewayService.ResolveAPIKeyRouteGroup(ctx, apiKey, groupID)
+		if err != nil || group == nil || group.ID != groupID {
+			continue
+		}
+		if forcedPlatform != "" && !service.GroupServesRequestPlatform(group.Platform, forcedPlatform) {
+			continue
+		}
+		if !h.gatewayService.APIKeyRouteGroupAuthorized(ctx, apiKey, group) {
+			continue
+		}
+		scopedCtx := service.ContextWithAPIKeyRoute(ctx, cloneAPIKeyWithGroup(apiKey, group))
+		candidates := modelListingSource(group.Platform,
+			h.gatewayService.GetAvailableModels(scopedCtx, &groupID, group.Platform),
+			defaultModelIDsForPlatform(group.Platform))
+		if group.ModelAllowlistEnabled() {
+			candidates = group.ModelAllowlist.FilterForListing(candidates)
+		}
+		models = append(models, h.gatewayService.ChannelModelFilter(scopedCtx, &groupID).FilterIDs(candidates)...)
+	}
+	return mergeModelIDs(nil, models), true
 }
 
 // Keep platform metadata intact and leave the shared default catalog untouched.

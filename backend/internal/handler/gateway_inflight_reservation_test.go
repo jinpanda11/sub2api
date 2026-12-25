@@ -244,3 +244,81 @@ func TestWebSearch_RejectsWhenInflightExceedsBalance(t *testing.T) {
 	require.Contains(t, w.Body.String(), "balance")
 	require.Equal(t, 1, cache.count(), "rejected request must not leave a reservation behind")
 }
+
+// adjustingHandlerInflightCache 在 handlerInflightCache 基础上实现可原地调整的可选能力。
+type adjustingHandlerInflightCache struct {
+	*handlerInflightCache
+	adjustCalls int
+}
+
+func (m *adjustingHandlerInflightCache) AdjustInflightBalance(_ context.Context, _ int64, id string, amount, balance float64, _ time.Duration) (bool, float64, error) {
+	m.adjustCalls++
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sum := 0.0
+	for rid, v := range m.res {
+		if rid != id {
+			sum += v
+		}
+	}
+	if len(m.res) > 0 && balance-sum < amount {
+		return false, sum, nil
+	}
+	m.res[id] = amount
+	return true, sum, nil
+}
+
+func TestResyncKeyRouteInflightReservationAdjustsInPlace(t *testing.T) {
+	base := newHandlerInflightCache(10)
+	cache := &adjustingHandlerInflightCache{handlerInflightCache: base}
+	cfg := &config.Config{}
+	cfg.Billing.InflightReservation = config.InflightReservationConfig{Enabled: true, TTLSeconds: 60}
+	billing := service.NewBillingCacheService(cache, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billing.Stop)
+
+	groupAID, groupBID := int64(1), int64(2)
+	apiKey := &service.APIKey{ID: 7, UserID: 5, User: &service.User{ID: 5}, GroupID: &groupAID,
+		Group: &service.Group{ID: groupAID, Platform: service.PlatformOpenAI}}
+	est := &countingEstimator{cost: 1, priced: true}
+	c := newInflightTestGinContext()
+	done, err := reserveInflightBalance(c, billing, est, apiKey, nil, tokenInflightEstimate("m", nil))
+	require.NoError(t, err)
+	require.Equal(t, 1, cache.count())
+	before := service.InflightReservationFromContext(c.Request.Context())
+	require.NotNil(t, before)
+
+	// Group switch: the same reservation is re-priced, never released first.
+	apiKey.GroupID = &groupBID
+	apiKey.Group = &service.Group{ID: groupBID, Platform: service.PlatformOpenAI}
+	est.cost = 0.25
+	require.NoError(t, resyncKeyRouteInflightReservation(c, billing, est, apiKey, nil, tokenInflightEstimate("m", nil)))
+	require.Equal(t, 1, cache.adjustCalls)
+	require.Equal(t, 1, cache.count())
+	require.InDelta(t, 0.25, cache.res[beforeRequestID(t, cache)], 1e-12, "amount follows the new estimate")
+	after := service.InflightReservationFromContext(c.Request.Context())
+	require.Same(t, before, after, "handler keeps the same handle")
+
+	// A raise beyond the remaining balance is rejected and keeps the old amount.
+	est.cost = 100
+	require.ErrorIs(t, resyncKeyRouteInflightReservation(c, billing, est, apiKey, nil, tokenInflightEstimate("m", nil)), service.ErrInsufficientBalance)
+	require.InDelta(t, 0.25, cache.res[beforeRequestID(t, cache)], 1e-12)
+
+	// Switch to a subscription group: the balance reservation is released.
+	sub := &service.UserSubscription{ID: 11, UserID: 5, GroupID: groupBID}
+	apiKey.Group = &service.Group{ID: groupBID, Platform: service.PlatformOpenAI, SubscriptionType: service.SubscriptionTypeSubscription}
+	require.NoError(t, resyncKeyRouteInflightReservation(c, billing, est, apiKey, sub, tokenInflightEstimate("m", nil)))
+	require.Zero(t, cache.count())
+	require.Nil(t, service.InflightReservationFromContext(c.Request.Context()))
+
+	done()
+}
+
+func beforeRequestID(t *testing.T, cache *adjustingHandlerInflightCache) string {
+	t.Helper()
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	for id := range cache.res {
+		return id
+	}
+	return ""
+}

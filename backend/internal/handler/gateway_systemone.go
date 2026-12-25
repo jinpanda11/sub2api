@@ -180,32 +180,20 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 			}
 		}
 		account := selection.Account
-		if apiKey != nil && apiKey.IsSmartRouting() {
-			nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
-			if subErr != nil {
-				releaseCompositePoolSelection(selection)
-				status, code, message, retryAfter := billingErrorDetails(subErr)
-				if retryAfter > 0 {
-					c.Header("Retry-After", strconv.Itoa(retryAfter))
-				}
-				h.errorResponse(c, status, code, message)
-				return
+		binding, bindErr := bindSelectedKeyRoute(c, h.gatewayService, h.billingCacheService, apiKey, subscription,
+			routeBillingChecked, &routeGroupID, model, true, tokenInflightEstimate(model, body))
+		if bindErr != nil {
+			releaseCompositePoolSelection(selection)
+			status, code, message, retryAfter := billingErrorDetails(bindErr)
+			if retryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(retryAfter))
 			}
-			subscription = nextSub
+			h.errorResponse(c, status, code, message)
+			return
 		}
-		if apiKey != nil && apiKey.IsSmartRouting() && apiKey.GroupID != nil && *apiKey.GroupID != routeGroupID {
-			if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(model, body)); inflightErr != nil {
-				releaseCompositePoolSelection(selection)
-				status, code, message, retryAfter := billingErrorDetails(inflightErr)
-				if retryAfter > 0 {
-					c.Header("Retry-After", strconv.Itoa(retryAfter))
-				}
-				h.errorResponse(c, status, code, message)
-				return
-			}
-			nextMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, model)
-			channelMapping = nextMapping
-			routeGroupID = *apiKey.GroupID
+		subscription = binding.Subscription
+		if binding.GroupChanged {
+			channelMapping = binding.Mapping
 		}
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.anthropicSecurityAuditError) {
 			return

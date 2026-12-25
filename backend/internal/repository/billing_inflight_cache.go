@@ -94,6 +94,89 @@ var (
 		return 1
 	`)
 
+	// KEYS: [1]=zset [2]=hash
+	// ARGV: [1]=now_ms [2]=expire_at_ms [3]=member [4]=amount [5]=balance [6]=key_ttl_ms
+	// 智能路由切组：把 member 的预留金额原地调整为 amount（不释放再重预留，避免空窗）。
+	// 先清理过期成员；其他在途合计 = 全部合计 - 本 member 旧值；准入规则与
+	// ReserveInflightBalance 相同（无其他在途时直接放行，否则 balance - 其他在途 >= amount）。
+	// amount <= 0 时删除本 member（等额释放）。返回 {allowed, other_sum(string)}。
+	adjustInflightBalanceScript = redis.NewScript(`
+		local now = tonumber(ARGV[1])
+		local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
+		if #expired > 0 then
+			redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+			redis.call('HDEL', KEYS[2], unpack(expired))
+		end
+		local raw = redis.call('HGET', KEYS[2], ARGV[3])
+		local current = tonumber(raw or '0')
+		local sum = 0
+		local vals = redis.call('HVALS', KEYS[2])
+		for i = 1, #vals do
+			sum = sum + (tonumber(vals[i]) or 0)
+		end
+		local others = sum - current
+		local count = redis.call('ZCARD', KEYS[1])
+		if raw then
+			count = count - 1
+		end
+		local amount = tonumber(ARGV[4])
+		local balance = tonumber(ARGV[5])
+		if amount <= 0 then
+			redis.call('ZREM', KEYS[1], ARGV[3])
+			redis.call('HDEL', KEYS[2], ARGV[3])
+			return {1, tostring(others)}
+		end
+		if count > 0 and (balance - others) < amount then
+			return {0, tostring(others)}
+		end
+		redis.call('ZADD', KEYS[1], tonumber(ARGV[2]), ARGV[3])
+		redis.call('HSET', KEYS[2], ARGV[3], ARGV[4])
+		local ttl = tonumber(ARGV[6])
+		if redis.call('PTTL', KEYS[1]) < ttl then
+			redis.call('PEXPIRE', KEYS[1], ttl)
+		end
+		if redis.call('PTTL', KEYS[2]) < ttl then
+			redis.call('PEXPIRE', KEYS[2], ttl)
+		end
+		return {1, tostring(others)}
+	`)
+
+	// KEYS: [1]=zset [2]=hash
+	// ARGV: [1]=now_ms [2]=expire_at_ms [3]=member [4]=amount [5]=key_ttl_ms
+	// 把 scope 下 member 的预留金额设为 amount（<=0 释放），返回该 scope 下其他在途合计。
+	// 用于切组后按新估算更新（而不是叠加）本请求的 scope 预留。
+	setInflightScopeScript = redis.NewScript(`
+		local now = tonumber(ARGV[1])
+		local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
+		if #expired > 0 then
+			redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+			redis.call('HDEL', KEYS[2], unpack(expired))
+		end
+		local current = tonumber(redis.call('HGET', KEYS[2], ARGV[3]) or '0')
+		local sum = 0
+		local vals = redis.call('HVALS', KEYS[2])
+		for i = 1, #vals do
+			sum = sum + (tonumber(vals[i]) or 0)
+		end
+		local others = sum - current
+		local amount = tonumber(ARGV[4])
+		if amount <= 0 then
+			redis.call('ZREM', KEYS[1], ARGV[3])
+			redis.call('HDEL', KEYS[2], ARGV[3])
+			return tostring(others)
+		end
+		redis.call('ZADD', KEYS[1], tonumber(ARGV[2]), ARGV[3])
+		redis.call('HSET', KEYS[2], ARGV[3], ARGV[4])
+		local ttl = tonumber(ARGV[5])
+		if redis.call('PTTL', KEYS[1]) < ttl then
+			redis.call('PEXPIRE', KEYS[1], ttl)
+		end
+		if redis.call('PTTL', KEYS[2]) < ttl then
+			redis.call('PEXPIRE', KEYS[2], ttl)
+		end
+		return tostring(others)
+	`)
+
 	releaseInflightBalanceScript = redis.NewScript(`
 		redis.call('ZREM', KEYS[1], ARGV[1])
 		redis.call('HDEL', KEYS[2], ARGV[1])
@@ -159,6 +242,37 @@ func (c *billingCache) ReleaseInflightBalance(ctx context.Context, userID int64,
 	return releaseInflightBalanceScript.Run(ctx, c.rdb, []string{zkey, hkey}, requestID).Err()
 }
 
+// AdjustInflightBalance 实现 service.InflightBalanceReservationAdjuster：把已有预留的金额
+// 原地调整为 amount（<=0 视为释放）。返回是否放行以及调整前其他在途预留合计。
+func (c *billingCache) AdjustInflightBalance(ctx context.Context, userID int64, requestID string, amount, balance float64, ttl time.Duration) (bool, float64, error) {
+	zkey, hkey := billingInflightKeys(userID)
+	now := time.Now().UnixMilli()
+	ttlMs := ttl.Milliseconds()
+	if ttlMs <= 0 {
+		ttlMs = 1
+	}
+	res, err := adjustInflightBalanceScript.Run(ctx, c.rdb, []string{zkey, hkey},
+		now,
+		now+ttlMs,
+		requestID,
+		strconv.FormatFloat(amount, 'f', -1, 64),
+		strconv.FormatFloat(balance, 'f', -1, 64),
+		ttlMs,
+	).Slice()
+	if err != nil {
+		return false, 0, err
+	}
+	if len(res) < 2 {
+		return false, 0, fmt.Errorf("unexpected inflight adjust reply: %v", res)
+	}
+	allowed, _ := res[0].(int64)
+	var others float64
+	if s, ok := res[1].(string); ok {
+		others, _ = strconv.ParseFloat(s, 64)
+	}
+	return allowed == 1, others, nil
+}
+
 // RenewInflightBalance 实现 service.InflightBalanceReservationRenewer。
 func (c *billingCache) RenewInflightBalance(ctx context.Context, userID int64, requestID string, ttl time.Duration) (bool, error) {
 	zkey, hkey := billingInflightKeys(userID)
@@ -201,8 +315,32 @@ func (c *billingCache) ReleaseInflightScope(ctx context.Context, scope, requestI
 	return releaseInflightBalanceScript.Run(ctx, c.rdb, []string{zkey, hkey}, requestID).Err()
 }
 
+// SetInflightScope 实现 service.InflightScopeReservationSetter：把 scope 下 requestID 的
+// 预留金额设为 amount（<=0 释放），返回其他在途合计；用于切组后更新（而非叠加）预留。
+func (c *billingCache) SetInflightScope(ctx context.Context, scope, requestID string, amount float64, ttl time.Duration) (float64, error) {
+	zkey, hkey := billingInflightScopeKeys(scope)
+	now := time.Now().UnixMilli()
+	ttlMs := ttl.Milliseconds()
+	if ttlMs <= 0 {
+		ttlMs = 1
+	}
+	res, err := setInflightScopeScript.Run(ctx, c.rdb, []string{zkey, hkey},
+		now,
+		now+ttlMs,
+		requestID,
+		strconv.FormatFloat(amount, 'f', -1, 64),
+		ttlMs,
+	).Text()
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseFloat(res, 64)
+}
+
 var (
-	_ service.InflightBalanceReservationCache   = (*billingCache)(nil)
-	_ service.InflightBalanceReservationRenewer = (*billingCache)(nil)
-	_ service.InflightScopeReservationCache     = (*billingCache)(nil)
+	_ service.InflightBalanceReservationCache    = (*billingCache)(nil)
+	_ service.InflightBalanceReservationRenewer  = (*billingCache)(nil)
+	_ service.InflightBalanceReservationAdjuster = (*billingCache)(nil)
+	_ service.InflightScopeReservationCache      = (*billingCache)(nil)
+	_ service.InflightScopeReservationSetter     = (*billingCache)(nil)
 )

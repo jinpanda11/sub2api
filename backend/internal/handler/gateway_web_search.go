@@ -178,35 +178,20 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 			break
 		}
 
-		if apiKey != nil && apiKey.IsSmartRouting() {
-			nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
-			if subErr != nil {
-				if selected.Acquired && selected.ReleaseFunc != nil {
-					selected.ReleaseFunc()
-				}
-				status, code, message, retryAfter := billingErrorDetails(subErr)
-				if retryAfter > 0 {
-					c.Header("Retry-After", strconv.Itoa(retryAfter))
-				}
-				c.JSON(status, gin.H{"error": gin.H{"type": code, "message": message}})
-				return
+		binding, bindErr := bindSelectedKeyRoute(c, h.gatewayService, h.billingCacheService, apiKey, subscription,
+			routeBillingChecked, &routeGroupID, "", false, inflightReq)
+		if bindErr != nil {
+			if selected.Acquired && selected.ReleaseFunc != nil {
+				selected.ReleaseFunc()
 			}
-			subscription = nextSub
-			if apiKey.GroupID != nil && *apiKey.GroupID != routeGroupID {
-				if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, inflightReq); inflightErr != nil {
-					if selected.Acquired && selected.ReleaseFunc != nil {
-						selected.ReleaseFunc()
-					}
-					status, code, message, retryAfter := billingErrorDetails(inflightErr)
-					if retryAfter > 0 {
-						c.Header("Retry-After", strconv.Itoa(retryAfter))
-					}
-					c.JSON(status, gin.H{"error": gin.H{"type": code, "message": message}})
-					return
-				}
-				routeGroupID = *apiKey.GroupID
+			status, code, message, retryAfter := billingErrorDetails(bindErr)
+			if retryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(retryAfter))
 			}
+			c.JSON(status, gin.H{"error": gin.H{"type": code, "message": message}})
+			return
 		}
+		subscription = binding.Subscription
 		if rejectSelectedAccountIfModerated(c, selected.Account.ID, selectionReleaseFunc(selected), webSearchSecurityAuditError) {
 			return
 		}

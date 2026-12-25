@@ -93,31 +93,18 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 		}
 		candidateSeen = true
 		account := candidate.Account
-		if apiKey != nil && apiKey.IsSmartRouting() {
-			nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
-			if subErr != nil {
-				releaseCompositePoolSelection(candidate)
-				status, code, message, retryAfter := billingErrorDetails(subErr)
-				if retryAfter > 0 {
-					c.Header("Retry-After", strconv.Itoa(retryAfter))
-				}
-				h.errorResponse(c, status, code, message)
-				return
+		binding, bindErr := bindSelectedKeyRoute(c, h.gatewayService, h.billingCacheService, apiKey, subscription,
+			routeBillingChecked, &routeGroupID, "", false, inflightReq)
+		if bindErr != nil {
+			releaseCompositePoolSelection(candidate)
+			status, code, message, retryAfter := billingErrorDetails(bindErr)
+			if retryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(retryAfter))
 			}
-			subscription = nextSub
-			if apiKey.GroupID != nil && *apiKey.GroupID != routeGroupID {
-				if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, inflightReq); inflightErr != nil {
-					releaseCompositePoolSelection(candidate)
-					status, code, message, retryAfter := billingErrorDetails(inflightErr)
-					if retryAfter > 0 {
-						c.Header("Retry-After", strconv.Itoa(retryAfter))
-					}
-					h.errorResponse(c, status, code, message)
-					return
-				}
-				routeGroupID = *apiKey.GroupID
-			}
+			h.errorResponse(c, status, code, message)
+			return
 		}
+		subscription = binding.Subscription
 		var streamStarted bool
 		var slotStatus openAISlotAcquireResult
 		release, slotStatus = h.acquireResponsesAccountSlot(c, apiKey.GroupID, "", candidate, false, &streamStarted, reqLog)
@@ -326,31 +313,18 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			return
 		}
 		account := selection.Account
-		if apiKey != nil && apiKey.IsSmartRouting() {
-			nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
-			if subErr != nil {
-				releaseCompositePoolSelection(selection)
-				status, code, message, retryAfter := billingErrorDetails(subErr)
-				if retryAfter > 0 {
-					c.Header("Retry-After", strconv.Itoa(retryAfter))
-				}
-				h.errorResponse(c, status, code, message)
-				return
+		binding, bindErr := bindSelectedKeyRoute(c, h.gatewayService, h.billingCacheService, apiKey, subscription,
+			routeBillingChecked, &routeGroupID, "", false, inflightReq)
+		if bindErr != nil {
+			releaseCompositePoolSelection(selection)
+			status, code, message, retryAfter := billingErrorDetails(bindErr)
+			if retryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(retryAfter))
 			}
-			subscription = nextSub
-			if apiKey.GroupID != nil && *apiKey.GroupID != routeGroupID {
-				if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, inflightReq); inflightErr != nil {
-					releaseCompositePoolSelection(selection)
-					status, code, message, retryAfter := billingErrorDetails(inflightErr)
-					if retryAfter > 0 {
-						c.Header("Retry-After", strconv.Itoa(retryAfter))
-					}
-					h.errorResponse(c, status, code, message)
-					return
-				}
-				routeGroupID = *apiKey.GroupID
-			}
+			h.errorResponse(c, status, code, message)
+			return
 		}
+		subscription = binding.Subscription
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.openAISecurityAuditError) {
 			return
 		}

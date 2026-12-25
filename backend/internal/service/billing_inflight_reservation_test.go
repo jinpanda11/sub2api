@@ -243,6 +243,16 @@ func (m *memInflightCache) ReleaseInflightBalance(_ context.Context, _ int64, id
 	return nil
 }
 
+func (m *memInflightCache) ReserveInflightScope(_ context.Context, scope, id string, amount float64, _ time.Duration) (float64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return 0, nil
+}
+
+func (m *memInflightCache) ReleaseInflightScope(context.Context, string, string) error {
+	return nil
+}
+
 func (m *memInflightCache) RenewInflightBalance(_ context.Context, _ int64, id string, ttl time.Duration) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -529,4 +539,150 @@ func TestInflightEstimate_AccountMappingNoNegativeCaching(t *testing.T) {
 	est, priced := svc.EstimateInflightReservation(ctx, apiKey, req)
 	require.True(t, priced, "new mapping (incl. wildcard) visible on next request")
 	require.Greater(t, est, 0.0)
+}
+
+// ---------------------------------------------------------------------------
+// RetargetInflightReservation: 切组原地调整（无释放空窗）
+// ---------------------------------------------------------------------------
+
+// adjustingMemCache 在 memInflightCache 基础上实现 optional Adjuster/Setter，
+// 记录释放次数用于断言「未释放即调整」。
+type adjustingMemCache struct {
+	*memInflightCache
+	adjustCalls atomic.Int32
+	setScope    atomic.Int32
+}
+
+func (m *adjustingMemCache) AdjustInflightBalance(_ context.Context, _ int64, id string, amount, balance float64, ttl time.Duration) (bool, float64, error) {
+	m.adjustCalls.Add(1)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.gc()
+	sum := 0.0
+	for rid, v := range m.res {
+		if rid != id {
+			sum += v
+		}
+	}
+	if len(m.res) > 0 && balance-sum < amount {
+		return false, sum, nil
+	}
+	m.res[id] = amount
+	m.exp[id] = time.Now().Add(ttl)
+	return true, sum, nil
+}
+
+func (m *adjustingMemCache) SetInflightScope(_ context.Context, scope, id string, amount float64, _ time.Duration) (float64, error) {
+	m.setScope.Add(1)
+	return 0, nil
+}
+
+func TestRetargetInflightReservationAdjustsInPlace(t *testing.T) {
+	base := newMemInflightCache(1)
+	cache := &adjustingMemCache{memInflightCache: base}
+	svc := newInflightSvc(t, cache, 60)
+	ctx := context.Background()
+	user := &User{ID: 1}
+
+	res, err := svc.ReserveInflight(ctx, user, nil, nil, 0.8)
+	require.NoError(t, err)
+	require.Equal(t, 1, cache.count())
+
+	next, err := svc.RetargetInflightReservation(ctx, res, user, nil, nil, 0.3)
+	require.NoError(t, err)
+	require.Same(t, res, next, "in-place adjustment keeps the same handle")
+	require.InDelta(t, 0.3, next.Amount(), 1e-12)
+	require.Equal(t, int32(1), cache.adjustCalls.Load())
+	require.Equal(t, int32(0), cache.releaseCt.Load(), "no release window on adjust")
+	require.Equal(t, 1, cache.count())
+
+	// Raised estimate beyond remaining balance keeps the old reservation.
+	next, err = svc.RetargetInflightReservation(ctx, res, user, nil, nil, 5)
+	require.ErrorIs(t, err, ErrInsufficientBalance)
+	require.Same(t, res, next)
+	require.InDelta(t, 0.3, res.Amount(), 1e-12, "rejected adjustment leaves the old amount")
+
+	// Zero estimate (e.g. switched to a free group) releases via adjustment.
+	next, err = svc.RetargetInflightReservation(ctx, res, user, nil, nil, 0)
+	require.NoError(t, err)
+	require.Nil(t, next)
+	res.Release() // caller drops the old handle; the reservation is already gone
+	require.Equal(t, 0, cache.count())
+
+	// Subscription target: no balance reservation.
+	subGroup := &Group{ID: 2, SubscriptionType: SubscriptionTypeSubscription}
+	next, err = svc.RetargetInflightReservation(ctx, nil, user, subGroup, &UserSubscription{ID: 1}, 0.5)
+	require.NoError(t, err)
+	require.Nil(t, next)
+}
+
+func TestRetargetInflightReservationMovesScopesInPlace(t *testing.T) {
+	base := newMemInflightCache(10)
+	cache := &adjustingMemCache{memInflightCache: base}
+	svc := newInflightSvc(t, cache, 60)
+	ctx := context.Background()
+
+	// Fixed-charge reservation tracks the subscription / API-key scopes; both the
+	// balance amount and those scope reservations follow the new estimate.
+	res, err := svc.ReserveFixedCharge(ctx, &User{ID: 2}, &APIKey{ID: 9, Quota: 100}, nil, nil, 0.5)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.Len(t, res.scopes, 1)
+	next, err := svc.RetargetInflightReservation(ctx, res, &User{ID: 2}, nil, nil, 0.7)
+	require.NoError(t, err)
+	require.Same(t, res, next, "scope retarget is applied in place")
+	require.InDelta(t, 0.7, next.Amount(), 1e-12)
+	require.Equal(t, int32(1), cache.adjustCalls.Load())
+	require.Equal(t, int32(1), cache.setScope.Load())
+	next.HandlerDone()
+	res.Release()
+	require.Equal(t, 0, cache.count())
+}
+
+// scopedDenyMemCache 让余额调整必然拒绝，用于验证 scope 回滚。
+type scopedDenyMemCache struct {
+	*memInflightCache
+	scopeCalls []float64
+}
+
+func (m *scopedDenyMemCache) AdjustInflightBalance(context.Context, int64, string, float64, float64, time.Duration) (bool, float64, error) {
+	return false, 0, nil
+}
+
+func (m *scopedDenyMemCache) SetInflightScope(_ context.Context, _, _ string, amount float64, _ time.Duration) (float64, error) {
+	m.scopeCalls = append(m.scopeCalls, amount)
+	return 0, nil
+}
+
+func TestRetargetInflightReservationRollsBackScopesOnRejectedBalance(t *testing.T) {
+	cache := &scopedDenyMemCache{memInflightCache: newMemInflightCache(1)}
+	svc := newInflightSvc(t, cache, 60)
+	ctx := context.Background()
+	user := &User{ID: 4}
+
+	res, err := svc.ReserveFixedCharge(ctx, user, &APIKey{ID: 9, Quota: 100}, nil, nil, 0.5)
+	require.NoError(t, err)
+	next, err := svc.RetargetInflightReservation(ctx, res, user, nil, nil, 0.9)
+	require.ErrorIs(t, err, ErrInsufficientBalance)
+	require.Same(t, res, next, "rejected retarget keeps the old handle")
+	require.Equal(t, []float64{0.9, 0.5}, cache.scopeCalls, "scope moved to the new amount, then rolled back")
+	res.Release()
+	require.Equal(t, 0, cache.count())
+}
+
+func TestRetargetInflightReservationWithoutAdjusterReservesFresh(t *testing.T) {
+	cache := newMemInflightCache(10)
+	svc := newInflightSvc(t, cache, 60)
+	ctx := context.Background()
+	user := &User{ID: 3}
+
+	res, err := svc.ReserveInflight(ctx, user, nil, nil, 0.5)
+	require.NoError(t, err)
+	next, err := svc.RetargetInflightReservation(ctx, res, user, nil, nil, 0.7)
+	require.NoError(t, err)
+	require.NotSame(t, res, next)
+	require.Equal(t, 2, cache.count(), "fresh reservation created before the caller releases the old one")
+	next.HandlerDone()
+	res.Release()
+	require.Equal(t, 0, cache.count())
 }
