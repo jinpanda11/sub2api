@@ -11,9 +11,9 @@
 | 上游基线 | [上游提交 7c874acaf](https://github.com/Wei-Shaw/sub2api/tree/7c874acaf2f58dda0652ede6d23d3a707f2a5554)，当时 VERSION 为 `0.2.32`。当前 fork 在此基础上维护 |
 | 自有 fork | https://github.com/jinpanda11/sub2api ，默认分支 `main`；`origin` 指向自有 fork，`upstream` 指向 Wei-Shaw/sub2api。交接文档已随 `main` 提交 |
 | 本地工作区 | 交接文档原件目录保留；源码工作副本在同级 `sub2api-source`，当前位于 `main`。无限画布 fork 工作副本在同级 `infinite-canvas-source`，当前位于 `main` |
-| 已合并改动 | PR #2 `0a2c2e722`：交接文档 + 自有安装/更新地址；PR #3 `25f17c74f`：智能路由；PR #4 `3c818610a`：无限画布集成；PR #5 `0c2144ab1`：交接更新；PR #6 `b8cb93704`：注册 Release 工作流；PR #7 `52518b5e3`：v1.0.0 发布；详见下文与发布记录 |
+| 已合并改动 | PR #2 `0a2c2e722`：交接文档 + 自有安装/更新地址；PR #3 `25f17c74f`：智能路由；PR #4 `3c818610a`：无限画布集成；PR #5 `0c2144ab1`：交接更新；PR #6 `b8cb93704`：注册 Release 工作流；PR #7 `52518b5e3`：v1.0.0 发布；PR #8 `386e1a1c4`：发布记录；PR #9 `5be4e0c80`：CI shell 迁移 Ubuntu；详见下文与发布记录 |
 | 无限画布 fork | https://github.com/jinpanda11/infinite-canvas （fork 自 basketikun/infinite-canvas，MIT）。`main` 包含 `0b83eb3` Sub2API bridge，基于纯 Web 版 v1.1.0 附近提交；保留原作者信息和页面标识 |
-| 发布进度 | 已发布 [v1.0.0](https://github.com/jinpanda11/sub2api/releases/tag/v1.0.0)（提交 `52518b5e3`，`VERSION=1.0.0`）。`AUTO_RELEASE` 未设置，仍为手动模式。Release 工作流已注册；GHCR `ghcr.io/jinpanda11/sub2api:1.0.0` 和 `:latest` 已发布。CI `shell` job 的 macOS runner 长期排队，本次发布通过 dry_run + 手工标签完成 |
+| 发布进度 | 已发布 [v1.0.0](https://github.com/jinpanda11/sub2api/releases/tag/v1.0.0)（提交 `52518b5e3`，`VERSION=1.0.0`）。`AUTO_RELEASE` 未设置，仍为手动模式。Release 工作流和 GHCR 镜像 `ghcr.io/jinpanda11/sub2api:1.0.0` / `:latest` 已发布。最新 main `5be4e0c80` 的 CI（run 51755698193）与 Security Scan（run 51755698184）均成功；`shell` job 已迁移到 Ubuntu，不再依赖 macOS runner |
 | 部署进度 | 未记录生产部署。无限画布尚未部署和端到端联调；计划使用子域名 `canvas.xiaoqie.xyz`，Sub2API 主页面 origin 暂按 `https://xiaoqie.xyz` 设计（可按实际部署通过环境变量调整） |
 
 ## 已合并改动
@@ -36,6 +36,13 @@
 - 智能路由开启时阻止组级 `FallbackGroupID` 跳出配置列表。
 - 新增单测覆盖同平台/模型目录过滤、主组无可用账号 fallback 到备组、全部失败标准错误、空模型不跨组。
 - 已知边界：分组的批量替换（`UpdateGroupIDByUserAndGroup`）尚未同步迁移 `api_key_route_groups` 行；分组删除清理 route 行后，主分组/备用分组的联动提升和处理仍建议后续补充验证。
+
+### PR #9 — CI shell 迁移 Ubuntu `5be4e0c80`
+
+- `.github/workflows/backend-ci.yml` 的 `shell` job 从 `macos-15` 迁移到 `ubuntu-latest`。
+- `deploy/apple-container.sh`、`deploy/tests/apple-container-test.sh` 的文件权限检查兼容 Darwin/Linux。
+- 新增 `deploy/tests/fixtures/bin/plutil` 跨平台实现，Ubuntu CI 可运行 Apple container 生命周期测试。
+- 合并后最新 main `5be4e0c80` 的 CI（run 51755698193）与 Security Scan（run 51755698184）均成功。
 
 ### PR #4 — 无限画布集成 `3c818610a`
 
@@ -66,7 +73,7 @@
   - `ghcr.io/jinpanda11/sub2api:1.0.0`（多架构 digest `sha256:9fc240a7d5fbb10b68e79ee67c1e892f1f7b16f6b98933b3351cc17c2d3cb140`）
   - `ghcr.io/jinpanda11/sub2api:latest` 指向同一 digest
   - `1.0.0-amd64` / `1.0.0-arm64` 已发布
-- 发布方式：`Start Release` 的 `dry_run`（run 51751220318）成功；`v1.0.0` 标签触发正式 `Release`（run 51752174108）。首次正式发布因 macOS `shell` CI 队列阻塞无法满足 Start Release 的 CI 检查，按发版指南使用原版手工标签入口；首次推送 GHCR 因已有包未授权写入失败，授权包 Actions Write 后重跑成功。
+- 发布方式：`Start Release` 的 `dry_run`（run 51751220318）成功；`v1.0.0` 标签触发正式 `Release`（run 51752174108）。首次正式发布因 macOS `shell` CI 队列阻塞无法满足 Start Release 的 CI 检查，按发版指南使用原版手工标签入口；首次推送 GHCR 因已有包未授权写入失败，授权包 Actions Write 后重跑成功。随后 PR #9 将 `shell` job 迁移到 Ubuntu 并补充跨平台测试夹具，最新 main CI 已全绿。
 - 迁移：`254_add_api_key_smart_routing.sql`（`api_keys.smart_routing_enabled`、`api_key_route_groups`）
 - 发布说明：`.github/release-notes/v1.0.0.md`
 
@@ -122,7 +129,7 @@
 
 ## 后续发布与待处理
 
-1. CI 的 `shell` job 在合并后多次长时间排队（macOS runner 未分配，最终被取消）；需确认是否有可用 macOS runner 或调整该 CI 检查后再依赖 Start Release 的自动 CI 校验。
+1. CI 的 `shell` job 已在 PR #9 迁移到 Ubuntu（跨平台 `stat` + `plutil` 测试夹具），最新 main CI 全绿；后续无需 macOS runner 即可使用 Start Release。
 2. 确认 `AUTO_RELEASE` 保持未启用；下一次发布前更新 `VERSION` 和 `.github/release-notes/vX.Y.Z.md`，可按 `Start Release` 试跑后正式发布。
 3. 生产部署前按 `1.0.0` 固定 Compose / Apple container 镜像标签；核对 GHCR 包 `ghcr.io/jinpanda11/sub2api` 的 Actions 写入权限和可见性。
 4. 无限画布部署到 `canvas.xiaoqie.xyz` 并完成 DNS/TLS/Nginx 和真实浏览器端到端联调。
@@ -161,6 +168,6 @@ docker compose logs --tail 100 sub2api
 ## 下次接手要确认
 
 1. 无限画布是否已按 `deploy/nginx-canvas.example.conf` 部署到 `canvas.xiaoqie.xyz`，DNS/TLS/反向代理和 `/canvas` 端到端验证是否完成。
-2. 下一次发布前检查 `AUTO_RELEASE`、CI `shell` 队列问题、GHCR 包权限及 `VERSION` / release notes。
+2. 下一次发布前检查 `AUTO_RELEASE`、GHCR 包权限、`VERSION` / release notes 及最新 main CI/Security Scan 状态。
 3. 是否需要继续完善智能路由的边界行为（分组批量替换/删除后的 route 行迁移、订阅分组 fallback 校验等）。
 4. 同步上游前检查 `infinite-canvas` 上游存储格式和版本变化；画布 fork 只保留最小 bridge 补丁并保留原作者信息。

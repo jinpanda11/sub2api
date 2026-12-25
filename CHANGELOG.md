@@ -4,7 +4,9 @@
 
 ## 未发布
 
-（暂无）
+### 开发与发布
+
+- CI 的 `shell` 检查迁移到 Ubuntu，`apple-container` 权限校验和 `plutil` 测试夹具兼容 Linux，不再依赖 macOS runner；合并后 main 的 CI 与 Security Scan 全部通过。
 
 ## [v1.0.0](https://github.com/jinpanda11/sub2api/releases/tag/v1.0.0) — 2026-12-25
 
