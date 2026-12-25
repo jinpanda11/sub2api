@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -482,13 +483,26 @@ func WithRouteHealthOutcomeSkipped(ctx context.Context) context.Context {
 	return context.WithValue(ctx, routeHealthOutcomeSkippedContextKey{}, true)
 }
 
-// WithRouteHealthOutcomeContext preserves the parent context; local routing keeps
-// active route state on the request-scoped API key holder.
-func WithRouteHealthOutcomeContext(_ context.Context, base context.Context) context.Context {
+// WithRouteHealthOutcomeContext attaches an immutable snapshot of the parent
+// request's active route attempt to a detached context (e.g. an async billing
+// submission). The snapshot shares the attempt's settlement gate, so a late
+// settle/fail/release after the request holder is gone still resolves the probe
+// and health exactly once; the main path and the async path cannot both write.
+func WithRouteHealthOutcomeContext(parent context.Context, base context.Context) context.Context {
 	if base == nil {
-		return context.Background()
+		base = context.Background()
 	}
-	return base
+	if routeHealthOutcomeSkipped(parent) || routeHealthOutcomeSkipped(base) {
+		return base
+	}
+	attempt := activeRouteAttemptFromContext(parent)
+	if attempt == nil {
+		return base
+	}
+	if existing, ok := base.Value(routeHealthOutcomeContextKey{}).(*RouteHealthOutcomeSnapshot); ok && existing != nil && existing.attempt == attempt {
+		return base
+	}
+	return context.WithValue(base, routeHealthOutcomeContextKey{}, &RouteHealthOutcomeSnapshot{attempt: attempt})
 }
 
 func applyRouteGroupHealthOutcome(tracker *RouteGroupHealthTracker, groupID int64, model string, probeGen uint64, outcome RouteHealthOutcome) {
@@ -512,14 +526,89 @@ func (s *GatewayService) SettleRouteGroupForwardResult(ctx context.Context, c *g
 	if s == nil || result == nil {
 		return
 	}
-	settleActiveRoute(ctx, s.routeGroupHealthTracker(), firstNonEmptyModel(clientRequestedModel, result.Model), classifyGatewayForwardRouteOutcome(result))
+	outcome := classifyGatewayForwardRouteOutcome(result, forwardedResponseStatus(c), forwardWroteOutput(c))
+	if GetOpsCyberPolicy(c) != nil || (outcome != RouteHealthOutcomeSuccess && IsOpsRequestScopedError(c)) {
+		// A cyber/safeguard refusal is a request-level result, and other
+		// request-scoped failures (client payload, cache miss) are equally not
+		// evidence about the group: resolve the probe without cooling and
+		// without healing.
+		outcome = RouteHealthOutcomeNeutral
+	}
+	settleActiveRoute(ctx, s.routeGroupHealthTracker(), firstNonEmptyModel(clientRequestedModel, result.Model), outcome)
 }
 
-func classifyGatewayForwardRouteOutcome(result *ForwardResult) RouteHealthOutcome {
-	if result == nil || result.ClientDisconnect {
+// forwardedResponseStatus returns the status the forward wrote to the client.
+// It is 0 when the forward could not have written one (e.g. an in-band WS
+// success). A status >= 400 that the service itself passed through means the
+// result is an error body, never a health success.
+func forwardedResponseStatus(c *gin.Context) int {
+	if c == nil || c.Writer == nil {
+		return 0
+	}
+	return c.Writer.Status()
+}
+
+// forwardWroteOutput reports whether the forward wrote any bytes to the client.
+// A stream result without a first token/usage but with written bytes (e.g. an
+// emulated web-search stream) did deliver output and is not zero-output.
+func forwardWroteOutput(c *gin.Context) bool {
+	if c == nil || c.Writer == nil {
+		return false
+	}
+	return c.Writer.Size() > 0
+}
+
+// classifyUpstreamErrorStatus maps an upstream HTTP status written by the
+// forward onto route health. Request-scoped client/request errors (bad payload,
+// too large, unsupported media, slow upload, client closed) never say the group
+// is unhealthy; authentication, balance, quota and provider failures do.
+// Missing model / method (404 / 405) is model-capability evidence: a group that
+// cannot serve the requested model must not be probed as healthy, so it stays a
+// failure.
+func classifyUpstreamErrorStatus(status int) RouteHealthOutcome {
+	if status < 400 {
+		return RouteHealthOutcomeSuccess
+	}
+	switch status {
+	case http.StatusBadRequest, http.StatusRequestTimeout, http.StatusConflict,
+		http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType,
+		http.StatusUnprocessableEntity,
+		499: // client closed request
+		return RouteHealthOutcomeNeutral
+	default:
+		return RouteHealthOutcomeFailure
+	}
+}
+
+func classifyGatewayForwardRouteOutcome(result *ForwardResult, upstreamStatus int, wroteOutput bool) RouteHealthOutcome {
+	if result == nil {
 		return RouteHealthOutcomeNeutral
 	}
+	// A client disconnect — including a zero-output one — says nothing about the
+	// upstream group: resolve any half-open probe without cooling it.
+	if result.ClientDisconnect {
+		return RouteHealthOutcomeNeutral
+	}
+	if upstreamStatus >= 400 {
+		return classifyUpstreamErrorStatus(upstreamStatus)
+	}
+	// A stream that delivered nothing to the client (no first token, no observed
+	// usage, no written bytes, no media output) is incomplete rather than a
+	// disconnect: count it against the group.
+	if result.Stream && result.FirstTokenMs == nil && !result.Usage.hasObservedTokens() &&
+		!wroteOutput && !result.hasMediaOutput() {
+		return RouteHealthOutcomeFailure
+	}
 	return RouteHealthOutcomeSuccess
+}
+
+// hasMediaOutput reports whether the result carries non-token billable output
+// (or a usage-bearing call) that justifies a success even without tokens.
+func (r *ForwardResult) hasMediaOutput() bool {
+	if r == nil {
+		return false
+	}
+	return r.ImageCount > 0 || r.SearchCount > 0 || r.AudioUsage != nil
 }
 
 // SettleRouteGroupForwardResult records route health on successful/failed forwards.
@@ -530,23 +619,77 @@ func (s *OpenAIGatewayService) SettleRouteGroupForwardResult(ctx context.Context
 		}
 		return
 	}
-	settleActiveRoute(ctx, s.routeGroupHealthTracker(), firstNonEmptyModel(clientRequestedModel, result.Model), classifyOpenAIForwardRouteOutcome(result))
+	outcome := classifyOpenAIForwardRouteOutcome(result, forwardedResponseStatus(c), forwardWroteOutput(c))
+	if outcome != RouteHealthOutcomeSuccess && IsOpsRequestScopedError(c) {
+		outcome = RouteHealthOutcomeNeutral
+	}
+	settleActiveRoute(ctx, s.routeGroupHealthTracker(), firstNonEmptyModel(clientRequestedModel, result.Model), outcome)
 }
 
-func classifyOpenAIForwardRouteOutcome(result *OpenAIForwardResult) RouteHealthOutcome {
-	if result == nil || result.ClientDisconnect {
+func classifyOpenAIForwardRouteOutcome(result *OpenAIForwardResult, upstreamStatus int, wroteOutput bool) RouteHealthOutcome {
+	if result == nil {
 		return RouteHealthOutcomeNeutral
+	}
+	if result.ClientDisconnect {
+		return RouteHealthOutcomeNeutral
+	}
+	if upstreamStatus >= 400 {
+		return classifyUpstreamErrorStatus(upstreamStatus)
+	}
+	// Responses WebSocket turns report a normalized terminal event. Only a
+	// completed/done turn is a health success: failed, incomplete (non-client
+	// truncation) and cancelled terminals are upstream failures.
+	if result.OpenAIWSMode && result.UpstreamTerminalEvent != "" && !result.SucceededForScheduling() {
+		return RouteHealthOutcomeFailure
+	}
+	// Same zero-output rule as the Anthropic path: a client-facing stream that
+	// produced no output chunk, no billable usage and no written bytes never
+	// delivered content.
+	if result.Stream && result.FirstTokenMs == nil && !openAIUsageHasBillableTokens(result.Usage) &&
+		!wroteOutput && !result.hasMediaOutput() {
+		return RouteHealthOutcomeFailure
 	}
 	return RouteHealthOutcomeSuccess
 }
 
+// hasMediaOutput reports whether the result carries non-token billable output
+// (or a usage-bearing call) that justifies a success even without tokens.
+func (r *OpenAIForwardResult) hasMediaOutput() bool {
+	if r == nil {
+		return false
+	}
+	return r.ImageCount > 0 || r.VideoCount > 0 || r.WebSearchCalls > 0 ||
+		r.SearchCount > 0 || r.AudioUsage != nil
+}
+
 // RecordRouteGroupForwardFailure records an upstream forward failure for the
-// active smart-routing group. Client disconnects are settled as neutral instead.
+// active smart-routing group. A failed forward also deletes the session's route
+// group binding (CAS on the failed group) so the next request re-plans instead
+// of sticking to a broken group. Canceled request contexts stay neutral.
 func (s *GatewayService) RecordRouteGroupForwardFailure(ctx context.Context, clientRequestedModel string) {
 	if s == nil {
 		return
 	}
-	failActiveRoute(ctx, s.routeGroupHealthTracker(), clientRequestedModel)
+	failActiveRoute(ctx, s.routeGroupHealthTracker(), clientRequestedModel, s.routeGroupBindingDeleter())
+}
+
+// routeGroupBindingDeleter exposes the gateway cache's optional CAS delete
+// capability; a cache (or test stub) without it yields nil and the delete is
+// skipped (fail-open: health still cools the group).
+func (s *GatewayService) routeGroupBindingDeleter() RouteGroupBindingDeleter {
+	if s == nil || s.cache == nil {
+		return nil
+	}
+	deleter, _ := s.cache.(RouteGroupBindingDeleter)
+	return deleter
+}
+
+func (s *OpenAIGatewayService) routeGroupBindingDeleter() RouteGroupBindingDeleter {
+	if s == nil || s.cache == nil {
+		return nil
+	}
+	deleter, _ := s.cache.(RouteGroupBindingDeleter)
+	return deleter
 }
 
 // RecordRouteGroupForwardFailure records an upstream forward failure for the
@@ -559,7 +702,7 @@ func (s *OpenAIGatewayService) RecordRouteGroupForwardFailure(ctx context.Contex
 		settleActiveRoute(ctx, s.routeGroupHealthTracker(), clientRequestedModel, RouteHealthOutcomeNeutral)
 		return
 	}
-	failActiveRoute(ctx, s.routeGroupHealthTracker(), clientRequestedModel)
+	failActiveRoute(ctx, s.routeGroupHealthTracker(), clientRequestedModel, s.routeGroupBindingDeleter())
 }
 
 func firstNonEmptyModel(primary, fallback string) string {
