@@ -3915,17 +3915,20 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if result != nil {
 					turnUpstreamModel = strings.TrimSpace(result.UpstreamModel)
 				}
-				if apiKey != nil && apiKey.IsSmartRouting() {
-					if turnErr == nil {
-						settleResult := result
-						if settleResult == nil {
-							settleResult = &service.OpenAIForwardResult{Model: turnRequestedModel}
+					if apiKey != nil && apiKey.IsSmartRouting() {
+						if turnErr == nil {
+							settleResult := result
+							if settleResult == nil {
+								settleResult = &service.OpenAIForwardResult{Model: turnRequestedModel}
+							}
+							h.gatewayService.SettleRouteGroupForwardResult(ctx, c, apiKey, turnRequestedModel, settleResult, service.GetOpsCyberPolicy(c) != nil)
+						} else if result == nil {
+							h.gatewayService.RecordRouteGroupForwardFailure(ctx, turnRequestedModel, service.GetOpsCyberPolicy(c) != nil)
 						}
-						h.gatewayService.SettleRouteGroupForwardResult(ctx, c, apiKey, turnRequestedModel, settleResult, service.GetOpsCyberPolicy(c) != nil)
-					} else if result == nil {
-						h.gatewayService.RecordRouteGroupForwardFailure(ctx, turnRequestedModel, service.GetOpsCyberPolicy(c) != nil)
+						// 连接内的后续 turn 与同账号重试共享同一个 active attempt，
+						// 重新武装结算闸门让后续结果仍能更新路由健康。
+						service.ResetActiveRouteAttemptOutcome(ctx)
 					}
-				}
 				var turnMapping service.ChannelMappingResult
 				if snapshot := turnChannelMapping.Load(); snapshot != nil && snapshot.turn == turn {
 					turnMapping = snapshot.mapping
@@ -4081,10 +4084,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						zap.Int("retry_payload_bytes", len(retryPayload)),
 					)
 				}
-				if waitForWSSameAccountRetry(account, failoverErr) {
-					if failoverErr.ShouldReportAccountScheduleFailure() {
-						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, wsForwardModel, false, nil), false, nil, err)
-					}
+					if waitForWSSameAccountRetry(account, failoverErr) {
+						if failoverErr.ShouldReportAccountScheduleFailure() {
+							h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, wsForwardModel, false, nil), false, nil, err)
+						}
+						service.ResetActiveRouteAttemptOutcome(ctx)
 					if !ensureUserSlotHeld() {
 						return
 					}

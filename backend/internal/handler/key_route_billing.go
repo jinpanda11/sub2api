@@ -55,11 +55,13 @@ func syncSelectedKeyRouteBilling(
 	c.Request = c.Request.WithContext(ctx)
 	sub, err := gateway.ResolveAPIKeyRouteSubscription(ctx, apiKey, currentSub)
 	if err != nil {
+		service.ReleaseActiveRouteProbe(ctx)
 		return currentSub, err
 	}
 	if _, ok := checked[groupID]; !ok {
 		if billing != nil {
 			if err := billing.CheckAPIKeyRouteEligibility(ctx, apiKey.User, apiKey, apiKey.Group, sub, service.QuotaPlatform(ctx, apiKey)); err != nil {
+				service.ReleaseActiveRouteProbe(ctx)
 				return currentSub, err
 			}
 		}
@@ -123,6 +125,7 @@ func bindSelectedKeyRoute(
 		return out, nil
 	}
 	if err := resyncKeyRouteInflightReservation(c, billing, inflightEstimatorOf(gateway), apiKey, sub, estimate); err != nil {
+		service.ReleaseActiveRouteProbe(c.Request.Context())
 		return out, err
 	}
 	out.GroupChanged = true

@@ -4,6 +4,14 @@
 
 ## 未发布
 
+### 智能路由（持久化、选组与健康语义对齐 kiss-kedaya）
+
+- 统一智能路由谓词：`CandidateGroupIDs()`、`RouteMode()`、`RouteGroupCount()`、`IsSmartRouting()` 与各选组入口都以 `SmartRoutingEnabled` 为同一口径；开关关闭时即使残留多条路由列表也只按主分组调度，避免“多组选号、单组计费”的分叉。
+- 候选组迭代器：候选分组优先从 scheduler snapshot 解析，减少每候选 DB 查询；逐候选校验模型白名单、生图意图权限、`/v1/messages` dispatch 权限、可调度平台，按候选渠道映射后的模型选号，并缓存候选订阅预检结果。
+- 健康结算语义：本地选组失败只释放半开探针、不再冷却健康分组；请求取消自动释放探针且不记失败；新增 `ReleaseActiveRouteProbe` / `ResetActiveRouteAttemptOutcome`；按客户端断开、零输出/不完整流、WS 终态、上游写出状态、cyber/请求级错误细分成功/失败/中性；上游失败立即按 CAS 删除会话路由绑定；`WithRouteHealthOutcomeContext` 支持脱离请求的异步健康结算且并发只结算一次。
+- 持久化与 API：Create/Update 与路由表替换放入同一事务（含有限重试与分组外键映射）；智能路由去重后不足两个分组时关闭开关且不写路由行；主分组与路由首项不一致直接拒绝；响应回填 primary group；请求/响应兼容 `group_ids` 别名（与 `route_group_ids` 冲突时返回 400）；智能路由 Key 仅传 `group_id` 的快捷更新返回 `API_KEY_SMART_ROUTES_REQUIRE_GROUP_IDS`。
+- 补充 core selection/iterator、健康生命周期、原子持久化、资格复检/在途预留增量、`/v1/models` 并集与前端交互测试。
+
 ### 改进
 
 - 智能路由前端对齐 kiss-kedaya 交互：API 密钥编辑弹窗中主路由始终直接展示，备用路由默认折叠（可展开查看数量、顺序，上移/下移/移除），新增候选分组后自动展开一次便于确认顺序。
