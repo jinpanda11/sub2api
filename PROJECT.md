@@ -11,10 +11,10 @@
 | 上游基线 | [上游提交 7c874acaf](https://github.com/Wei-Shaw/sub2api/tree/7c874acaf2f58dda0652ede6d23d3a707f2a5554)，当时 VERSION 为 `0.2.32`。当前 fork 在此基础上维护 |
 | 自有 fork | https://github.com/jinpanda11/sub2api ，默认分支 `main`；`origin` 指向自有 fork，`upstream` 指向 Wei-Shaw/sub2api。交接文档已随 `main` 提交 |
 | 本地工作区 | 交接文档原件目录保留；源码工作副本在同级 `sub2api-source`，当前位于 `main`。无限画布 fork 工作副本在同级 `infinite-canvas-source`，当前位于 `main` |
-| 已合并改动 | PR #2 `0a2c2e722`：交接文档 + 自有安装/更新地址；PR #3 `25f17c74f`：智能路由；PR #4 `3c818610a`：无限画布集成；PR #5 `0c2144ab1`：交接更新；PR #6 `b8cb93704`：注册 Release 工作流；PR #7 `52518b5e3`：v1.0.0 发布；PR #8 `386e1a1c4`：发布记录；PR #9 `5be4e0c80`：CI shell 迁移 Ubuntu；详见下文与发布记录 |
+| 已合并改动 | PR #2 `0a2c2e722`：交接文档 + 自有安装/更新地址；PR #3 `25f17c74f`：智能路由；PR #4 `3c818610a`：无限画布集成；PR #5 `0c2144ab1`：交接更新；PR #6 `b8cb93704`：注册 Release 工作流；PR #7 `52518b5e3`：v1.0.0 发布；PR #8 `386e1a1c4`：发布记录；PR #9 `5be4e0c80`：CI shell 迁移 Ubuntu；PR #10 `bd375a4a0`：交接更新；PR #11 `06825c309`：无限画布同源内置 + 跨平台智能路由；PR #12 `af37631bd`：v1.0.1 发布；详见下文与发布记录 |
 | 无限画布 fork | https://github.com/jinpanda11/infinite-canvas （fork 自 basketikun/infinite-canvas，MIT）。`main` 包含 `0b83eb3` Sub2API bridge，基于纯 Web 版 v1.1.0 附近提交；保留原作者信息和页面标识 |
-| 发布进度 | 已发布 [v1.0.0](https://github.com/jinpanda11/sub2api/releases/tag/v1.0.0)（提交 `52518b5e3`，`VERSION=1.0.0`）。`AUTO_RELEASE` 未设置，仍为手动模式。Release 工作流和 GHCR 镜像 `ghcr.io/jinpanda11/sub2api:1.0.0` / `:latest` 已发布。最新 main `5be4e0c80` 的 CI（run 51755698193）与 Security Scan（run 51755698184）均成功；`shell` job 已迁移到 Ubuntu，不再依赖 macOS runner |
-| 部署进度 | 未记录生产部署。无限画布已改为默认同源内置（静态构建随二进制/镜像打包，后端托管 `/canvas/`，SPA 页面 `/infinite-canvas`），不再依赖 `canvas.xiaoqie.xyz` 子域名；工作分支为 `feat/infinite-canvas-same-origin`，尚未完成真实浏览器端到端联调 |
+| 发布进度 | 已发布 [v1.0.1](https://github.com/jinpanda11/sub2api/releases/tag/v1.0.1)（提交 `af37631bd`，`VERSION=1.0.1`）与 [v1.0.0](https://github.com/jinpanda11/sub2api/releases/tag/v1.0.0)。`AUTO_RELEASE` 未设置，仍为手动模式。GHCR `ghcr.io/jinpanda11/sub2api:1.0.1`（多架构 digest `sha256:2b7fd087003ce3c87800ef3186cc8b6aae9dafe0110e99334435edb071b7966c`）与 `:latest` 已发布。最新 main `af37631bd` 的 CI（run 51804577296）与 Security Scan（run 51804577395）均成功 |
+| 部署进度 | 未记录生产部署。v1.0.1 起无限画布默认同源内置（静态构建随二进制/镜像打包，后端托管 `/canvas/`，SPA 页面 `/infinite-canvas`），不再依赖 `canvas.xiaoqie.xyz` 子域名；已合并到 `main`，尚未完成真实浏览器端到端联调 |
 
 ## 已合并改动
 
@@ -61,7 +61,7 @@
   - 纯 Web 的项目/素材仍保存在浏览器 IndexedDB/localforage，不做云同步；
   - 保留 MIT 协议、原作者信息和前端页面标识。
 
-### 未发布 — 无限画布默认同源内置（分支 `feat/infinite-canvas-same-origin`）
+### PR #11 — 无限画布默认同源内置与 AI 工具开关 `06825c309`
 
 - 新增后端 `backend/internal/web/infinite_canvas.go`：以 `//go:embed all:canvas_dist` 内嵌 Infinite Canvas 构建产物，默认在 `/canvas/` 同源提供；支持 SPA 路由回退 `index.html`，缺失资源返回 404。
 - `/canvas` 307 跳转到 `/canvas/`；响应设置 `X-Frame-Options: SAMEORIGIN`，并把 CSP `frame-ancestors` 放开为 `'self'`。
@@ -74,7 +74,7 @@
 - 同步 kiss-kedaya 的 AI 工具开关模块：新增 `SettingKeyAIToolsEnabled` / `ai_tools_enabled`（默认开启，opt-out），接入 `SystemSettings`、`PublicSettings`、SSR 注入、`/api/v1/settings/public`、管理员设置 GET/PUT 与审计 diff；后端 `InfiniteCanvasHandler` 通过 `WithAIToolsEnabledProvider(settingService)` 联动关闭 `/canvas/`。
 - 前端 `FeatureFlags.aiTools` 接入侧栏「无限画布 / 批量生图」、仪表盘快捷操作、`useBatchImageAccess` 和路由守卫；`/infinite-canvas`、`/batch-image` 标记 `requiresAITools`。管理员后台「设置 → 功能开关 → AI 工具」新增开关（`SettingsView.vue`），关闭后隐藏入口并拦截直接访问。
 
-### 未发布 — 智能路由同步（分支 `feat/infinite-canvas-same-origin`）
+### PR #11 — 跨平台智能路由同步 `06825c309`
 
 - 以 kiss-kedaya 为蓝本重写/移植智能路由：跨平台候选分组、模型/协议过滤、倍率与渠道质量评分、健康冷却与半开探测、会话粘性绑定、请求级失败组兜底；新增 `api_key_routes.go`、`group_route_plan.go`、`group_route_quality.go`、`group_route_health.go`、`key_route_selection.go`，并在 `wire.go` / `channel_monitor_v2.go` 接入渠道质量缓存与 `RouteQualityRows`。
 - 新增 `RouteGroupBindingCache`（`repository/gateway_cache.go`）持久化会话路由绑定；修复分组迁移/删除后的 `api_key_route_groups` 同步与主分组提升；API Key 更新/删除、分组迁移/删除及管理员改绑时主动清理 `route_group:*` 绑定。
@@ -84,6 +84,20 @@
 - 已补充 `smart_routing_test.go`、`key_route_billing_test.go`、`gateway_inflight_reservation_test.go`、`gateway_cache_route_group_test.go` 单测；仍需真实浏览器/生产环境端到端联调及数据库集成测试。
 
 ## 发布记录
+
+### v1.0.1 — 2026-12-25
+
+- 标签：`v1.0.1`
+- 提交：`af37631bd`（`release: v1.0.1 (#12)`）；`backend/cmd/server/VERSION` = `1.0.1`
+- GitHub Release：https://github.com/jinpanda11/sub2api/releases/tag/v1.0.1
+- 附件：`checksums.txt`、`sub2api_1.0.1_linux_amd64.tar.gz`、`sub2api_1.0.1_linux_arm64.tar.gz`、`sub2api_1.0.1_darwin_amd64.tar.gz`、`sub2api_1.0.1_darwin_arm64.tar.gz`、`sub2api_1.0.1_windows_amd64.zip`
+- GHCR 镜像：
+  - `ghcr.io/jinpanda11/sub2api:1.0.1`（多架构 digest `sha256:2b7fd087003ce3c87800ef3186cc8b6aae9dafe0110e99334435edb071b7966c`）
+  - `ghcr.io/jinpanda11/sub2api:latest` 指向同一 digest
+  - `1.0.1-amd64` / `1.0.1-arm64` 已发布
+- 发布方式：main `af37631bd` 的 CI（run 51804577296）与 Security Scan（run 51804577395）通过；`Start Release` 先以 `dry_run=true` 试跑（Start Release run 51806308945 -> Release run 51806331422 成功，不发布），再以 `dry_run=false` 正式发布（Start Release run 51807072480 -> 创建标签 `v1.0.1` -> Release run 51807096687 成功）。
+- 迁移：无新增数据库迁移；升级自 v1.0.0 可直接使用（更早版本仍包含 `254_add_api_key_smart_routing.sql`）。
+- 发布说明：`.github/release-notes/v1.0.1.md`
 
 ### v1.0.0 — 2026-12-25
 
@@ -186,7 +200,7 @@ docker compose logs --tail 100 sub2api
 
 ## 下次接手要确认
 
-1. 无限画布同源内置改动尚未完成真实浏览器端到端联调和正式发布；确认 `/infinite-canvas`、`/canvas/`、CSP 与静态资源加载正常。
+1. v1.0.1 已发布，但无限画布同源内置仍未完成真实浏览器端到端联调；确认 `/infinite-canvas`、`/canvas/`、CSP 与静态资源加载正常。
 2. 下一次发布前检查 `AUTO_RELEASE`、GHCR 包权限、`VERSION` / release notes 及最新 main CI/Security Scan 状态。
 3. 智能路由核心、剩余 Handler 入口、跨组在途预留与路由绑定清理已完成并过单测；仍需真实浏览器/生产环境端到端联调、数据库集成测试，并确认特殊入口（WebSearch/Grok 媒体/音频/Live）的平台准入仍按入口分组校验是否符合跨平台预期。
 4. 同步上游前检查 `infinite-canvas` 上游存储格式和版本变化；画布 fork 只保留最小 bridge 补丁并保留原作者信息。

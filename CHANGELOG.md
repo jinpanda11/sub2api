@@ -2,7 +2,7 @@
 
 这里记录本 fork 相对 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 的改动。上游版本见[原版发布记录](https://github.com/Wei-Shaw/sub2api/releases)。当前已发布版本见下文。
 
-## 未发布
+## [v1.0.1](https://github.com/jinpanda11/sub2api/releases/tag/v1.0.1) — 2026-12-25
 
 ### 无限画布
 
