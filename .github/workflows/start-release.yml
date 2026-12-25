@@ -1,0 +1,137 @@
+# Add this file beside Wei-Shaw/sub2api's existing release.yml.
+name: Start Release
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '试跑原版 Release，构建并验证，不创建标签或发布'
+        type: boolean
+        default: true
+        required: true
+      version:
+        description: '正式发布时填写已合并到 main 的 VERSION，如 1.0.0，试跑可留空'
+        type: string
+        required: false
+      notes:
+        description: '公开更新说明。留空时读取 .github/release-notes/v版本号.md'
+        type: string
+        required: false
+  workflow_run:
+    workflows: [CI, Security Scan]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  start:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (vars.AUTO_RELEASE == 'true' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    concurrency:
+      group: start-sub2api-release
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          EXPECTED_VERSION: ${{ inputs.version }}
+          NOTES: ${{ inputs.notes }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        with:
+          script: |
+            const repo = context.repo
+            const {actions, git, repos} = github.rest
+            const auto = context.eventName === 'workflow_run'
+            const dry = !auto && process.env.DRY_RUN !== 'false'
+            const sha = auto ? context.payload.workflow_run.head_sha : context.sha
+            const branch = 'main'
+            if (context.payload.repository.default_branch !== branch ||
+                (!auto && context.ref !== 'refs/heads/main')) {
+              throw Error('请使用默认分支 main。')
+            }
+            async function optional(request) {
+              try { return (await request).data }
+              catch (error) { if (error.status !== 404) throw error }
+            }
+            async function read(path, ref) {
+              const data = await optional(repos.getContent({...repo, path, ref}))
+              if (!data) return ''
+              if (data.type !== 'file' || data.encoding !== 'base64') throw Error('无法读取 ' + path)
+              return Buffer.from(data.content, 'base64').toString('utf8').trim()
+            }
+            const current = async () => (await git.getRef({...repo, ref: 'heads/main'})).data.object.sha
+            if (auto && await current() !== sha) return core.info('main 已有更新，跳过旧提交。')
+            const path = 'backend/cmd/server/VERSION'
+            const version = await read(path, sha)
+            const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
+            if (!stable.test(version) || version.length > 100) {
+              if (auto) return core.info('仅自动发布稳定版本。')
+              throw Error('请先在 VERSION 中提交 X.Y.Z 格式的稳定版本号，不带 v。')
+            }
+            const tag = 'v' + version
+            const notesPath = '.github/release-notes/' + tag + '.md'
+            if (auto) {
+              const parent = (await git.getCommit({...repo, commit_sha: sha})).data.parents[0]?.sha
+              if (!parent) return core.info('跳过根提交。')
+              const old = await read(path, parent)
+              if (!stable.test(old) || old === version) return core.info('没有稳定版本升级。')
+              const prev = old.split('.').map(BigInt)
+              const next = version.split('.').map(BigInt)
+              const i = next.findIndex((n, j) => n !== prev[j])
+              if (i < 0 || next[i] < prev[i]) return core.info('跳过版本回退。')
+              if (await read(notesPath, parent)) return core.info('本次变更未新增对应版本说明。')
+            } else if ((!dry || process.env.EXPECTED_VERSION.trim()) &&
+                       process.env.EXPECTED_VERSION.trim() !== version) {
+              throw Error('输入版本必须和 main 已提交的 VERSION 一致，当前为 ' + version)
+            }
+            const workflow_id = 'release.yml'
+            if ((await actions.getWorkflow({...repo, workflow_id})).data.state !== 'active') {
+              throw Error('请先启用原版 Release 工作流。')
+            }
+            if (!dry) {
+              const notes = (!auto && process.env.NOTES.trim()) || await read(notesPath, sha)
+              if (!notes) {
+                if (auto) return core.info('未提供 ' + notesPath + '，不自动发布。')
+                throw Error('请填写公开更新说明，或提交 ' + notesPath)
+              }
+              if (await optional(git.getRef({...repo, ref: 'tags/' + tag}))) {
+                if (auto) return core.info('标签已存在，跳过重复触发。')
+                throw Error('标签已存在。补发请检查原版 Release 的运行记录。')
+              }
+              for (const id of ['backend-ci.yml', 'security-scan.yml']) {
+                const {data} = await actions.listWorkflowRuns({
+                  ...repo, workflow_id: id, branch, head_sha: sha, event: 'push', per_page: 100
+                })
+                const run = data.workflow_runs.find(r => r.head_sha === sha &&
+                  r.head_branch === branch && r.event === 'push')
+                if (run?.status !== 'completed' || run.conclusion !== 'success') {
+                  if (auto) return core.info(id + ' 尚未通过，跳过本次发布。')
+                  throw Error(id + ' 尚未通过，请检查 main 的 push 运行记录。')
+                }
+                core.info(id + ' OK ' + run.html_url)
+              }
+              if (await current() !== sha) throw Error('main 已更新，请重新检查待发布提交。')
+              const annotated = await git.createTag({...repo, tag, object: sha, type: 'commit',
+                message: 'Release ' + tag + '\n\n' + notes + '\n'})
+              await git.createRef({...repo, ref: 'refs/tags/' + tag, sha: annotated.data.sha})
+            }
+            // The built-in GITHUB_TOKEN does not start a second push workflow.
+            // Explicitly dispatch the original Release using only its native inputs.
+            try {
+              await actions.createWorkflowDispatch({...repo, workflow_id, ref: branch,
+                inputs: {tag: dry ? sha : tag, dry_run: String(dry)}})
+            } catch (error) {
+              if (!dry) core.error(tag + ' 已创建，请检查 Release 记录。若未启动，在原版 Release 输入该标签补发。')
+              throw error
+            }
+            await core.summary.addHeading((dry ? '已请求试跑 ' : '已请求发布 ') + tag)
+              .addCodeBlock(sha)
+              .addLink('查看 Release 的实际结果', 'https://github.com/' + repo.owner +
+                '/' + repo.repo + '/actions/workflows/release.yml').write()
