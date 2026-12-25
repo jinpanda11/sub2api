@@ -1,13 +1,17 @@
 # 变更记录
 
-这里记录本 fork 相对 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 的改动。上游版本见[原版发布记录](https://github.com/Wei-Shaw/sub2api/releases)。当前尚无本 fork 已发布的版本。
+这里记录本 fork 相对 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 的改动。上游版本见[原版发布记录](https://github.com/Wei-Shaw/sub2api/releases)。当前已发布版本见下文。
 
 ## 未发布
+
+（暂无）
+
+## [v1.0.0](https://github.com/jinpanda11/sub2api/releases/tag/v1.0.0) — 2026-12-25
 
 ### 开发与发布
 
 - 新增 [Start Release](.github/workflows/start-release.yml) 入口，默认试跑。正式发布前核对主分支提交、版本号、已有标签和两项 GitHub 检查，再调用原版 Release。
-- 增加可选的自动发版模式。启用后，合并版本升级和对应说明可触发发布。接入自有仓库后的实际运行结果待确认。
+- 增加可选的自动发版模式。启用后，合并版本升级和对应说明可触发发布。接入自有仓库后已用于 v1.0.0 的试跑和正式发布；AUTO_RELEASE 仍保持未启用。
 - 补充 [发版指南](发版指南.md)、[协作约定](AGENTS.md) 和 [项目交接](PROJECT.md)，记录首次接入、验证及后续维护流程。
 
 ### 安装与更新
@@ -29,7 +33,7 @@
 
 ### 升级影响
 
-- 更新检查仓库、安装脚本默认地址和默认镜像地址已指向本 fork；Docker Compose 与 Apple container 默认暂用 `ghcr.io/jinpanda11/sub2api:latest`，首次发布后应按发版指南固定到具体版本；已有部署请核对实际使用的 Compose 文件、环境变量和镜像配置。
+- 更新检查仓库、安装脚本默认地址和默认镜像地址已指向本 fork；Docker Compose 与 Apple container 默认暂用 `ghcr.io/jinpanda11/sub2api:latest`；本次发布镜像为 `1.0.0`，生产部署前请按实际版本固定镜像标签，并核对实际使用的 Compose 文件、环境变量和镜像配置。
 - 智能路由新增迁移 `254_add_api_key_smart_routing.sql`（新增列与表）。存量密钥默认关闭智能路由，原单分组行为不变；回退到旧版本前需评估新增列/表的兼容性。
 - 无限画布为独立子域名部署：需配置 `SERVER_CANVAS_URL`（默认 `https://canvas.xiaoqie.xyz`，设为 `off` 隐藏入口）、Canvas 的 `SUB2API_PARENT_ORIGIN`、Nginx `/v1/` 反代和覆盖子域的 TLS 证书；未配置时不影响现有 Sub2API 功能。
 
