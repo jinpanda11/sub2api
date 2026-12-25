@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/announcement"
 	"github.com/Wei-Shaw/sub2api/ent/announcementread"
 	"github.com/Wei-Shaw/sub2api/ent/apikey"
+	"github.com/Wei-Shaw/sub2api/ent/apikeyroutegroup"
 	"github.com/Wei-Shaw/sub2api/ent/authidentity"
 	"github.com/Wei-Shaw/sub2api/ent/authidentitychannel"
 	"github.com/Wei-Shaw/sub2api/ent/batchimageevent"
@@ -65,6 +66,7 @@ const (
 
 	// Node types.
 	TypeAPIKey                        = "APIKey"
+	TypeAPIKeyRouteGroup              = "APIKeyRouteGroup"
 	TypeAccount                       = "Account"
 	TypeAccountGroup                  = "AccountGroup"
 	TypeAnnouncement                  = "Announcement"
@@ -108,51 +110,55 @@ const (
 // APIKeyMutation represents an operation that mutates the APIKey nodes in the graph.
 type APIKeyMutation struct {
 	config
-	op                 Op
-	typ                string
-	id                 *int64
-	created_at         *time.Time
-	updated_at         *time.Time
-	deleted_at         *time.Time
-	key                *string
-	name               *string
-	status             *string
-	last_used_at       *time.Time
-	ip_whitelist       *[]string
-	appendip_whitelist []string
-	ip_blacklist       *[]string
-	appendip_blacklist []string
-	quota              *float64
-	addquota           *float64
-	quota_used         *float64
-	addquota_used      *float64
-	expires_at         *time.Time
-	rate_limit_5h      *float64
-	addrate_limit_5h   *float64
-	rate_limit_1d      *float64
-	addrate_limit_1d   *float64
-	rate_limit_7d      *float64
-	addrate_limit_7d   *float64
-	usage_5h           *float64
-	addusage_5h        *float64
-	usage_1d           *float64
-	addusage_1d        *float64
-	usage_7d           *float64
-	addusage_7d        *float64
-	window_5h_start    *time.Time
-	window_1d_start    *time.Time
-	window_7d_start    *time.Time
-	clearedFields      map[string]struct{}
-	user               *int64
-	cleareduser        bool
-	group              *int64
-	clearedgroup       bool
-	usage_logs         map[int64]struct{}
-	removedusage_logs  map[int64]struct{}
-	clearedusage_logs  bool
-	done               bool
-	oldValue           func(context.Context) (*APIKey, error)
-	predicates         []predicate.APIKey
+	op                    Op
+	typ                   string
+	id                    *int64
+	created_at            *time.Time
+	updated_at            *time.Time
+	deleted_at            *time.Time
+	key                   *string
+	name                  *string
+	smart_routing_enabled *bool
+	status                *string
+	last_used_at          *time.Time
+	ip_whitelist          *[]string
+	appendip_whitelist    []string
+	ip_blacklist          *[]string
+	appendip_blacklist    []string
+	quota                 *float64
+	addquota              *float64
+	quota_used            *float64
+	addquota_used         *float64
+	expires_at            *time.Time
+	rate_limit_5h         *float64
+	addrate_limit_5h      *float64
+	rate_limit_1d         *float64
+	addrate_limit_1d      *float64
+	rate_limit_7d         *float64
+	addrate_limit_7d      *float64
+	usage_5h              *float64
+	addusage_5h           *float64
+	usage_1d              *float64
+	addusage_1d           *float64
+	usage_7d              *float64
+	addusage_7d           *float64
+	window_5h_start       *time.Time
+	window_1d_start       *time.Time
+	window_7d_start       *time.Time
+	clearedFields         map[string]struct{}
+	user                  *int64
+	cleareduser           bool
+	group                 *int64
+	clearedgroup          bool
+	usage_logs            map[int64]struct{}
+	removedusage_logs     map[int64]struct{}
+	clearedusage_logs     bool
+	route_groups          map[int64]struct{}
+	removedroute_groups   map[int64]struct{}
+	clearedroute_groups   bool
+	done                  bool
+	oldValue              func(context.Context) (*APIKey, error)
+	predicates            []predicate.APIKey
 }
 
 var _ ent.Mutation = (*APIKeyMutation)(nil)
@@ -529,6 +535,42 @@ func (m *APIKeyMutation) GroupIDCleared() bool {
 func (m *APIKeyMutation) ResetGroupID() {
 	m.group = nil
 	delete(m.clearedFields, apikey.FieldGroupID)
+}
+
+// SetSmartRoutingEnabled sets the "smart_routing_enabled" field.
+func (m *APIKeyMutation) SetSmartRoutingEnabled(b bool) {
+	m.smart_routing_enabled = &b
+}
+
+// SmartRoutingEnabled returns the value of the "smart_routing_enabled" field in the mutation.
+func (m *APIKeyMutation) SmartRoutingEnabled() (r bool, exists bool) {
+	v := m.smart_routing_enabled
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSmartRoutingEnabled returns the old "smart_routing_enabled" field's value of the APIKey entity.
+// If the APIKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *APIKeyMutation) OldSmartRoutingEnabled(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSmartRoutingEnabled is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSmartRoutingEnabled requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSmartRoutingEnabled: %w", err)
+	}
+	return oldValue.SmartRoutingEnabled, nil
+}
+
+// ResetSmartRoutingEnabled resets all changes to the "smart_routing_enabled" field.
+func (m *APIKeyMutation) ResetSmartRoutingEnabled() {
+	m.smart_routing_enabled = nil
 }
 
 // SetStatus sets the "status" field.
@@ -1498,6 +1540,60 @@ func (m *APIKeyMutation) ResetUsageLogs() {
 	m.removedusage_logs = nil
 }
 
+// AddRouteGroupIDs adds the "route_groups" edge to the APIKeyRouteGroup entity by ids.
+func (m *APIKeyMutation) AddRouteGroupIDs(ids ...int64) {
+	if m.route_groups == nil {
+		m.route_groups = make(map[int64]struct{})
+	}
+	for i := range ids {
+		m.route_groups[ids[i]] = struct{}{}
+	}
+}
+
+// ClearRouteGroups clears the "route_groups" edge to the APIKeyRouteGroup entity.
+func (m *APIKeyMutation) ClearRouteGroups() {
+	m.clearedroute_groups = true
+}
+
+// RouteGroupsCleared reports if the "route_groups" edge to the APIKeyRouteGroup entity was cleared.
+func (m *APIKeyMutation) RouteGroupsCleared() bool {
+	return m.clearedroute_groups
+}
+
+// RemoveRouteGroupIDs removes the "route_groups" edge to the APIKeyRouteGroup entity by IDs.
+func (m *APIKeyMutation) RemoveRouteGroupIDs(ids ...int64) {
+	if m.removedroute_groups == nil {
+		m.removedroute_groups = make(map[int64]struct{})
+	}
+	for i := range ids {
+		delete(m.route_groups, ids[i])
+		m.removedroute_groups[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedRouteGroups returns the removed IDs of the "route_groups" edge to the APIKeyRouteGroup entity.
+func (m *APIKeyMutation) RemovedRouteGroupsIDs() (ids []int64) {
+	for id := range m.removedroute_groups {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// RouteGroupsIDs returns the "route_groups" edge IDs in the mutation.
+func (m *APIKeyMutation) RouteGroupsIDs() (ids []int64) {
+	for id := range m.route_groups {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetRouteGroups resets all changes to the "route_groups" edge.
+func (m *APIKeyMutation) ResetRouteGroups() {
+	m.route_groups = nil
+	m.clearedroute_groups = false
+	m.removedroute_groups = nil
+}
+
 // Where appends a list predicates to the APIKeyMutation builder.
 func (m *APIKeyMutation) Where(ps ...predicate.APIKey) {
 	m.predicates = append(m.predicates, ps...)
@@ -1532,7 +1628,7 @@ func (m *APIKeyMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *APIKeyMutation) Fields() []string {
-	fields := make([]string, 0, 23)
+	fields := make([]string, 0, 24)
 	if m.created_at != nil {
 		fields = append(fields, apikey.FieldCreatedAt)
 	}
@@ -1553,6 +1649,9 @@ func (m *APIKeyMutation) Fields() []string {
 	}
 	if m.group != nil {
 		fields = append(fields, apikey.FieldGroupID)
+	}
+	if m.smart_routing_enabled != nil {
+		fields = append(fields, apikey.FieldSmartRoutingEnabled)
 	}
 	if m.status != nil {
 		fields = append(fields, apikey.FieldStatus)
@@ -1624,6 +1723,8 @@ func (m *APIKeyMutation) Field(name string) (ent.Value, bool) {
 		return m.Name()
 	case apikey.FieldGroupID:
 		return m.GroupID()
+	case apikey.FieldSmartRoutingEnabled:
+		return m.SmartRoutingEnabled()
 	case apikey.FieldStatus:
 		return m.Status()
 	case apikey.FieldLastUsedAt:
@@ -1679,6 +1780,8 @@ func (m *APIKeyMutation) OldField(ctx context.Context, name string) (ent.Value, 
 		return m.OldName(ctx)
 	case apikey.FieldGroupID:
 		return m.OldGroupID(ctx)
+	case apikey.FieldSmartRoutingEnabled:
+		return m.OldSmartRoutingEnabled(ctx)
 	case apikey.FieldStatus:
 		return m.OldStatus(ctx)
 	case apikey.FieldLastUsedAt:
@@ -1768,6 +1871,13 @@ func (m *APIKeyMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetGroupID(v)
+		return nil
+	case apikey.FieldSmartRoutingEnabled:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSmartRoutingEnabled(v)
 		return nil
 	case apikey.FieldStatus:
 		v, ok := value.(string)
@@ -2107,6 +2217,9 @@ func (m *APIKeyMutation) ResetField(name string) error {
 	case apikey.FieldGroupID:
 		m.ResetGroupID()
 		return nil
+	case apikey.FieldSmartRoutingEnabled:
+		m.ResetSmartRoutingEnabled()
+		return nil
 	case apikey.FieldStatus:
 		m.ResetStatus()
 		return nil
@@ -2161,7 +2274,7 @@ func (m *APIKeyMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *APIKeyMutation) AddedEdges() []string {
-	edges := make([]string, 0, 3)
+	edges := make([]string, 0, 4)
 	if m.user != nil {
 		edges = append(edges, apikey.EdgeUser)
 	}
@@ -2170,6 +2283,9 @@ func (m *APIKeyMutation) AddedEdges() []string {
 	}
 	if m.usage_logs != nil {
 		edges = append(edges, apikey.EdgeUsageLogs)
+	}
+	if m.route_groups != nil {
+		edges = append(edges, apikey.EdgeRouteGroups)
 	}
 	return edges
 }
@@ -2192,15 +2308,24 @@ func (m *APIKeyMutation) AddedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case apikey.EdgeRouteGroups:
+		ids := make([]ent.Value, 0, len(m.route_groups))
+		for id := range m.route_groups {
+			ids = append(ids, id)
+		}
+		return ids
 	}
 	return nil
 }
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *APIKeyMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 3)
+	edges := make([]string, 0, 4)
 	if m.removedusage_logs != nil {
 		edges = append(edges, apikey.EdgeUsageLogs)
+	}
+	if m.removedroute_groups != nil {
+		edges = append(edges, apikey.EdgeRouteGroups)
 	}
 	return edges
 }
@@ -2215,13 +2340,19 @@ func (m *APIKeyMutation) RemovedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case apikey.EdgeRouteGroups:
+		ids := make([]ent.Value, 0, len(m.removedroute_groups))
+		for id := range m.removedroute_groups {
+			ids = append(ids, id)
+		}
+		return ids
 	}
 	return nil
 }
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *APIKeyMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 3)
+	edges := make([]string, 0, 4)
 	if m.cleareduser {
 		edges = append(edges, apikey.EdgeUser)
 	}
@@ -2230,6 +2361,9 @@ func (m *APIKeyMutation) ClearedEdges() []string {
 	}
 	if m.clearedusage_logs {
 		edges = append(edges, apikey.EdgeUsageLogs)
+	}
+	if m.clearedroute_groups {
+		edges = append(edges, apikey.EdgeRouteGroups)
 	}
 	return edges
 }
@@ -2244,6 +2378,8 @@ func (m *APIKeyMutation) EdgeCleared(name string) bool {
 		return m.clearedgroup
 	case apikey.EdgeUsageLogs:
 		return m.clearedusage_logs
+	case apikey.EdgeRouteGroups:
+		return m.clearedroute_groups
 	}
 	return false
 }
@@ -2275,8 +2411,635 @@ func (m *APIKeyMutation) ResetEdge(name string) error {
 	case apikey.EdgeUsageLogs:
 		m.ResetUsageLogs()
 		return nil
+	case apikey.EdgeRouteGroups:
+		m.ResetRouteGroups()
+		return nil
 	}
 	return fmt.Errorf("unknown APIKey edge %s", name)
+}
+
+// APIKeyRouteGroupMutation represents an operation that mutates the APIKeyRouteGroup nodes in the graph.
+type APIKeyRouteGroupMutation struct {
+	config
+	op             Op
+	typ            string
+	id             *int64
+	priority       *int
+	addpriority    *int
+	created_at     *time.Time
+	clearedFields  map[string]struct{}
+	api_key        *int64
+	clearedapi_key bool
+	group          *int64
+	clearedgroup   bool
+	done           bool
+	oldValue       func(context.Context) (*APIKeyRouteGroup, error)
+	predicates     []predicate.APIKeyRouteGroup
+}
+
+var _ ent.Mutation = (*APIKeyRouteGroupMutation)(nil)
+
+// apikeyroutegroupOption allows management of the mutation configuration using functional options.
+type apikeyroutegroupOption func(*APIKeyRouteGroupMutation)
+
+// newAPIKeyRouteGroupMutation creates new mutation for the APIKeyRouteGroup entity.
+func newAPIKeyRouteGroupMutation(c config, op Op, opts ...apikeyroutegroupOption) *APIKeyRouteGroupMutation {
+	m := &APIKeyRouteGroupMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeAPIKeyRouteGroup,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withAPIKeyRouteGroupID sets the ID field of the mutation.
+func withAPIKeyRouteGroupID(id int64) apikeyroutegroupOption {
+	return func(m *APIKeyRouteGroupMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *APIKeyRouteGroup
+		)
+		m.oldValue = func(ctx context.Context) (*APIKeyRouteGroup, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().APIKeyRouteGroup.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withAPIKeyRouteGroup sets the old APIKeyRouteGroup of the mutation.
+func withAPIKeyRouteGroup(node *APIKeyRouteGroup) apikeyroutegroupOption {
+	return func(m *APIKeyRouteGroupMutation) {
+		m.oldValue = func(context.Context) (*APIKeyRouteGroup, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m APIKeyRouteGroupMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m APIKeyRouteGroupMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *APIKeyRouteGroupMutation) ID() (id int64, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *APIKeyRouteGroupMutation) IDs(ctx context.Context) ([]int64, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int64{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().APIKeyRouteGroup.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetAPIKeyID sets the "api_key_id" field.
+func (m *APIKeyRouteGroupMutation) SetAPIKeyID(i int64) {
+	m.api_key = &i
+}
+
+// APIKeyID returns the value of the "api_key_id" field in the mutation.
+func (m *APIKeyRouteGroupMutation) APIKeyID() (r int64, exists bool) {
+	v := m.api_key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAPIKeyID returns the old "api_key_id" field's value of the APIKeyRouteGroup entity.
+// If the APIKeyRouteGroup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *APIKeyRouteGroupMutation) OldAPIKeyID(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAPIKeyID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAPIKeyID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAPIKeyID: %w", err)
+	}
+	return oldValue.APIKeyID, nil
+}
+
+// ResetAPIKeyID resets all changes to the "api_key_id" field.
+func (m *APIKeyRouteGroupMutation) ResetAPIKeyID() {
+	m.api_key = nil
+}
+
+// SetGroupID sets the "group_id" field.
+func (m *APIKeyRouteGroupMutation) SetGroupID(i int64) {
+	m.group = &i
+}
+
+// GroupID returns the value of the "group_id" field in the mutation.
+func (m *APIKeyRouteGroupMutation) GroupID() (r int64, exists bool) {
+	v := m.group
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGroupID returns the old "group_id" field's value of the APIKeyRouteGroup entity.
+// If the APIKeyRouteGroup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *APIKeyRouteGroupMutation) OldGroupID(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGroupID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGroupID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGroupID: %w", err)
+	}
+	return oldValue.GroupID, nil
+}
+
+// ResetGroupID resets all changes to the "group_id" field.
+func (m *APIKeyRouteGroupMutation) ResetGroupID() {
+	m.group = nil
+}
+
+// SetPriority sets the "priority" field.
+func (m *APIKeyRouteGroupMutation) SetPriority(i int) {
+	m.priority = &i
+	m.addpriority = nil
+}
+
+// Priority returns the value of the "priority" field in the mutation.
+func (m *APIKeyRouteGroupMutation) Priority() (r int, exists bool) {
+	v := m.priority
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPriority returns the old "priority" field's value of the APIKeyRouteGroup entity.
+// If the APIKeyRouteGroup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *APIKeyRouteGroupMutation) OldPriority(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPriority is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPriority requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPriority: %w", err)
+	}
+	return oldValue.Priority, nil
+}
+
+// AddPriority adds i to the "priority" field.
+func (m *APIKeyRouteGroupMutation) AddPriority(i int) {
+	if m.addpriority != nil {
+		*m.addpriority += i
+	} else {
+		m.addpriority = &i
+	}
+}
+
+// AddedPriority returns the value that was added to the "priority" field in this mutation.
+func (m *APIKeyRouteGroupMutation) AddedPriority() (r int, exists bool) {
+	v := m.addpriority
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetPriority resets all changes to the "priority" field.
+func (m *APIKeyRouteGroupMutation) ResetPriority() {
+	m.priority = nil
+	m.addpriority = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *APIKeyRouteGroupMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *APIKeyRouteGroupMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the APIKeyRouteGroup entity.
+// If the APIKeyRouteGroup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *APIKeyRouteGroupMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *APIKeyRouteGroupMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// ClearAPIKey clears the "api_key" edge to the APIKey entity.
+func (m *APIKeyRouteGroupMutation) ClearAPIKey() {
+	m.clearedapi_key = true
+	m.clearedFields[apikeyroutegroup.FieldAPIKeyID] = struct{}{}
+}
+
+// APIKeyCleared reports if the "api_key" edge to the APIKey entity was cleared.
+func (m *APIKeyRouteGroupMutation) APIKeyCleared() bool {
+	return m.clearedapi_key
+}
+
+// APIKeyIDs returns the "api_key" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// APIKeyID instead. It exists only for internal usage by the builders.
+func (m *APIKeyRouteGroupMutation) APIKeyIDs() (ids []int64) {
+	if id := m.api_key; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetAPIKey resets all changes to the "api_key" edge.
+func (m *APIKeyRouteGroupMutation) ResetAPIKey() {
+	m.api_key = nil
+	m.clearedapi_key = false
+}
+
+// ClearGroup clears the "group" edge to the Group entity.
+func (m *APIKeyRouteGroupMutation) ClearGroup() {
+	m.clearedgroup = true
+	m.clearedFields[apikeyroutegroup.FieldGroupID] = struct{}{}
+}
+
+// GroupCleared reports if the "group" edge to the Group entity was cleared.
+func (m *APIKeyRouteGroupMutation) GroupCleared() bool {
+	return m.clearedgroup
+}
+
+// GroupIDs returns the "group" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// GroupID instead. It exists only for internal usage by the builders.
+func (m *APIKeyRouteGroupMutation) GroupIDs() (ids []int64) {
+	if id := m.group; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetGroup resets all changes to the "group" edge.
+func (m *APIKeyRouteGroupMutation) ResetGroup() {
+	m.group = nil
+	m.clearedgroup = false
+}
+
+// Where appends a list predicates to the APIKeyRouteGroupMutation builder.
+func (m *APIKeyRouteGroupMutation) Where(ps ...predicate.APIKeyRouteGroup) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the APIKeyRouteGroupMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *APIKeyRouteGroupMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.APIKeyRouteGroup, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *APIKeyRouteGroupMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *APIKeyRouteGroupMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (APIKeyRouteGroup).
+func (m *APIKeyRouteGroupMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *APIKeyRouteGroupMutation) Fields() []string {
+	fields := make([]string, 0, 4)
+	if m.api_key != nil {
+		fields = append(fields, apikeyroutegroup.FieldAPIKeyID)
+	}
+	if m.group != nil {
+		fields = append(fields, apikeyroutegroup.FieldGroupID)
+	}
+	if m.priority != nil {
+		fields = append(fields, apikeyroutegroup.FieldPriority)
+	}
+	if m.created_at != nil {
+		fields = append(fields, apikeyroutegroup.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *APIKeyRouteGroupMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case apikeyroutegroup.FieldAPIKeyID:
+		return m.APIKeyID()
+	case apikeyroutegroup.FieldGroupID:
+		return m.GroupID()
+	case apikeyroutegroup.FieldPriority:
+		return m.Priority()
+	case apikeyroutegroup.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *APIKeyRouteGroupMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case apikeyroutegroup.FieldAPIKeyID:
+		return m.OldAPIKeyID(ctx)
+	case apikeyroutegroup.FieldGroupID:
+		return m.OldGroupID(ctx)
+	case apikeyroutegroup.FieldPriority:
+		return m.OldPriority(ctx)
+	case apikeyroutegroup.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown APIKeyRouteGroup field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *APIKeyRouteGroupMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case apikeyroutegroup.FieldAPIKeyID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAPIKeyID(v)
+		return nil
+	case apikeyroutegroup.FieldGroupID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGroupID(v)
+		return nil
+	case apikeyroutegroup.FieldPriority:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPriority(v)
+		return nil
+	case apikeyroutegroup.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown APIKeyRouteGroup field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *APIKeyRouteGroupMutation) AddedFields() []string {
+	var fields []string
+	if m.addpriority != nil {
+		fields = append(fields, apikeyroutegroup.FieldPriority)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *APIKeyRouteGroupMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case apikeyroutegroup.FieldPriority:
+		return m.AddedPriority()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *APIKeyRouteGroupMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case apikeyroutegroup.FieldPriority:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddPriority(v)
+		return nil
+	}
+	return fmt.Errorf("unknown APIKeyRouteGroup numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *APIKeyRouteGroupMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *APIKeyRouteGroupMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *APIKeyRouteGroupMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown APIKeyRouteGroup nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *APIKeyRouteGroupMutation) ResetField(name string) error {
+	switch name {
+	case apikeyroutegroup.FieldAPIKeyID:
+		m.ResetAPIKeyID()
+		return nil
+	case apikeyroutegroup.FieldGroupID:
+		m.ResetGroupID()
+		return nil
+	case apikeyroutegroup.FieldPriority:
+		m.ResetPriority()
+		return nil
+	case apikeyroutegroup.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown APIKeyRouteGroup field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *APIKeyRouteGroupMutation) AddedEdges() []string {
+	edges := make([]string, 0, 2)
+	if m.api_key != nil {
+		edges = append(edges, apikeyroutegroup.EdgeAPIKey)
+	}
+	if m.group != nil {
+		edges = append(edges, apikeyroutegroup.EdgeGroup)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *APIKeyRouteGroupMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case apikeyroutegroup.EdgeAPIKey:
+		if id := m.api_key; id != nil {
+			return []ent.Value{*id}
+		}
+	case apikeyroutegroup.EdgeGroup:
+		if id := m.group; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *APIKeyRouteGroupMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 2)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *APIKeyRouteGroupMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *APIKeyRouteGroupMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 2)
+	if m.clearedapi_key {
+		edges = append(edges, apikeyroutegroup.EdgeAPIKey)
+	}
+	if m.clearedgroup {
+		edges = append(edges, apikeyroutegroup.EdgeGroup)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *APIKeyRouteGroupMutation) EdgeCleared(name string) bool {
+	switch name {
+	case apikeyroutegroup.EdgeAPIKey:
+		return m.clearedapi_key
+	case apikeyroutegroup.EdgeGroup:
+		return m.clearedgroup
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *APIKeyRouteGroupMutation) ClearEdge(name string) error {
+	switch name {
+	case apikeyroutegroup.EdgeAPIKey:
+		m.ClearAPIKey()
+		return nil
+	case apikeyroutegroup.EdgeGroup:
+		m.ClearGroup()
+		return nil
+	}
+	return fmt.Errorf("unknown APIKeyRouteGroup unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *APIKeyRouteGroupMutation) ResetEdge(name string) error {
+	switch name {
+	case apikeyroutegroup.EdgeAPIKey:
+		m.ResetAPIKey()
+		return nil
+	case apikeyroutegroup.EdgeGroup:
+		m.ResetGroup()
+		return nil
+	}
+	return fmt.Errorf("unknown APIKeyRouteGroup edge %s", name)
 }
 
 // AccountMutation represents an operation that mutates the Account nodes in the graph.
@@ -22186,6 +22949,9 @@ type GroupMutation struct {
 	api_keys                                map[int64]struct{}
 	removedapi_keys                         map[int64]struct{}
 	clearedapi_keys                         bool
+	api_key_route_groups                    map[int64]struct{}
+	removedapi_key_route_groups             map[int64]struct{}
+	clearedapi_key_route_groups             bool
 	redeem_codes                            map[int64]struct{}
 	removedredeem_codes                     map[int64]struct{}
 	clearedredeem_codes                     bool
@@ -25800,6 +26566,60 @@ func (m *GroupMutation) ResetAPIKeys() {
 	m.removedapi_keys = nil
 }
 
+// AddAPIKeyRouteGroupIDs adds the "api_key_route_groups" edge to the APIKeyRouteGroup entity by ids.
+func (m *GroupMutation) AddAPIKeyRouteGroupIDs(ids ...int64) {
+	if m.api_key_route_groups == nil {
+		m.api_key_route_groups = make(map[int64]struct{})
+	}
+	for i := range ids {
+		m.api_key_route_groups[ids[i]] = struct{}{}
+	}
+}
+
+// ClearAPIKeyRouteGroups clears the "api_key_route_groups" edge to the APIKeyRouteGroup entity.
+func (m *GroupMutation) ClearAPIKeyRouteGroups() {
+	m.clearedapi_key_route_groups = true
+}
+
+// APIKeyRouteGroupsCleared reports if the "api_key_route_groups" edge to the APIKeyRouteGroup entity was cleared.
+func (m *GroupMutation) APIKeyRouteGroupsCleared() bool {
+	return m.clearedapi_key_route_groups
+}
+
+// RemoveAPIKeyRouteGroupIDs removes the "api_key_route_groups" edge to the APIKeyRouteGroup entity by IDs.
+func (m *GroupMutation) RemoveAPIKeyRouteGroupIDs(ids ...int64) {
+	if m.removedapi_key_route_groups == nil {
+		m.removedapi_key_route_groups = make(map[int64]struct{})
+	}
+	for i := range ids {
+		delete(m.api_key_route_groups, ids[i])
+		m.removedapi_key_route_groups[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedAPIKeyRouteGroups returns the removed IDs of the "api_key_route_groups" edge to the APIKeyRouteGroup entity.
+func (m *GroupMutation) RemovedAPIKeyRouteGroupsIDs() (ids []int64) {
+	for id := range m.removedapi_key_route_groups {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// APIKeyRouteGroupsIDs returns the "api_key_route_groups" edge IDs in the mutation.
+func (m *GroupMutation) APIKeyRouteGroupsIDs() (ids []int64) {
+	for id := range m.api_key_route_groups {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetAPIKeyRouteGroups resets all changes to the "api_key_route_groups" edge.
+func (m *GroupMutation) ResetAPIKeyRouteGroups() {
+	m.api_key_route_groups = nil
+	m.clearedapi_key_route_groups = false
+	m.removedapi_key_route_groups = nil
+}
+
 // AddRedeemCodeIDs adds the "redeem_codes" edge to the RedeemCode entity by ids.
 func (m *GroupMutation) AddRedeemCodeIDs(ids ...int64) {
 	if m.redeem_codes == nil {
@@ -27856,9 +28676,12 @@ func (m *GroupMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *GroupMutation) AddedEdges() []string {
-	edges := make([]string, 0, 6)
+	edges := make([]string, 0, 7)
 	if m.api_keys != nil {
 		edges = append(edges, group.EdgeAPIKeys)
+	}
+	if m.api_key_route_groups != nil {
+		edges = append(edges, group.EdgeAPIKeyRouteGroups)
 	}
 	if m.redeem_codes != nil {
 		edges = append(edges, group.EdgeRedeemCodes)
@@ -27885,6 +28708,12 @@ func (m *GroupMutation) AddedIDs(name string) []ent.Value {
 	case group.EdgeAPIKeys:
 		ids := make([]ent.Value, 0, len(m.api_keys))
 		for id := range m.api_keys {
+			ids = append(ids, id)
+		}
+		return ids
+	case group.EdgeAPIKeyRouteGroups:
+		ids := make([]ent.Value, 0, len(m.api_key_route_groups))
+		for id := range m.api_key_route_groups {
 			ids = append(ids, id)
 		}
 		return ids
@@ -27924,9 +28753,12 @@ func (m *GroupMutation) AddedIDs(name string) []ent.Value {
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *GroupMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 6)
+	edges := make([]string, 0, 7)
 	if m.removedapi_keys != nil {
 		edges = append(edges, group.EdgeAPIKeys)
+	}
+	if m.removedapi_key_route_groups != nil {
+		edges = append(edges, group.EdgeAPIKeyRouteGroups)
 	}
 	if m.removedredeem_codes != nil {
 		edges = append(edges, group.EdgeRedeemCodes)
@@ -27953,6 +28785,12 @@ func (m *GroupMutation) RemovedIDs(name string) []ent.Value {
 	case group.EdgeAPIKeys:
 		ids := make([]ent.Value, 0, len(m.removedapi_keys))
 		for id := range m.removedapi_keys {
+			ids = append(ids, id)
+		}
+		return ids
+	case group.EdgeAPIKeyRouteGroups:
+		ids := make([]ent.Value, 0, len(m.removedapi_key_route_groups))
+		for id := range m.removedapi_key_route_groups {
 			ids = append(ids, id)
 		}
 		return ids
@@ -27992,9 +28830,12 @@ func (m *GroupMutation) RemovedIDs(name string) []ent.Value {
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *GroupMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 6)
+	edges := make([]string, 0, 7)
 	if m.clearedapi_keys {
 		edges = append(edges, group.EdgeAPIKeys)
+	}
+	if m.clearedapi_key_route_groups {
+		edges = append(edges, group.EdgeAPIKeyRouteGroups)
 	}
 	if m.clearedredeem_codes {
 		edges = append(edges, group.EdgeRedeemCodes)
@@ -28020,6 +28861,8 @@ func (m *GroupMutation) EdgeCleared(name string) bool {
 	switch name {
 	case group.EdgeAPIKeys:
 		return m.clearedapi_keys
+	case group.EdgeAPIKeyRouteGroups:
+		return m.clearedapi_key_route_groups
 	case group.EdgeRedeemCodes:
 		return m.clearedredeem_codes
 	case group.EdgeSubscriptions:
@@ -28048,6 +28891,9 @@ func (m *GroupMutation) ResetEdge(name string) error {
 	switch name {
 	case group.EdgeAPIKeys:
 		m.ResetAPIKeys()
+		return nil
+	case group.EdgeAPIKeyRouteGroups:
+		m.ResetAPIKeyRouteGroups()
 		return nil
 	case group.EdgeRedeemCodes:
 		m.ResetRedeemCodes()

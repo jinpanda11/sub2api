@@ -15,6 +15,7 @@ import (
 	"entgo.io/ent/schema/field"
 	"github.com/Wei-Shaw/sub2api/ent/account"
 	"github.com/Wei-Shaw/sub2api/ent/apikey"
+	"github.com/Wei-Shaw/sub2api/ent/apikeyroutegroup"
 	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/ent/redeemcode"
@@ -1294,6 +1295,21 @@ func (_u *GroupUpdate) AddAPIKeys(v ...*APIKey) *GroupUpdate {
 	return _u.AddAPIKeyIDs(ids...)
 }
 
+// AddAPIKeyRouteGroupIDs adds the "api_key_route_groups" edge to the APIKeyRouteGroup entity by IDs.
+func (_u *GroupUpdate) AddAPIKeyRouteGroupIDs(ids ...int64) *GroupUpdate {
+	_u.mutation.AddAPIKeyRouteGroupIDs(ids...)
+	return _u
+}
+
+// AddAPIKeyRouteGroups adds the "api_key_route_groups" edges to the APIKeyRouteGroup entity.
+func (_u *GroupUpdate) AddAPIKeyRouteGroups(v ...*APIKeyRouteGroup) *GroupUpdate {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddAPIKeyRouteGroupIDs(ids...)
+}
+
 // AddRedeemCodeIDs adds the "redeem_codes" edge to the RedeemCode entity by IDs.
 func (_u *GroupUpdate) AddRedeemCodeIDs(ids ...int64) *GroupUpdate {
 	_u.mutation.AddRedeemCodeIDs(ids...)
@@ -1393,6 +1409,27 @@ func (_u *GroupUpdate) RemoveAPIKeys(v ...*APIKey) *GroupUpdate {
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveAPIKeyIDs(ids...)
+}
+
+// ClearAPIKeyRouteGroups clears all "api_key_route_groups" edges to the APIKeyRouteGroup entity.
+func (_u *GroupUpdate) ClearAPIKeyRouteGroups() *GroupUpdate {
+	_u.mutation.ClearAPIKeyRouteGroups()
+	return _u
+}
+
+// RemoveAPIKeyRouteGroupIDs removes the "api_key_route_groups" edge to APIKeyRouteGroup entities by IDs.
+func (_u *GroupUpdate) RemoveAPIKeyRouteGroupIDs(ids ...int64) *GroupUpdate {
+	_u.mutation.RemoveAPIKeyRouteGroupIDs(ids...)
+	return _u
+}
+
+// RemoveAPIKeyRouteGroups removes "api_key_route_groups" edges to APIKeyRouteGroup entities.
+func (_u *GroupUpdate) RemoveAPIKeyRouteGroups(v ...*APIKeyRouteGroup) *GroupUpdate {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveAPIKeyRouteGroupIDs(ids...)
 }
 
 // ClearRedeemCodes clears all "redeem_codes" edges to the RedeemCode entity.
@@ -2034,6 +2071,51 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(apikey.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.APIKeyRouteGroupsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   group.APIKeyRouteGroupsTable,
+			Columns: []string{group.APIKeyRouteGroupsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikeyroutegroup.FieldID, field.TypeInt64),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedAPIKeyRouteGroupsIDs(); len(nodes) > 0 && !_u.mutation.APIKeyRouteGroupsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   group.APIKeyRouteGroupsTable,
+			Columns: []string{group.APIKeyRouteGroupsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikeyroutegroup.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.APIKeyRouteGroupsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   group.APIKeyRouteGroupsTable,
+			Columns: []string{group.APIKeyRouteGroupsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikeyroutegroup.FieldID, field.TypeInt64),
 			},
 		}
 		for _, k := range nodes {
@@ -3567,6 +3649,21 @@ func (_u *GroupUpdateOne) AddAPIKeys(v ...*APIKey) *GroupUpdateOne {
 	return _u.AddAPIKeyIDs(ids...)
 }
 
+// AddAPIKeyRouteGroupIDs adds the "api_key_route_groups" edge to the APIKeyRouteGroup entity by IDs.
+func (_u *GroupUpdateOne) AddAPIKeyRouteGroupIDs(ids ...int64) *GroupUpdateOne {
+	_u.mutation.AddAPIKeyRouteGroupIDs(ids...)
+	return _u
+}
+
+// AddAPIKeyRouteGroups adds the "api_key_route_groups" edges to the APIKeyRouteGroup entity.
+func (_u *GroupUpdateOne) AddAPIKeyRouteGroups(v ...*APIKeyRouteGroup) *GroupUpdateOne {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddAPIKeyRouteGroupIDs(ids...)
+}
+
 // AddRedeemCodeIDs adds the "redeem_codes" edge to the RedeemCode entity by IDs.
 func (_u *GroupUpdateOne) AddRedeemCodeIDs(ids ...int64) *GroupUpdateOne {
 	_u.mutation.AddRedeemCodeIDs(ids...)
@@ -3666,6 +3763,27 @@ func (_u *GroupUpdateOne) RemoveAPIKeys(v ...*APIKey) *GroupUpdateOne {
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveAPIKeyIDs(ids...)
+}
+
+// ClearAPIKeyRouteGroups clears all "api_key_route_groups" edges to the APIKeyRouteGroup entity.
+func (_u *GroupUpdateOne) ClearAPIKeyRouteGroups() *GroupUpdateOne {
+	_u.mutation.ClearAPIKeyRouteGroups()
+	return _u
+}
+
+// RemoveAPIKeyRouteGroupIDs removes the "api_key_route_groups" edge to APIKeyRouteGroup entities by IDs.
+func (_u *GroupUpdateOne) RemoveAPIKeyRouteGroupIDs(ids ...int64) *GroupUpdateOne {
+	_u.mutation.RemoveAPIKeyRouteGroupIDs(ids...)
+	return _u
+}
+
+// RemoveAPIKeyRouteGroups removes "api_key_route_groups" edges to APIKeyRouteGroup entities.
+func (_u *GroupUpdateOne) RemoveAPIKeyRouteGroups(v ...*APIKeyRouteGroup) *GroupUpdateOne {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveAPIKeyRouteGroupIDs(ids...)
 }
 
 // ClearRedeemCodes clears all "redeem_codes" edges to the RedeemCode entity.
@@ -4337,6 +4455,51 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(apikey.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.APIKeyRouteGroupsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   group.APIKeyRouteGroupsTable,
+			Columns: []string{group.APIKeyRouteGroupsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikeyroutegroup.FieldID, field.TypeInt64),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedAPIKeyRouteGroupsIDs(); len(nodes) > 0 && !_u.mutation.APIKeyRouteGroupsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   group.APIKeyRouteGroupsTable,
+			Columns: []string{group.APIKeyRouteGroupsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikeyroutegroup.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.APIKeyRouteGroupsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   group.APIKeyRouteGroupsTable,
+			Columns: []string{group.APIKeyRouteGroupsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikeyroutegroup.FieldID, field.TypeInt64),
 			},
 		}
 		for _, k := range nodes {

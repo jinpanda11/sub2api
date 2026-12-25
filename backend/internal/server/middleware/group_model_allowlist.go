@@ -35,6 +35,11 @@ func GroupModelAllowlist() gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		if apiKey.SmartRoutingEnabled && len(apiKey.RouteGroupIDs) > 0 {
+			// 智能路由会在候选分组过滤阶段按实际分组校验模型白名单。
+			c.Next()
+			return
+		}
 		allowlist := apiKey.Group.ModelAllowlist
 		if c.Request == nil {
 			c.Next()

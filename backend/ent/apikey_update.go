@@ -13,6 +13,7 @@ import (
 	"entgo.io/ent/dialect/sql/sqljson"
 	"entgo.io/ent/schema/field"
 	"github.com/Wei-Shaw/sub2api/ent/apikey"
+	"github.com/Wei-Shaw/sub2api/ent/apikeyroutegroup"
 	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/ent/usagelog"
@@ -117,6 +118,20 @@ func (_u *APIKeyUpdate) SetNillableGroupID(v *int64) *APIKeyUpdate {
 // ClearGroupID clears the value of the "group_id" field.
 func (_u *APIKeyUpdate) ClearGroupID() *APIKeyUpdate {
 	_u.mutation.ClearGroupID()
+	return _u
+}
+
+// SetSmartRoutingEnabled sets the "smart_routing_enabled" field.
+func (_u *APIKeyUpdate) SetSmartRoutingEnabled(v bool) *APIKeyUpdate {
+	_u.mutation.SetSmartRoutingEnabled(v)
+	return _u
+}
+
+// SetNillableSmartRoutingEnabled sets the "smart_routing_enabled" field if the given value is not nil.
+func (_u *APIKeyUpdate) SetNillableSmartRoutingEnabled(v *bool) *APIKeyUpdate {
+	if v != nil {
+		_u.SetSmartRoutingEnabled(*v)
+	}
 	return _u
 }
 
@@ -463,6 +478,21 @@ func (_u *APIKeyUpdate) AddUsageLogs(v ...*UsageLog) *APIKeyUpdate {
 	return _u.AddUsageLogIDs(ids...)
 }
 
+// AddRouteGroupIDs adds the "route_groups" edge to the APIKeyRouteGroup entity by IDs.
+func (_u *APIKeyUpdate) AddRouteGroupIDs(ids ...int64) *APIKeyUpdate {
+	_u.mutation.AddRouteGroupIDs(ids...)
+	return _u
+}
+
+// AddRouteGroups adds the "route_groups" edges to the APIKeyRouteGroup entity.
+func (_u *APIKeyUpdate) AddRouteGroups(v ...*APIKeyRouteGroup) *APIKeyUpdate {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddRouteGroupIDs(ids...)
+}
+
 // Mutation returns the APIKeyMutation object of the builder.
 func (_u *APIKeyUpdate) Mutation() *APIKeyMutation {
 	return _u.mutation
@@ -499,6 +529,27 @@ func (_u *APIKeyUpdate) RemoveUsageLogs(v ...*UsageLog) *APIKeyUpdate {
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveUsageLogIDs(ids...)
+}
+
+// ClearRouteGroups clears all "route_groups" edges to the APIKeyRouteGroup entity.
+func (_u *APIKeyUpdate) ClearRouteGroups() *APIKeyUpdate {
+	_u.mutation.ClearRouteGroups()
+	return _u
+}
+
+// RemoveRouteGroupIDs removes the "route_groups" edge to APIKeyRouteGroup entities by IDs.
+func (_u *APIKeyUpdate) RemoveRouteGroupIDs(ids ...int64) *APIKeyUpdate {
+	_u.mutation.RemoveRouteGroupIDs(ids...)
+	return _u
+}
+
+// RemoveRouteGroups removes "route_groups" edges to APIKeyRouteGroup entities.
+func (_u *APIKeyUpdate) RemoveRouteGroups(v ...*APIKeyRouteGroup) *APIKeyUpdate {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveRouteGroupIDs(ids...)
 }
 
 // Save executes the query and returns the number of nodes affected by the update operation.
@@ -592,6 +643,9 @@ func (_u *APIKeyUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.Name(); ok {
 		_spec.SetField(apikey.FieldName, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.SmartRoutingEnabled(); ok {
+		_spec.SetField(apikey.FieldSmartRoutingEnabled, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(apikey.FieldStatus, field.TypeString, value)
@@ -799,6 +853,51 @@ func (_u *APIKeyUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 		}
 		_spec.Edges.Add = append(_spec.Edges.Add, edge)
 	}
+	if _u.mutation.RouteGroupsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   apikey.RouteGroupsTable,
+			Columns: []string{apikey.RouteGroupsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikeyroutegroup.FieldID, field.TypeInt64),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedRouteGroupsIDs(); len(nodes) > 0 && !_u.mutation.RouteGroupsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   apikey.RouteGroupsTable,
+			Columns: []string{apikey.RouteGroupsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikeyroutegroup.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RouteGroupsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   apikey.RouteGroupsTable,
+			Columns: []string{apikey.RouteGroupsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikeyroutegroup.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
 			err = &NotFoundError{apikey.Label}
@@ -904,6 +1003,20 @@ func (_u *APIKeyUpdateOne) SetNillableGroupID(v *int64) *APIKeyUpdateOne {
 // ClearGroupID clears the value of the "group_id" field.
 func (_u *APIKeyUpdateOne) ClearGroupID() *APIKeyUpdateOne {
 	_u.mutation.ClearGroupID()
+	return _u
+}
+
+// SetSmartRoutingEnabled sets the "smart_routing_enabled" field.
+func (_u *APIKeyUpdateOne) SetSmartRoutingEnabled(v bool) *APIKeyUpdateOne {
+	_u.mutation.SetSmartRoutingEnabled(v)
+	return _u
+}
+
+// SetNillableSmartRoutingEnabled sets the "smart_routing_enabled" field if the given value is not nil.
+func (_u *APIKeyUpdateOne) SetNillableSmartRoutingEnabled(v *bool) *APIKeyUpdateOne {
+	if v != nil {
+		_u.SetSmartRoutingEnabled(*v)
+	}
 	return _u
 }
 
@@ -1250,6 +1363,21 @@ func (_u *APIKeyUpdateOne) AddUsageLogs(v ...*UsageLog) *APIKeyUpdateOne {
 	return _u.AddUsageLogIDs(ids...)
 }
 
+// AddRouteGroupIDs adds the "route_groups" edge to the APIKeyRouteGroup entity by IDs.
+func (_u *APIKeyUpdateOne) AddRouteGroupIDs(ids ...int64) *APIKeyUpdateOne {
+	_u.mutation.AddRouteGroupIDs(ids...)
+	return _u
+}
+
+// AddRouteGroups adds the "route_groups" edges to the APIKeyRouteGroup entity.
+func (_u *APIKeyUpdateOne) AddRouteGroups(v ...*APIKeyRouteGroup) *APIKeyUpdateOne {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddRouteGroupIDs(ids...)
+}
+
 // Mutation returns the APIKeyMutation object of the builder.
 func (_u *APIKeyUpdateOne) Mutation() *APIKeyMutation {
 	return _u.mutation
@@ -1286,6 +1414,27 @@ func (_u *APIKeyUpdateOne) RemoveUsageLogs(v ...*UsageLog) *APIKeyUpdateOne {
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveUsageLogIDs(ids...)
+}
+
+// ClearRouteGroups clears all "route_groups" edges to the APIKeyRouteGroup entity.
+func (_u *APIKeyUpdateOne) ClearRouteGroups() *APIKeyUpdateOne {
+	_u.mutation.ClearRouteGroups()
+	return _u
+}
+
+// RemoveRouteGroupIDs removes the "route_groups" edge to APIKeyRouteGroup entities by IDs.
+func (_u *APIKeyUpdateOne) RemoveRouteGroupIDs(ids ...int64) *APIKeyUpdateOne {
+	_u.mutation.RemoveRouteGroupIDs(ids...)
+	return _u
+}
+
+// RemoveRouteGroups removes "route_groups" edges to APIKeyRouteGroup entities.
+func (_u *APIKeyUpdateOne) RemoveRouteGroups(v ...*APIKeyRouteGroup) *APIKeyUpdateOne {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveRouteGroupIDs(ids...)
 }
 
 // Where appends a list predicates to the APIKeyUpdate builder.
@@ -1409,6 +1558,9 @@ func (_u *APIKeyUpdateOne) sqlSave(ctx context.Context) (_node *APIKey, err erro
 	}
 	if value, ok := _u.mutation.Name(); ok {
 		_spec.SetField(apikey.FieldName, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.SmartRoutingEnabled(); ok {
+		_spec.SetField(apikey.FieldSmartRoutingEnabled, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(apikey.FieldStatus, field.TypeString, value)
@@ -1609,6 +1761,51 @@ func (_u *APIKeyUpdateOne) sqlSave(ctx context.Context) (_node *APIKey, err erro
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(usagelog.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.RouteGroupsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   apikey.RouteGroupsTable,
+			Columns: []string{apikey.RouteGroupsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikeyroutegroup.FieldID, field.TypeInt64),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedRouteGroupsIDs(); len(nodes) > 0 && !_u.mutation.RouteGroupsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   apikey.RouteGroupsTable,
+			Columns: []string{apikey.RouteGroupsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikeyroutegroup.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RouteGroupsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   apikey.RouteGroupsTable,
+			Columns: []string{apikey.RouteGroupsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikeyroutegroup.FieldID, field.TypeInt64),
 			},
 		}
 		for _, k := range nodes {

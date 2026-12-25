@@ -65,11 +65,18 @@ export async function create(
   ipBlacklist?: string[],
   quota?: number,
   expiresInDays?: number,
-  rateLimitData?: { rate_limit_5h?: number; rate_limit_1d?: number; rate_limit_7d?: number }
+  rateLimitData?: { rate_limit_5h?: number; rate_limit_1d?: number; rate_limit_7d?: number },
+  smartRouting?: { smart_routing_enabled?: boolean; route_group_ids?: number[] }
 ): Promise<ApiKey> {
   const payload: CreateApiKeyRequest = { name }
   if (groupId !== undefined) {
     payload.group_id = groupId
+  }
+  if (smartRouting?.smart_routing_enabled !== undefined) {
+    payload.smart_routing_enabled = smartRouting.smart_routing_enabled
+  }
+  if (smartRouting?.route_group_ids !== undefined) {
+    payload.route_group_ids = smartRouting.route_group_ids
   }
   if (customKey) {
     payload.custom_key = customKey

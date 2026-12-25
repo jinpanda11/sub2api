@@ -90,6 +90,11 @@ func GroupID(v int64) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldGroupID, v))
 }
 
+// SmartRoutingEnabled applies equality check predicate on the "smart_routing_enabled" field. It's identical to SmartRoutingEnabledEQ.
+func SmartRoutingEnabled(v bool) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldSmartRoutingEnabled, v))
+}
+
 // Status applies equality check predicate on the "status" field. It's identical to StatusEQ.
 func Status(v string) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldStatus, v))
@@ -468,6 +473,16 @@ func GroupIDIsNil() predicate.APIKey {
 // GroupIDNotNil applies the NotNil predicate on the "group_id" field.
 func GroupIDNotNil() predicate.APIKey {
 	return predicate.APIKey(sql.FieldNotNull(FieldGroupID))
+}
+
+// SmartRoutingEnabledEQ applies the EQ predicate on the "smart_routing_enabled" field.
+func SmartRoutingEnabledEQ(v bool) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldSmartRoutingEnabled, v))
+}
+
+// SmartRoutingEnabledNEQ applies the NEQ predicate on the "smart_routing_enabled" field.
+func SmartRoutingEnabledNEQ(v bool) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNEQ(FieldSmartRoutingEnabled, v))
 }
 
 // StatusEQ applies the EQ predicate on the "status" field.
@@ -1186,6 +1201,29 @@ func HasUsageLogs() predicate.APIKey {
 func HasUsageLogsWith(preds ...predicate.UsageLog) predicate.APIKey {
 	return predicate.APIKey(func(s *sql.Selector) {
 		step := newUsageLogsStep()
+		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
+			for _, p := range preds {
+				p(s)
+			}
+		})
+	})
+}
+
+// HasRouteGroups applies the HasEdge predicate on the "route_groups" edge.
+func HasRouteGroups() predicate.APIKey {
+	return predicate.APIKey(func(s *sql.Selector) {
+		step := sqlgraph.NewStep(
+			sqlgraph.From(Table, FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, RouteGroupsTable, RouteGroupsColumn),
+		)
+		sqlgraph.HasNeighbors(s, step)
+	})
+}
+
+// HasRouteGroupsWith applies the HasEdge predicate on the "route_groups" edge with a given conditions (other predicates).
+func HasRouteGroupsWith(preds ...predicate.APIKeyRouteGroup) predicate.APIKey {
+	return predicate.APIKey(func(s *sql.Selector) {
+		step := newRouteGroupsStep()
 		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
 			for _, p := range preds {
 				p(s)
