@@ -15,9 +15,23 @@
 - 后台更新检查、二进制安装脚本、Docker 一键部署脚本、Docker Compose、Apple container 默认镜像及版本回退命令改为指向本 fork（`jinpanda11/sub2api` 与 `ghcr.io/jinpanda11/sub2api`）。
 - 同步更新 `deploy/` 安装文档、systemd 文档链接和镜像源码仓库标签。
 
+### 智能路由
+
+- API 密钥支持开启智能路由并绑定多个同平台分组，按列表顺序调度；跳过账号模型目录不支持当前模型的分组，当前组无可用调度账号时自动 fallback，扣费倍率、平台统计和请求日志按实际承接请求的分组记录。
+- `api_keys` 新增 `smart_routing_enabled`，新增独立关联表 `api_key_route_groups`（迁移 `254_add_api_key_smart_routing.sql`）；存量单分组密钥默认关闭智能路由并保持兼容。
+- 密钥创建/编辑弹窗新增智能路由开关、路由分组排序和同平台分组添加；密钥列表展示备用分组标记。
+
+### 无限画布
+
+- 新增 `/canvas` 页面：通过独立子域名 iframe 加载 Infinite Canvas，支持选择已有 API Key 或在当前页面新建指定分组的 Key，并通过 postMessage 同步配置。
+- 新增 `server.canvas_url` / `SERVER_CANVAS_URL` 公共配置、CSP `frame-src` 放行和 Nginx 示例 `deploy/nginx-canvas.example.conf`。
+- Infinite Canvas fork 增加 Sub2API bridge：自动创建/更新 Sub2API 渠道、拉取模型列表并保存 Key 到画布浏览器存储；画布项目/素材仍仅保存在浏览器，不做云同步。
+
 ### 升级影响
 
-除工作流与文档外，本次也修改了更新检查仓库、安装脚本默认地址和默认镜像地址。Docker Compose 与 Apple container 默认暂用 `ghcr.io/jinpanda11/sub2api:latest`，首次发布后应按发版指南固定到具体版本；已有部署请核对实际使用的 Compose 文件、环境变量和镜像配置。未修改数据库结构、计费逻辑或 API 行为。
+- 更新检查仓库、安装脚本默认地址和默认镜像地址已指向本 fork；Docker Compose 与 Apple container 默认暂用 `ghcr.io/jinpanda11/sub2api:latest`，首次发布后应按发版指南固定到具体版本；已有部署请核对实际使用的 Compose 文件、环境变量和镜像配置。
+- 智能路由新增迁移 `254_add_api_key_smart_routing.sql`（新增列与表）。存量密钥默认关闭智能路由，原单分组行为不变；回退到旧版本前需评估新增列/表的兼容性。
+- 无限画布为独立子域名部署：需配置 `SERVER_CANVAS_URL`（默认 `https://canvas.xiaoqie.xyz`，设为 `off` 隐藏入口）、Canvas 的 `SUB2API_PARENT_ORIGIN`、Nginx `/v1/` 反代和覆盖子域的 TLS 证书；未配置时不影响现有 Sub2API 功能。
 
 <!--
 维护说明

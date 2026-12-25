@@ -1,55 +1,79 @@
 # Sub2API 项目交接
 
-项目目标是从 [Wei-Shaw/sub2api 原版](https://github.com/Wei-Shaw/sub2api) 建立独立维护的 API 网关，保留同步上游修复的能力。计划通过 PR、自动测试和版本发布支持商业运营。当前优先把自己的仓库、镜像和更新流程跑通。具体收费方案、支付渠道和其他产品功能尚未确定。
+项目目标是从 [Wei-Shaw/sub2api 原版](https://github.com/Wei-Shaw/sub2api) 建立独立维护的 API 网关，保留同步上游修复的能力。计划通过 PR、自动测试和版本发布支持商业运营。
+
+最近更新：2026-12-25。以下状态以实际文件、Git 历史和 GitHub 运行记录为准。
 
 ## 当前状态
 
-初始记录日期为 2026-12-25。接手时以实际文件、Git 历史和 GitHub 运行记录为准。
-
 | 项目 | 已知状态 |
 | --- | --- |
-| 参考源码 | [上游提交 7c874acaf](https://github.com/Wei-Shaw/sub2api/tree/7c874acaf2f58dda0652ede6d23d3a707f2a5554)，当时 VERSION 为 `0.2.32`。用于核对工作流，尚未选定首次发布的提交 |
-| 当前目录 | 已有 [AI 协作约定](AGENTS.md)、[发版指南](发版指南.md)、[变更记录](CHANGELOG.md)、本文件和 [启动工作流](.github/workflows/start-release.yml)。初次交接时无 Git 仓库和应用源码 |
-| 自有 fork | 仓库地址和 GitHub 所有者待核实。默认分支按 `main` 设计 |
-| 发布进度 | 启动工作流已做本地验证。自有仓库的 Actions、试跑、GHCR 权限和 `AUTO_RELEASE` 状态待核实 |
-| 产品版本与部署 | 尚无本 fork 的发布记录。示例版本 `1.0.0` 和示例账号 `myname` 仅用于说明。未记录生产部署 |
+| 上游基线 | [上游提交 7c874acaf](https://github.com/Wei-Shaw/sub2api/tree/7c874acaf2f58dda0652ede6d23d3a707f2a5554)，当时 VERSION 为 `0.2.32`。当前 fork 在此基础上维护 |
+| 自有 fork | https://github.com/jinpanda11/sub2api ，默认分支 `main`；`origin` 指向自有 fork，`upstream` 指向 Wei-Shaw/sub2api。交接文档已随 `main` 提交 |
+| 本地工作区 | 交接文档原件目录保留；源码工作副本在同级 `sub2api-source`，当前位于 `main`。无限画布 fork 工作副本在同级 `infinite-canvas-source`，当前位于 `main` |
+| 已合并改动 | PR #2 `0a2c2e722`：交接文档 + 自有安装/更新地址；PR #3 `25f17c74f`：智能路由；PR #4 `3c818610a`：无限画布集成 |
+| 无限画布 fork | https://github.com/jinpanda11/infinite-canvas （fork 自 basketikun/infinite-canvas，MIT）。`main` 包含 `0b83eb3` Sub2API bridge，基于纯 Web 版 v1.1.0 附近提交；保留原作者信息和页面标识 |
+| 发布进度 | `AUTO_RELEASE` 未设置，当前为手动模式；`VERSION` 仍为 `0.2.32`，尚无本 fork 的 Release 和 GHCR 镜像发布记录。Actions 列表已有 CI、CLA Assistant、Security Scan、Start Release；`release.yml` 尚未出现在 Workflows 列表中，需要继续核实并完成原版 Release 试跑。GHCR 包权限未验证 |
+| 部署进度 | 未记录生产部署。无限画布尚未部署和端到端联调；计划使用子域名 `canvas.xiaoqie.xyz`，Sub2API 主页面 origin 暂按 `https://xiaoqie.xyz` 设计（可按实际部署通过环境变量调整） |
 
-## 首次接入原版
+## 已合并改动
 
-1. 先查找已有的自有 fork。若需要新建，使用 [原版 Fork 页面](https://github.com/Wei-Shaw/sub2api/fork)。确认来源、所属账号及目标仓库，再进行远程操作。
-2. 当前目录已有文件。可将自己的 fork 克隆到同级空目录，例如 `sub2api-source`，保留交接文件原件。若已有本地源码，直接核对仓库和工作区后使用。以下命令中的 `OWNER` 与 `REPO` 要换成真实值，从计划放置源码的父目录开始。
+### PR #2 — 交接文档与自有安装/更新地址 `0a2c2e722`
 
-   ```bash
-   git clone https://github.com/OWNER/REPO.git sub2api-source
-   cd sub2api-source
-   git remote add upstream https://github.com/Wei-Shaw/sub2api.git
-   git switch -c chore/release-setup
-   ```
+- 新增 `AGENTS.md`、`PROJECT.md`、`CHANGELOG.md`、`发版指南.md`、`.github/workflows/start-release.yml`。
+- 后台更新检查、二进制安装脚本、Docker 一键部署脚本、Docker Compose、Apple container 默认镜像及版本回退命令指向本 fork（`jinpanda11/sub2api` / `ghcr.io/jinpanda11/sub2api`）。
+- 同步更新 `deploy/` 安装文档、systemd 文档链接和镜像源码仓库标签。
+- Docker Compose 与 Apple container 默认镜像暂用 `ghcr.io/jinpanda11/sub2api:latest`；首次正式发布后应按发版指南固定到具体版本。
 
-3. 将四个 Markdown 文件放在源码根目录，将 `start-release.yml` 放入 `.github/workflows/`。同名文件先比较再合并。保留原版的 `release.yml`、`backend-ci.yml`、`security-scan.yml` 和 `.github/release-tools/`。
-4. 在参考提交中，根目录 `.gitignore` 包含 `AGENTS.md`。如果要让其他开发者克隆时也收到本文件，先检查它只包含可共享内容，再单独加入。其余文件照常暂存。
+### PR #3 — 智能路由 `25f17c74f`
 
-   ```bash
-   git add -f -- AGENTS.md
-   git add -- PROJECT.md CHANGELOG.md 发版指南.md .github/workflows/start-release.yml
-   git diff --cached --stat
-   git diff --cached --check
-   ```
+- `api_keys` 新增 `smart_routing_enabled`（默认 `false`），新增独立关联表 `api_key_route_groups(id, api_key_id, group_id, priority, created_at)`，迁移文件 `backend/migrations/254_add_api_key_smart_routing.sql`。
+- 存量单分组密钥默认关闭智能路由并保持兼容；`api_keys.group_id` 保留为主分组/默认分组，开启时同步为首个路由分组。
+- API Key Create / Update / Get / List、认证缓存、前端创建/编辑弹窗和列表支持 `smart_routing_enabled`、`route_group_ids`。
+- 校验：开启时至少一个有效分组、不允许重复、分组存在且启用、用户有权限绑定；**禁止跨平台调度**，所有路由分组必须同平台。
+- 网关调度：按模型目录和分组模型白名单过滤候选组，跳过没有启用账号支持当前模型的分组；当前组无可用调度账号或重试耗尽时自动 fallback 到下一组；空模型/探针请求不跨组。
+- 调度成功后把生效分组回写到请求级 API Key 副本，扣费倍率、平台统计、usage log 的 `group_id`/`account_id`、粘性会话以实际承接请求的分组为准。
+- 智能路由开启时阻止组级 `FallbackGroupID` 跳出配置列表。
+- 新增单测覆盖同平台/模型目录过滤、主组无可用账号 fallback 到备组、全部失败标准错误、空模型不跨组。
+- 已知边界：分组的批量替换（`UpdateGroupIDByUserAndGroup`）尚未同步迁移 `api_key_route_groups` 行；分组删除清理 route 行后，主分组/备用分组的联动提升和处理仍建议后续补充验证。
 
-5. 将准备分支的 PR 提到自己的 `main`。在自己的 GitHub 仓库启用 Actions，按 [发版指南](发版指南.md) 先做试跑。首次成功后在本页补记实际仓库、基线提交、试跑链接和镜像路径，不写凭据。
+### PR #4 — 无限画布集成 `3c818610a`
+
+- 新增 `server.canvas_url` / `SERVER_CANVAS_URL` 公共配置，默认 `https://canvas.xiaoqie.xyz`，设为 `off` 可关闭入口（设为 `off` 时前端隐藏侧栏入口）。
+- `GET /api/v1/settings/public` 和 SSR 注入增加 `canvas_url`；CSP `frame-src` 自动放行 Canvas 子域名 origin。
+- 新增 `frontend/src/views/CanvasView.vue` 和 `/canvas` 路由：
+  - 独立子域名 iframe 加载 Infinite Canvas；
+  - 选择已有 API Key，或在当前页面新建指定分组的 API Key（复用现有 Key/Groups 接口）；
+  - 通过 `postMessage` 传递所选 API Key，严格校验 origin/source，不向画布暴露登录 JWT；
+  - iframe 刷新后自动重新同步所选 Key，支持清除画布配置。
+- 侧栏新增「无限画布」入口（未配置 `canvas_url` 时隐藏）。
+- 新增 `deploy/nginx-canvas.example.conf`：Canvas 子域名静态站/容器反代，以及同源 `/v1/` 到 Sub2API 网关的反代示例。
+- Infinite Canvas fork PR #1 / main commit `0b83eb3`：
+  - `RuntimeConfig` 新增 `SUB2API_PARENT_ORIGIN`（默认 `https://xiaoqie.xyz`，容器启动时由环境变量注入）；
+  - `apps/web/src/sub2api-bridge.ts` 接收 `sub2api:hello/configure/clear`，在现有渠道存储中更新 `Sub2API` 渠道和分组，拉取 `/v1/models` 并映射模型；
+  - 纯 Web 的项目/素材仍保存在浏览器 IndexedDB/localforage，不做云同步；
+  - 保留 MIT 协议、原作者信息和前端页面标识。
+
+## 本地工作区与远程
+
+- `sub2api-source/`：自有 fork 的源码工作副本；`origin` 为 `https://github.com/jinpanda11/sub2api.git`，`upstream` 为 `https://github.com/Wei-Shaw/sub2api.git`。
+- `infinite-canvas-source/`：自有无限画布 fork 的源码工作副本；`origin` 为 `https://github.com/jinpanda11/infinite-canvas.git`，上游为 `https://github.com/basketikun/infinite-canvas.git`。
+- 交接文档已随自有 `main` 提交；`AGENTS.md` 使用 `git add -f` 纳入版本控制。
+- 此前合并的 PR 分支可以删除；新开发仍从最新 `main` 建独立分支。
 
 ## 源码导览
 
-以下路径在接入原版源码后可用。后续若上游结构变化，以目标分支为准。
-
 | 要找的内容 | 从这里开始 |
 | --- | --- |
-| 入口与版本 | `backend/cmd/server/`，其中 `VERSION` 存放不带 v 的版本号 |
-| API 路由与业务 | Go、Gin。先看 `backend/internal/server/` 和 `handler/`，再沿调用进入 `service/`、`repository/`。这些目录都位于 `backend/internal/` 下 |
+| 入口与版本 | `backend/cmd/server/`，`VERSION` 存放不带 v 的版本号 |
+| API 路由与业务 | Go、Gin。先看 `backend/internal/server/` 和 `handler/`，再沿调用进入 `service/`、`repository/` |
 | 数据与缓存 | PostgreSQL、Redis。Ent 模型在 `backend/ent/`，SQL 迁移在 `backend/migrations/` |
+| 智能路由 | `backend/internal/service/smart_routing.go`、`gateway_scheduling.go`、`api_key_service.go`、`backend/migrations/254_add_api_key_smart_routing.sql`；前端在 `frontend/src/views/user/KeysView.vue` |
+| 无限画布宿主 | `frontend/src/views/CanvasView.vue`、`backend/internal/config/config.go` 的 `ServerConfig.CanvasURL`、`backend/internal/service/setting_public.go`、`deploy/nginx-canvas.example.conf` |
+| 无限画布 fork | `apps/web/src/sub2api-bridge.ts`、`apps/web/src/constant/runtime-config.ts`、`packages/shared/src/runtime.ts`、`apps/web/docker-entrypoint.sh` |
 | 前端 | Vue 3、TypeScript、pnpm。页面在 `frontend/src/views/`，请求在 `frontend/src/api/`，另有 `components/`、`stores/` 和 `i18n/` |
 | 构建与发布 | `.github/workflows/`、`.github/release-tools/`、`.goreleaser.yaml`。原版负责构建制品，新增入口负责检查提交、创建标签和调用发布 |
-| 安装和升级 | `backend/internal/service/update_service.go`、`deploy/install.sh`、`deploy/docker-deploy.sh` 和实际使用的 Compose 文件。按发版指南逐项核对下载来源 |
+| 安装和升级 | `backend/internal/service/update_service.go`、`deploy/install.sh`、`deploy/docker-deploy.sh` 和实际使用的 Compose 文件 |
 
 ## 开发和发布的分工
 
@@ -62,6 +86,30 @@
 | `.github/release-notes/vX.Y.Z.md` | 单个版本的公开说明。自动发版要求在同一次 main 提交中新增它并提高 VERSION |
 
 若 `AUTO_RELEASE=true`，符合条件的发版 PR 合并后可能直接发布。首次验证建议保留手动模式。发布成功后记录标签、制品、镜像和迁移要求。上线另行根据部署环境安排。
+
+## 无限画布部署与验证
+
+第一阶段只做独立子域名集成，不做项目/素材云端保存。
+
+1. **DNS**：将 `canvas.xiaoqie.xyz` 的 A/AAAA 记录指向与主域相同的服务器 IP。
+2. **Nginx**：增加 `canvas.xiaoqie.xyz` server 配置，可基于 `deploy/nginx-canvas.example.conf` 修改：
+   - `/` 反代到 Infinite Canvas 容器/静态站点（例如 `127.0.0.1:3000`）；
+   - `/v1/` 反代到 Sub2API 网关（例如 `127.0.0.1:8080`）；
+   - 不要把 `canvas.xiaoqie.xyz/` 直接反代到主站前端。
+3. **HTTPS**：证书覆盖 `canvas.xiaoqie.xyz`（单独签证书或 `*.xiaoqie.xyz` 泛域名证书）；Cloudflare 等代理同样需要配置子域。
+4. **Canvas 服务**：必须用 fork 后的 `jinpanda11/infinite-canvas` 源码重新构建镜像/静态产物，监听 Nginx 上游端口；容器环境变量：
+   ```env
+   SUB2API_PARENT_ORIGIN=https://xiaoqie.xyz
+   ```
+5. **Sub2API**：设置 `SERVER_CANVAS_URL=https://canvas.xiaoqie.xyz`（默认值已是该地址；如果主站实际不是 `https://xiaoqie.xyz`，两边同时调整），重启后检查侧栏出现「无限画布」入口。
+6. **联调检查**：选择已有 Key、在当前页面新建指定分组 Key、画布拉取模型列表、文本/图片/视频请求正常并进入 Sub2API 用量日志、智能路由 Key 的主备分组切换正常、iframe 刷新恢复配置、确认画布页面无法读取 Sub2API JWT。
+
+## 发版前还要处理
+
+1. 核实自定义发布工作流与 Actions 列表：当前 `release.yml` 文件存在但未出现在 Actions workflows 列表中，需要确认是否已注册；确认 `AUTO_RELEASE` 仍为空/手动模式。
+2. 用原版 `Release` 对 `main` 做一次 `dry_run`，确认前端、五个平台二进制和镜像构建；再准备首次正式发布 PR（提升 `VERSION` 并新增 `.github/release-notes/vX.Y.Z.md`）。
+3. 确认 GHCR 包 `ghcr.io/jinpanda11/sub2api` 的 Actions 写入权限和可见性；首次发布后按发版指南固定 Compose/Apple container 镜像版本。
+4. 合并后 main 的 CI/Security Scan 结果、Canvas 部署和真实浏览器端到端联调仍需在部署环境确认。
 
 ## 已有原版实例如何切换到自己的镜像
 
@@ -94,8 +142,9 @@ docker compose logs --tail 100 sub2api
 
 验证服务健康、登录、余额和一次受控调用后再恢复流量。若出现初始化界面或空数据，先停写并核对数据库与挂载，不要重新初始化。旧应用能兼容新库时可切回旧镜像。若数据库已发生不兼容变化，先处理切换后新增的订单和扣费，再执行演练过的回退或恢复方案，避免直接覆盖新数据。
 
-## 下次接手要确认的三件事
+## 下次接手要确认
 
-1. 自有仓库的真实地址是什么，交接文件是否已随源码提交？
-2. 目标提交的 CI、Security Scan 和 Release 试跑结果如何？
-3. 计划采用哪种安装方式，第一版需要支持什么平台和具体业务场景？
+1. Actions 中 `Release` 工作流是否已注册，首次 `dry_run`、正式发布和 GHCR 制品/镜像是否完成。
+2. 无限画布是否已按 `deploy/nginx-canvas.example.conf` 部署到 `canvas.xiaoqie.xyz`，DNS/TLS/反向代理和 `/canvas` 端到端验证是否完成。
+3. 是否需要继续完善智能路由的边界行为（分组批量替换/删除后的 route 行迁移、订阅分组 fallback 校验等）。
+4. 同步上游前检查 `infinite-canvas` 上游存储格式和版本变化；画布 fork 只保留最小 bridge 补丁并保留原作者信息。
