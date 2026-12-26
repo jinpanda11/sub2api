@@ -4,9 +4,10 @@
  */
 
 import { defineStore } from 'pinia'
-import { ref, computed, readonly } from 'vue'
+import { ref, computed, readonly, watch } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
 import { getStoredUserID } from '@/api/tokenRefresh'
+import { clearViewCache, setViewCacheScope } from '@/utils/viewCache'
 import type {
   User,
   LoginRequest,
@@ -114,6 +115,25 @@ export const useAuthStore = defineStore('auth', () => {
 
   const isSimpleMode = computed(() => runMode.value === 'simple')
   const hasPendingAuthSession = computed(() => pendingAuthSession.value !== null)
+
+  // ==================== View cache scope ====================
+
+  function computeViewCacheScope(currentUser: User | null): string {
+    if (!currentUser || typeof currentUser !== 'object' || currentUser.id == null) return ''
+    const origin = typeof window !== 'undefined' && window.location ? window.location.origin : 'ssr'
+    return `${currentUser.id}:${currentUser.role ?? 'user'}:${origin}`
+  }
+
+  // Any identity/role change switches the cache namespace and clears every
+  // ticket/console view cache entry, preventing cross-account leakage.
+  watch(
+    () => computeViewCacheScope(user.value),
+    (nextScope) => {
+      setViewCacheScope(nextScope)
+      if (!nextScope) clearViewCache()
+    },
+    { flush: 'sync' }
+  )
 
   // ==================== Actions ====================
 
@@ -315,6 +335,9 @@ export const useAuthStore = defineStore('auth', () => {
    */
   function setAuthFromResponse(response: AuthResponse): void {
     sessionVersion++
+    // A fresh login payload is authoritative; never serve a window cached for
+    // a previous session (even when the same account signs in again).
+    clearViewCache()
     // Store token and user
     token.value = response.access_token
 
@@ -374,6 +397,8 @@ export const useAuthStore = defineStore('auth', () => {
    */
   async function setToken(newToken: string): Promise<User> {
     const session = ++sessionVersion
+    setViewCacheScope('')
+    clearViewCache()
     // Clear any previous state first (avoid mixing sessions)
     // Note: Don't clear localStorage here as OAuth callback may have set refresh_token
     stopAutoRefresh()
@@ -504,6 +529,8 @@ export const useAuthStore = defineStore('auth', () => {
    */
   function clearAuth(options?: { preservePendingAuthSession?: boolean }): void {
     sessionVersion++
+    setViewCacheScope('')
+    clearViewCache()
     // Stop auto-refresh
     stopAutoRefresh()
     // Stop token refresh

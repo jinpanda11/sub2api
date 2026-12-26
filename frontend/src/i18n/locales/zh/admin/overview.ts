@@ -76,6 +76,8 @@ export default {
       batchImageDesc: '提交任务、复制 Agent 调用说明',
       groupPricing: '分组定价',
       groupPricingDesc: '设置批量折扣和冻结比例',
+      tickets: '工单收件箱',
+      ticketsDesc: '处理用户咨询与工单回复',
       systemSettings: '系统设置',
       configureSystem: '配置系统设置',
       failedToLoad: '加载仪表盘数据失败'

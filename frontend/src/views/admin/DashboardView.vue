@@ -261,6 +261,25 @@
               </span>
               <Icon name="chevronRight" size="sm" class="text-gray-400 group-hover:text-emerald-500" />
             </button>
+            <button
+              type="button"
+              class="group flex items-center gap-3 rounded-lg bg-gray-50 p-3 text-left transition-colors hover:bg-amber-50 dark:bg-dark-800/50 dark:hover:bg-amber-900/20"
+              data-testid="dashboard-tickets-card"
+              @click="router.push('/admin/tickets')"
+            >
+              <span class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400">
+                <Icon name="inbox" size="md" :stroke-width="2" />
+              </span>
+              <span class="min-w-0 flex-1">
+                <span class="block text-sm font-medium text-gray-900 dark:text-white">
+                  {{ t('admin.dashboard.tickets') }}
+                </span>
+                <span class="block text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.dashboard.ticketsDesc') }}
+                </span>
+              </span>
+              <Icon name="chevronRight" size="sm" class="text-gray-400 group-hover:text-amber-500" />
+            </button>
           </div>
         </div>
 

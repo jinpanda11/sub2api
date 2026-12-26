@@ -204,6 +204,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/tickets/:id(\\d+)?',
+    name: 'UserTickets',
+    component: () => import('@/views/TicketsView.vue'),
+    props: { admin: false },
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'My tickets',
+      titleKey: 'tickets.title'
+    }
+  },
+  {
     path: '/keys',
     name: 'Keys',
     component: () => import('@/views/user/KeysView.vue'),
@@ -449,6 +461,17 @@ const routes: RouteRecordRaw[] = [
       title: 'Admin Dashboard',
       titleKey: 'admin.dashboard.title',
       descriptionKey: 'admin.dashboard.description'
+    }
+  },
+  {
+    path: '/admin/tickets/:id(\\d+)?',
+    name: 'AdminTickets',
+    component: () => import('@/views/admin/AdminTicketsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Support inbox',
+      titleKey: 'tickets.adminTitle'
     }
   },
   {

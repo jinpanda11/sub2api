@@ -58,6 +58,10 @@ type SystemSettings struct {
 	SMTPFromName           string `json:"smtp_from_name"`
 	SMTPUseTLS             bool   `json:"smtp_use_tls"`
 
+	TicketAdminEmail string  `json:"ticket_admin_email"`
+	TicketMinBalance float64 `json:"ticket_min_balance"`
+	TicketDailyLimit int     `json:"ticket_daily_limit"`
+
 	TurnstileEnabled                       bool     `json:"turnstile_enabled"`
 	TurnstileSiteKey                       string   `json:"turnstile_site_key"`
 	TurnstileSecretKeyConfigured           bool     `json:"turnstile_secret_key_configured"`

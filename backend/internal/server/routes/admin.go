@@ -132,6 +132,11 @@ func RegisterAdminRoutes(
 
 		// 操作审计日志
 		registerAuditLogRoutes(admin, h, stepUpAuth)
+
+		// 工单（管理员）
+		if h.Ticket != nil {
+			registerAdminTicketRoutes(admin, h.Ticket)
+		}
 	}
 }
 

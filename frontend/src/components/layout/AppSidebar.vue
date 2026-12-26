@@ -97,6 +97,7 @@
               <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
               <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
               <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+              <span v-if="item.badge" class="sidebar-badge" :class="{ 'sidebar-badge-warning': item.badge.tone === 'warning' }">{{ item.badge.label }}</span>
             </router-link>
           </template>
         </div>
@@ -122,6 +123,7 @@
             <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
             <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
             <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+            <span v-if="item.badge" class="sidebar-badge" :class="{ 'sidebar-badge-warning': item.badge.tone === 'warning' }">{{ item.badge.label }}</span>
           </router-link>
         </div>
       </template>
@@ -142,6 +144,7 @@
             <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
             <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
             <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+            <span v-if="item.badge" class="sidebar-badge" :class="{ 'sidebar-badge-warning': item.badge.tone === 'warning' }">{{ item.badge.label }}</span>
           </router-link>
         </div>
       </template>
@@ -191,7 +194,7 @@
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { useAdminSettingsStore, useAppStore, useAuthStore, useOnboardingStore } from '@/stores'
+import { useAdminSettingsStore, useAppStore, useAuthStore, useOnboardingStore, useTicketNotificationStore } from '@/stores'
 import VersionBadge from '@/components/common/VersionBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { sanitizeSvg } from '@/utils/sanitize'
@@ -200,11 +203,19 @@ import { FeatureFlags, makeSidebarFlag } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 
+type NavBadgeTone = 'default' | 'warning'
+
+interface NavBadge {
+  label: string
+  tone: NavBadgeTone
+}
+
 interface NavItem {
   path: string
   label: string
   icon: unknown
   iconSvg?: string
+  badge?: NavBadge
   hideInSimpleMode?: boolean
   children?: NavItem[]
   /**
@@ -245,6 +256,35 @@ const authStore = useAuthStore()
 const onboardingStore = useOnboardingStore()
 const adminSettingsStore = useAdminSettingsStore()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
+
+function tryUseTicketNotificationStore() {
+  try {
+    return useTicketNotificationStore()
+  } catch {
+    return null
+  }
+}
+const ticketNotificationStore = tryUseTicketNotificationStore()
+
+function ticketBadge(scope: 'user' | 'admin'): NavBadge | undefined {
+  const store = ticketNotificationStore
+  if (!store) return undefined
+  if (store.errorFor(scope)) return { label: '!', tone: 'warning' }
+  const unread = store.unreadFor(scope)
+  if (!unread || unread <= 0) return undefined
+  return { label: unread > 99 ? '99+' : String(unread), tone: 'default' }
+}
+
+function refreshTicketBadges(force = false) {
+  if (!ticketNotificationStore || !authStore.isAuthenticated) return
+  void ticketNotificationStore.fetchAll(Boolean(authStore.isAdmin), force).catch(() => {})
+}
+
+const onTicketVisibilityChange = () => {
+  if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+    refreshTicketBadges()
+  }
+}
 
 const sidebarCollapsed = computed(() => appStore.sidebarCollapsed)
 const mobileOpen = computed(() => appStore.mobileOpen)
@@ -500,6 +540,10 @@ const MCPIcon = {
   render: () => h(Icon, { name: 'mcp' })
 }
 
+const SupportIcon = {
+  render: () => h(Icon, { name: 'chat' })
+}
+
 const BellIcon = {
   render: () =>
     h(
@@ -753,6 +797,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     items.push({ path: '/dashboard', label: t('nav.dashboard'), icon: DashboardIcon })
   }
   items.push(
+    { path: '/tickets', label: t('tickets.title'), icon: SupportIcon, badge: ticketBadge('user') },
     { path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon },
     { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: CanvasIcon, hideInSimpleMode: true, featureFlag: flagCanvas },
     { path: '/batch-image', label: t('nav.batchImage'), icon: BatchImageIcon, hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
@@ -809,6 +854,7 @@ const adminNavItems = computed((): NavItem[] => {
   }
   const baseItems: NavItem[] = [
     { path: '/admin/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
+    { path: '/admin/tickets', label: t('tickets.adminTitle'), icon: SupportIcon, badge: ticketBadge('admin') },
     { path: '/admin/ops', label: t('nav.ops'), icon: ChartIcon, featureFlag: flagOpsMonitoring },
     { path: '/admin/users', label: t('nav.users'), icon: UsersIcon, hideInSimpleMode: true },
     { path: '/admin/groups', label: t('nav.groups'), icon: FolderIcon },
@@ -989,12 +1035,33 @@ watch(
   { immediate: true }
 )
 
+// Ticket unread badges: reset on logout / identity switch, refresh on login and
+// page visibility. Fetching is deduped and throttled inside the store.
+watch(
+  () => [authStore.isAuthenticated, authStore.user?.id, authStore.user?.role] as const,
+  (next, prev) => {
+    if (!ticketNotificationStore) return
+    const [authenticated, userId, role] = next
+    if (!authenticated) {
+      ticketNotificationStore.reset()
+      return
+    }
+    const identityChanged = Boolean(prev && (prev[1] !== userId || prev[2] !== role))
+    if (identityChanged) ticketNotificationStore.reset()
+    refreshTicketBadges(Boolean(prev && (prev[0] === false || identityChanged)))
+  },
+  { immediate: true }
+)
+
 onMounted(() => {
   if (flagAITools()) {
     void refreshBatchImageAccess()
   }
   if (isAdmin.value) {
     adminSettingsStore.fetch()
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onTicketVisibilityChange)
   }
   // Restore sidebar scroll position after route change re-mounts the component
   if (appStore.sidebarScrollTop > 0 && sidebarNavRef.value) {
@@ -1007,6 +1074,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onTicketVisibilityChange)
+  }
   if (sidebarNavRef.value) {
     appStore.sidebarScrollTop = sidebarNavRef.value.scrollTop
   }
@@ -1128,6 +1198,43 @@ onBeforeUnmount(() => {
   opacity: 0;
   transform: translateX(-4px);
   pointer-events: none;
+}
+
+.sidebar-badge {
+  flex-shrink: 0;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 0.375rem;
+  border-radius: 9999px;
+  background: rgb(20 184 166 / 0.14);
+  color: rgb(13 148 136);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.dark .sidebar-badge {
+  background: rgb(45 212 191 / 0.16);
+  color: rgb(94 234 212);
+}
+
+.sidebar-badge-warning {
+  background: rgb(245 158 11 / 0.16);
+  color: rgb(180 83 9);
+}
+
+.dark .sidebar-badge-warning {
+  background: rgb(251 191 36 / 0.18);
+  color: rgb(252 211 77);
+}
+
+.sidebar-link-collapsed .sidebar-badge {
+  display: none;
 }
 
 /* Custom SVG icon in sidebar: constrain size without overriding uploaded SVG colors */

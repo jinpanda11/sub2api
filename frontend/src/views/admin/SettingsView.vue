@@ -4062,6 +4062,68 @@
             </div>
           </div>
 
+          <!-- Support Ticket Limits -->
+          <div class="card" data-testid="settings-tickets-card">
+            <div
+              class="border-b border-gray-100 px-6 py-4 dark:border-dark-700"
+            >
+              <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+                {{ t("admin.settings.tickets.title") }}
+              </h2>
+              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.tickets.description") }}
+              </p>
+            </div>
+            <div class="space-y-6 p-6">
+              <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
+                <div>
+                  <label
+                    for="settings-ticket-min-balance"
+                    class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
+                  >
+                    {{ t("admin.settings.tickets.minBalance") }}
+                  </label>
+                  <input
+                    id="settings-ticket-min-balance"
+                    v-model.number="form.ticket_min_balance"
+                    type="number"
+                    min="0"
+                    max="100000"
+                    step="0.01"
+                    class="input"
+                    placeholder="20"
+                    data-testid="settings-ticket-min-balance"
+                  />
+                  <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.tickets.minBalanceHint") }}
+                  </p>
+                </div>
+                <div>
+                  <label
+                    for="settings-ticket-daily-limit"
+                    class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
+                  >
+                    {{ t("admin.settings.tickets.dailyLimit") }}
+                  </label>
+                  <input
+                    id="settings-ticket-daily-limit"
+                    v-model.number="form.ticket_daily_limit"
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="1"
+                    class="input"
+                    placeholder="1"
+                    data-testid="settings-ticket-daily-limit"
+                  />
+                  <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.tickets.dailyLimitHint") }}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div class="card">
             <div
               class="border-b border-gray-100 px-6 py-4 dark:border-dark-700"
@@ -8467,7 +8529,7 @@
 
         <div v-show="activeTab === 'email'" class="space-y-6">
           <!-- Email disabled hint - show when email_verify_enabled is off -->
-          <div v-if="!form.email_verify_enabled" class="card">
+          <div v-if="!form.email_verify_enabled" class="card" data-testid="settings-email-disabled-hint">
             <div class="p-6">
               <div class="flex items-start gap-3">
                 <Icon
@@ -8487,8 +8549,8 @@
             </div>
           </div>
 
-          <!-- SMTP Settings - Only show when email verification is enabled -->
-          <div v-if="form.email_verify_enabled" class="card">
+          <!-- SMTP Settings - always available (independent of email_verify_enabled) for ticket and other notifications -->
+          <div class="card" data-testid="settings-smtp-card">
             <div
               class="flex items-center justify-between border-b border-gray-100 px-6 py-4 dark:border-dark-700"
             >
@@ -8631,6 +8693,27 @@
                     :placeholder="t('admin.settings.smtp.fromNamePlaceholder')"
                   />
                 </div>
+                <div class="md:col-span-2">
+                  <label
+                    for="settings-ticket-admin-email"
+                    class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
+                  >
+                    {{ t("admin.settings.smtp.ticketAdminEmailLabel") }}
+                  </label>
+                  <input
+                    id="settings-ticket-admin-email"
+                    v-model="form.ticket_admin_email"
+                    type="email"
+                    class="input"
+                    :placeholder="
+                      t('admin.settings.smtp.ticketAdminEmailPlaceholder')
+                    "
+                    data-testid="settings-ticket-admin-email"
+                  />
+                  <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.smtp.ticketAdminEmailHint") }}
+                  </p>
+                </div>
               </div>
 
               <!-- Use TLS Toggle -->
@@ -8650,8 +8733,8 @@
             </div>
           </div>
 
-          <!-- Send Test Email - Only show when email verification is enabled -->
-          <div v-if="form.email_verify_enabled" class="card">
+          <!-- Send Test Email - always available to validate SMTP, even when email verification is off -->
+          <div class="card" data-testid="settings-test-email-card">
             <div
               class="border-b border-gray-100 px-6 py-4 dark:border-dark-700"
             >
@@ -9709,7 +9792,13 @@ type SettingsForm = Omit<
   | "wechat_connect_mp_enabled"
   | "wechat_connect_mobile_enabled"
   | "openai_oauth_scheduling_rate_multiplier"
+  | "ticket_min_balance"
+  | "ticket_daily_limit"
+  | "ticket_admin_email"
 > & {
+  ticket_min_balance: number;
+  ticket_daily_limit: number;
+  ticket_admin_email: string;
   /** Form always binds a concrete boolean (SystemSettings marks this optional). */
   channel_monitor_hide_throughput: boolean;
   channel_monitor_show_quota: boolean;
@@ -9799,6 +9888,8 @@ const form = reactive<SettingsForm>({
   default_subscriptions: [],
   force_email_on_third_party_signup: false,
   default_user_rpm_limit: 0,
+  ticket_min_balance: 20,
+  ticket_daily_limit: 1,
   site_name: "Sub2API",
   site_logo: "",
   site_subtitle: "Subscription to API Conversion Platform",
@@ -9864,6 +9955,7 @@ const form = reactive<SettingsForm>({
   smtp_from_email: "",
   smtp_from_name: "",
   smtp_use_tls: true,
+  ticket_admin_email: "",
   // Cloudflare Turnstile
   turnstile_enabled: false,
   turnstile_site_key: "",
@@ -11070,6 +11162,21 @@ async function loadSettings() {
     if (settings.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;
     }
+    // Support ticket limits: missing/invalid values fall back to the documented defaults.
+    form.ticket_min_balance =
+      typeof settings.ticket_min_balance === "number" &&
+      Number.isFinite(settings.ticket_min_balance)
+        ? settings.ticket_min_balance
+        : 20;
+    form.ticket_daily_limit =
+      typeof settings.ticket_daily_limit === "number" &&
+      Number.isFinite(settings.ticket_daily_limit)
+        ? settings.ticket_daily_limit
+        : 1;
+    form.ticket_admin_email =
+      typeof settings.ticket_admin_email === "string"
+        ? settings.ticket_admin_email
+        : "";
     syncCaptchaProviderSelection();
     if (!form.claude_oauth_system_prompt_blocks?.trim()) {
       form.claude_oauth_system_prompt_blocks =
@@ -11365,6 +11472,15 @@ async function saveSettings() {
     form.table_default_page_size = normalizedTableDefaultPageSize;
     form.table_page_size_options = normalizedTablePageSizeOptions;
 
+    const normalizedTicketMinBalance = Number.isFinite(form.ticket_min_balance)
+      ? Math.min(100000, Math.max(0, form.ticket_min_balance))
+      : 20;
+    const normalizedTicketDailyLimit = Number.isFinite(form.ticket_daily_limit)
+      ? Math.min(100, Math.max(0, Math.trunc(form.ticket_daily_limit)))
+      : 1;
+    form.ticket_min_balance = normalizedTicketMinBalance;
+    form.ticket_daily_limit = normalizedTicketDailyLimit;
+
     const normalizedLoginAgreementDocuments =
       normalizeLoginAgreementDocumentsForSave();
     if (form.login_agreement_enabled && normalizedLoginAgreementDocuments.length === 0) {
@@ -11522,6 +11638,8 @@ async function saveSettings() {
       default_subscriptions: normalizedDefaultSubscriptions,
       force_email_on_third_party_signup: form.force_email_on_third_party_signup,
       default_user_rpm_limit: form.default_user_rpm_limit,
+      ticket_min_balance: normalizedTicketMinBalance,
+      ticket_daily_limit: normalizedTicketDailyLimit,
       site_name: form.site_name,
       site_logo: form.site_logo,
       site_subtitle: form.site_subtitle,
@@ -11544,6 +11662,7 @@ async function saveSettings() {
       smtp_from_email: form.smtp_from_email,
       smtp_from_name: form.smtp_from_name,
       smtp_use_tls: form.smtp_use_tls,
+      ticket_admin_email: form.ticket_admin_email,
       turnstile_enabled: form.turnstile_enabled,
       turnstile_site_key: form.turnstile_site_key,
       turnstile_secret_key: form.turnstile_secret_key || undefined,

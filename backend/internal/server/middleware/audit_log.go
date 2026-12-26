@@ -159,6 +159,13 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 	"POST /api/v1/admin/prompt-audit/events/batch-delete":       {},
 	"POST /api/v1/admin/prompt-audit/events/delete-preview":     {},
 	"POST /api/v1/admin/prompt-audit/events/delete-by-filter":   {},
+	// Support tickets: bodies contain contact/free text and image uploads.
+	"POST /api/v1/tickets":                   {},
+	"POST /api/v1/tickets/attachments":       {},
+	"POST /api/v1/tickets/:id/replies":       {},
+	"POST /api/v1/admin/tickets":             {},
+	"POST /api/v1/admin/tickets/attachments": {},
+	"POST /api/v1/admin/tickets/:id/replies": {},
 }
 
 // NewAuditLogMiddleware 创建审计中间件。

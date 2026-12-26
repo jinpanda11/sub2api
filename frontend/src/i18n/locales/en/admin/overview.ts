@@ -76,6 +76,8 @@ export default {
       batchImageDesc: 'Submit jobs and copy agent instructions',
       groupPricing: 'Group Pricing',
       groupPricingDesc: 'Configure batch discount and hold ratio',
+      tickets: 'Support Inbox',
+      ticketsDesc: 'Handle user tickets and replies',
       systemSettings: 'System Settings',
       configureSystem: 'Configure system settings',
       failedToLoad: 'Failed to load dashboard statistics'

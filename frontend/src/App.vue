@@ -6,7 +6,7 @@ import NavigationProgress from '@/components/common/NavigationProgress.vue'
 import AdminComplianceDialog from '@/components/admin/AdminComplianceDialog.vue'
 import { resolveRouteDocumentTitle } from '@/router/title'
 import AnnouncementPopup from '@/components/common/AnnouncementPopup.vue'
-import { useAppStore, useAuthStore, useSubscriptionStore, useAnnouncementStore, useAdminComplianceStore, useAdminSettingsStore } from '@/stores'
+import { useAppStore, useAuthStore, useSubscriptionStore, useAnnouncementStore, useAdminComplianceStore, useAdminSettingsStore, useTicketNotificationStore } from '@/stores'
 import { getSetupStatus } from '@/api/setup'
 import { updateFavicon } from '@/utils/branding'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
@@ -20,6 +20,14 @@ const subscriptionStore = useSubscriptionStore()
 const announcementStore = useAnnouncementStore()
 const adminComplianceStore = useAdminComplianceStore()
 const adminSettingsStore = useAdminSettingsStore()
+const ticketNotificationStore = useTicketNotificationStore()
+
+function refreshTicketBadges(force = false) {
+  if (!authStore.isAuthenticated) return
+  ticketNotificationStore.fetchAll(Boolean(authStore.isAdmin), force).catch((error) => {
+    console.error('Failed to fetch ticket notification summary:', error)
+  })
+}
 
 function updateDocumentTitle() {
   const customMenuItems = [
@@ -62,6 +70,7 @@ watch(
 function onVisibilityChange() {
   if (document.visibilityState === 'visible' && authStore.isAuthenticated) {
     announcementStore.fetchAnnouncements()
+    refreshTicketBadges()
   }
 }
 
@@ -109,9 +118,11 @@ watch(
       if (oldValue === false) {
         // New login: delay 3s then force fetch
         setTimeout(() => announcementStore.fetchAnnouncements(true), 3000)
+        setTimeout(() => refreshTicketBadges(true), 3000)
       } else {
         // Page refresh restore (oldValue was undefined)
         announcementStore.fetchAnnouncements()
+        refreshTicketBadges()
       }
 
       // Register visibility change listener
@@ -121,16 +132,31 @@ watch(
       subscriptionStore.clear()
       announcementStore.reset()
       adminComplianceStore.reset()
+      ticketNotificationStore.reset()
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   },
   { immediate: true }
 )
 
+// Identity switch (different user or role) while staying authenticated: drop the
+// previous account's unread counts before fetching the new scope.
+watch(
+  () => `${authStore.user?.id ?? ''}:${authStore.user?.role ?? ''}`,
+  (nextIdentity, prevIdentity) => {
+    if (!authStore.isAuthenticated || !nextIdentity) return
+    if (prevIdentity && nextIdentity !== prevIdentity) {
+      ticketNotificationStore.reset()
+      refreshTicketBadges(true)
+    }
+  }
+)
+
 // Route change trigger (throttled by store)
 router.afterEach(() => {
   if (authStore.isAuthenticated) {
     announcementStore.fetchAnnouncements()
+    refreshTicketBadges()
   }
 })
 

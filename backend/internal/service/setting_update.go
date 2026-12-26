@@ -204,6 +204,11 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeySMTPFromName] = settings.SMTPFromName
 	updates[SettingKeySMTPUseTLS] = strconv.FormatBool(settings.SMTPUseTLS)
 
+	// 工单设置
+	updates[SettingKeyTicketAdminEmail] = strings.TrimSpace(settings.TicketAdminEmail)
+	updates[SettingKeyTicketMinBalance] = strconv.FormatFloat(settings.TicketMinBalance, 'f', -1, 64)
+	updates[SettingKeyTicketDailyLimit] = strconv.Itoa(settings.TicketDailyLimit)
+
 	// Cloudflare Turnstile 设置（只有非空才更新密钥）
 	updates[SettingKeyTurnstileEnabled] = strconv.FormatBool(settings.TurnstileEnabled)
 	updates[SettingKeyTurnstileSiteKey] = settings.TurnstileSiteKey

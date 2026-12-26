@@ -247,6 +247,13 @@ const fallbackPlaceholders = [
   "{{site_name}}",
   "{{recipient_name}}",
   "{{recipient_email}}",
+  "{{ticket_id}}",
+  "{{ticket_subject}}",
+  "{{ticket_url}}",
+  "{{ticket_link_display}}",
+  "{{conversation_html}}",
+  "{{requester_name}}",
+  "{{requester_email}}",
   "{{verification_code}}",
   "{{expires_in_minutes}}",
   "{{reset_url}}",
@@ -340,6 +347,16 @@ function localText(zh: string, en: string): string {
 }
 
 const eventDisplayMeta: Record<string, EventDisplayMeta> = {
+  "ticket.reply": {
+    label: "工单回复通知",
+    timing: "客服回复后通知工单所属用户，包含截至本次回复的完整对话记录。",
+    categoryLabel: "工单",
+  },
+  "ticket.admin_notify": {
+    label: "工单管理员通知",
+    timing: "用户新建工单或回复工单时通知管理员邮箱，包含截至该条消息的完整对话记录。",
+    categoryLabel: "工单",
+  },
   "auth.verify_code": {
     label: "邮箱验证码",
     timing: "注册、绑定邮箱、OAuth 补全邮箱或 TOTP 邮箱校验时发送。",
@@ -403,6 +420,16 @@ const eventDisplayMeta: Record<string, EventDisplayMeta> = {
 };
 
 const eventDisplayMetaEn: Record<string, EventDisplayMeta> = {
+  "ticket.reply": {
+    label: "Ticket Reply Notification",
+    timing: "Sent to the ticket owner after a support reply, including the full conversation up to that reply.",
+    categoryLabel: "Support",
+  },
+  "ticket.admin_notify": {
+    label: "Ticket Admin Notification",
+    timing: "Sent to the admin notification inbox when a user opens a ticket or replies, including the full conversation up to that message.",
+    categoryLabel: "Support",
+  },
   "auth.verify_code": {
     label: "Email Verification Code",
     timing: "Sent for registration, email binding, OAuth pending email completion, or TOTP email verification.",
@@ -507,6 +534,7 @@ function formatCategory(category: string): string {
     admin: { zh: "管理告警", en: "Admin" },
     risk_control: { zh: "风控", en: "Risk Control" },
     ops: { zh: "运维", en: "Ops" },
+    support: { zh: "工单", en: "Support" },
   };
   const item = labels[normalized];
   return item ? localText(item.zh, item.en) : category;

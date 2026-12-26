@@ -153,7 +153,15 @@ export default {
         },
       },
       emailTabDisabledTitle: '邮箱验证未启用',
-      emailTabDisabledHint: '请在「安全与认证」选项卡中启用邮箱验证后，再配置 SMTP 设置。',
+      emailTabDisabledHint: '当前未在「安全与认证」选项卡中启用邮箱验证，验证码和密码重置邮件不会发送；仍可在下方配置 SMTP 以发送工单等通知邮件。',
+      tickets: {
+        title: '工单发起限制',
+        description: '控制普通用户发起新工单的最低余额门槛与每日上限。',
+        minBalance: '工单最低余额门槛（元）',
+        minBalanceHint: '用户余额低于此值时不可新建工单，默认 20；设为 0 表示关闭余额门槛（0–100000）',
+        dailyLimit: '单用户每日新建工单上限',
+        dailyLimitHint: '按北京时间自然日统计（含已关闭工单），默认 1；设为 0 表示不限每日次数（仍保留每分钟防刷限流，0–100）',
+      },
       registration: {
         title: '注册设置',
         description: '控制用户注册和验证',
@@ -997,7 +1005,7 @@ export default {
       },
       smtp: {
         title: 'SMTP 设置',
-        description: '配置用于发送验证码的邮件服务',
+        description: '配置用于发送验证码和通知邮件的邮件服务',
         testConnection: '测试连接',
         testing: '测试中...',
         host: 'SMTP 主机',
@@ -1015,6 +1023,9 @@ export default {
         fromEmailPlaceholder: "noreply{'@'}example.com",
         fromName: '发件人名称',
         fromNamePlaceholder: 'Sub2API',
+        ticketAdminEmailLabel: '工单通知邮箱',
+        ticketAdminEmailPlaceholder: "support{'@'}example.com",
+        ticketAdminEmailHint: '用户新建或回复工单时发邮件到这里；留空则发给首个管理员账号邮箱。',
         useTls: '使用 TLS',
         useTlsHint: '为 SMTP 连接启用 TLS 加密'
       },

@@ -1,4 +1,5 @@
 import { createI18n } from 'vue-i18n'
+import { registerGlobalErrorTranslator } from '@/utils/ticketErrors'
 
 type LocaleCode = 'en' | 'zh'
 
@@ -38,6 +39,19 @@ export const i18n = createI18n({
   // 禁用 HTML 消息警告 - 引导步骤使用富文本内容（driver.js 支持 HTML）
   // 这些内容是内部定义的，不存在 XSS 风险
   warnHtmlMessage: false
+})
+
+// Shared ticket-domain error copy lives in the i18n bundle (tickets.errors.*)
+// instead of being hard-coded per page; the API client and apiError helpers ask
+// this translator to localize TICKET_* codes before they reach a toast.
+registerGlobalErrorTranslator((key, params) => {
+  const composer = i18n.global as unknown as {
+    te?: (key: string) => boolean
+    t: (key: string, params?: Record<string, unknown>) => string
+  }
+  if (composer.te && !composer.te(key)) return undefined
+  const text = params ? composer.t(key, params) : composer.t(key)
+  return typeof text === 'string' && text !== key ? text : undefined
 })
 
 const loadedLocales = new Set<LocaleCode>()
