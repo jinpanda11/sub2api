@@ -199,18 +199,6 @@ func apiKeyRouteGroupAllowed(key *APIKey) bool {
 	return key.User.CanBindGroup(key.Group.ID, key.Group.IsExclusive)
 }
 
-func (s *GatewayService) lookupRouteGroup(ctx context.Context, apiKey *APIKey, groupID int64) (*Group, error) {
-	if apiKey != nil && apiKey.Group != nil && apiKey.Group.ID == groupID {
-		return apiKey.Group, nil
-	}
-	if s != nil {
-		// Snapshot-first: the plan already read these groups, and the lite view
-		// skips the account-count aggregate on every candidate.
-		return s.newRouteCandidateResolver(apiKey).group(ctx, groupID)
-	}
-	return nil, ErrGroupNotFound
-}
-
 // UpstreamPlatformForModel prefers the platform of a candidate group that can
 // serve the requested model. It is intentionally catalog-light: account-level
 // selection still validates each candidate before serving.

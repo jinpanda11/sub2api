@@ -564,11 +564,6 @@ func routeGroupLookup(ctx context.Context, apiKey *APIKey, snapshot *SchedulerSn
 	}
 }
 
-// routeGroupDeps wires planning to the Claude/Gemini gateway service.
-func (s *GatewayService) routeGroupDeps(ctx context.Context, apiKey *APIKey) routeGroupDeps {
-	return s.routeGroupDepsWithResolver(ctx, apiKey, nil)
-}
-
 // routeGroupDepsWithResolver wires planning to the Claude/Gemini gateway using
 // the attempt's candidate resolver so planning and selection share one group
 // lookup (snapshot-first, memoized).
@@ -589,12 +584,6 @@ func (s *GatewayService) routeGroupDepsWithResolver(ctx context.Context, apiKey 
 		deps.bindings = bindings
 	}
 	return deps
-}
-
-// routeGroupDeps wires planning to the OpenAI-compatible gateway service, which
-// shares the process-default quality cache.
-func (s *OpenAIGatewayService) routeGroupDeps(ctx context.Context, apiKey *APIKey) routeGroupDeps {
-	return s.routeGroupDepsWithResolver(ctx, apiKey, nil)
 }
 
 // routeGroupDepsWithResolver wires planning to the OpenAI-compatible gateway

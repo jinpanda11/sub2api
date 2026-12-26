@@ -569,8 +569,9 @@ func TestWithRouteHealthOutcomeContextSkipsWithoutAttempt(t *testing.T) {
 	skippedParent := WithRouteHealthOutcomeSkipped(parent)
 	require.Equal(t, base, WithRouteHealthOutcomeContext(skippedParent, base))
 
-	require.NotNil(t, WithRouteHealthOutcomeContext(nil, nil))
-	require.Equal(t, base, WithRouteHealthOutcomeContext(nil, base))
+	var nilCtx context.Context
+	require.NotNil(t, WithRouteHealthOutcomeContext(nilCtx, nil))
+	require.Equal(t, base, WithRouteHealthOutcomeContext(nilCtx, base))
 }
 
 // TestWithRouteHealthOutcomeSkippedPreventsSettlement verifies a skipped async

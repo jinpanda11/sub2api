@@ -391,7 +391,9 @@ func (s *BillingCacheService) RetargetInflightReservation(ctx context.Context, c
 			if err != nil {
 				logger.LegacyPrintf("service.billing_cache", "Warning: inflight retarget balance read failed for user %d (keeping old reservation): %v", user.ID, err)
 				if scopeMoved {
-					rollbackInflightScopes(adjustCtx, s.cache.(InflightScopeReservationSetter), current.requestID, oldScopes, current.ttl)
+					if setter, ok := s.cache.(InflightScopeReservationSetter); ok {
+						rollbackInflightScopes(adjustCtx, setter, current.requestID, oldScopes, current.ttl)
+					}
 				}
 				return current, nil
 			}
@@ -400,13 +402,17 @@ func (s *BillingCacheService) RetargetInflightReservation(ctx context.Context, c
 			case adjustErr != nil:
 				logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation adjust failed for user %d (keeping old amount, fail-open): %v", user.ID, adjustErr)
 				if scopeMoved {
-					rollbackInflightScopes(adjustCtx, s.cache.(InflightScopeReservationSetter), current.requestID, oldScopes, current.ttl)
+					if setter, ok := s.cache.(InflightScopeReservationSetter); ok {
+						rollbackInflightScopes(adjustCtx, setter, current.requestID, oldScopes, current.ttl)
+					}
 				}
 				return current, nil
 			case !allowed:
 				logger.LegacyPrintf("service.billing_cache", "inflight reservation adjust rejected: user=%d balance=%.6f estimate=%.6f", user.ID, balance, estimate)
 				if scopeMoved {
-					rollbackInflightScopes(adjustCtx, s.cache.(InflightScopeReservationSetter), current.requestID, oldScopes, current.ttl)
+					if setter, ok := s.cache.(InflightScopeReservationSetter); ok {
+						rollbackInflightScopes(adjustCtx, setter, current.requestID, oldScopes, current.ttl)
+					}
 				}
 				return current, ErrInsufficientBalance
 			}
