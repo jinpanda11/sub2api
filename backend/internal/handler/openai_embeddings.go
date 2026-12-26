@@ -186,33 +186,22 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 			return
 		}
 		account := selection.Account
-		if apiKey != nil && apiKey.IsSmartRouting() {
-			nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
-			if subErr != nil {
-				releaseCompositePoolSelection(selection)
-				status, code, message, retryAfter := billingErrorDetails(subErr)
-				if retryAfter > 0 {
-					c.Header("Retry-After", strconv.Itoa(retryAfter))
-				}
-				h.errorResponse(c, status, code, message)
-				return
+		binding, bindErr := bindSelectedKeyRoute(c, h.gatewayService, h.billingCacheService, apiKey, subscription,
+			routeBillingChecked, &routeMappingGroupID, reqModel, true,
+			service.InflightEstimateRequest{Model: reqModel, BodyBytes: len(body), MaxTokens: 1, Kind: service.InflightEstimateToken})
+		if bindErr != nil {
+			releaseCompositePoolSelection(selection)
+			status, code, message, retryAfter := billingErrorDetails(bindErr)
+			if retryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(retryAfter))
 			}
-			subscription = nextSub
+			h.errorResponse(c, status, code, message)
+			return
 		}
-		if apiKey != nil && apiKey.IsSmartRouting() && apiKey.GroupID != nil && *apiKey.GroupID != routeMappingGroupID {
-			if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, service.InflightEstimateRequest{Model: reqModel, BodyBytes: len(body), MaxTokens: 1, Kind: service.InflightEstimateToken}); inflightErr != nil {
-				releaseCompositePoolSelection(selection)
-				status, code, message, retryAfter := billingErrorDetails(inflightErr)
-				if retryAfter > 0 {
-					c.Header("Retry-After", strconv.Itoa(retryAfter))
-				}
-				h.errorResponse(c, status, code, message)
-				return
-			}
-			nextMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
-			channelMapping = nextMapping
-			forwardModel = openAIChannelForwardModel(nextMapping, reqModel)
-			routeMappingGroupID = *apiKey.GroupID
+		subscription = binding.Subscription
+		if binding.GroupChanged {
+			channelMapping = binding.Mapping
+			forwardModel = openAIChannelForwardModel(binding.Mapping, reqModel)
 		}
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.openAISecurityAuditError) {
 			return

@@ -215,39 +215,26 @@ func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
 		}
 
 		account := selection.Account
-		if apiKey != nil && apiKey.IsSmartRouting() {
-			nextSub, subErr := syncSelectedKeyRouteBilling(c, h.gatewayService, h.billingCacheService, apiKey, subscription, routeBillingChecked)
-			if subErr != nil {
-				releaseCompositePoolSelection(selection)
-				h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
-				status, code, message, retryAfter := billingErrorDetails(subErr)
-				if retryAfter > 0 {
-					c.Header("Retry-After", strconv.Itoa(retryAfter))
-				}
-				googleErrorWithType(c, status, code, "", message)
-				return
+		binding, bindErr := bindSelectedKeyRoute(c, h.gatewayService, h.billingCacheService, apiKey, subscription,
+			routeBillingChecked, &routeGroupID, reqModel, true, tokenInflightEstimate(modelName, body))
+		if bindErr != nil {
+			releaseCompositePoolSelection(selection)
+			h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+			status, code, message, retryAfter := billingErrorDetails(bindErr)
+			if retryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(retryAfter))
 			}
-			subscription = nextSub
+			googleErrorWithType(c, status, code, "", message)
+			return
 		}
-		if apiKey != nil && apiKey.IsSmartRouting() && apiKey.GroupID != nil && *apiKey.GroupID != routeGroupID {
-			if inflightErr := resyncKeyRouteInflightReservation(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(modelName, body)); inflightErr != nil {
-				releaseCompositePoolSelection(selection)
-				h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
-				status, code, message, retryAfter := billingErrorDetails(inflightErr)
-				if retryAfter > 0 {
-					c.Header("Retry-After", strconv.Itoa(retryAfter))
-				}
-				googleErrorWithType(c, status, code, "", message)
-				return
-			}
-			nextMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
-			channelMapping = nextMapping
-			if nextMapping.Mapped {
-				modelName = nextMapping.MappedModel
+		subscription = binding.Subscription
+		if binding.GroupChanged {
+			channelMapping = binding.Mapping
+			if binding.Mapping.Mapped {
+				modelName = binding.Mapping.MappedModel
 			} else {
 				modelName = reqModel
 			}
-			routeGroupID = *apiKey.GroupID
 		}
 		stickyGuard.RecordSelection(apiKey.GroupID, selection)
 		if !service.IsGeminiInteractionsSupportedAccount(account) {

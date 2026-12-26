@@ -33,6 +33,19 @@ var (
 	ErrSmartRoutingDuplicate    = infraerrors.BadRequest("SMART_ROUTING_DUPLICATE_GROUP", "route groups must not contain duplicates")
 	ErrSmartRoutingInvalidGroup = infraerrors.BadRequest("SMART_ROUTING_INVALID_GROUP", "route group not found, inactive, or unavailable")
 	ErrSmartRoutingPlatform     = infraerrors.BadRequest("SMART_ROUTING_PLATFORM_MISMATCH", "all route groups must have the same platform")
+	// ErrSmartRoutingInputConflict rejects requests that send both route list
+	// aliases with different contents. Alias support must never make the final
+	// route list depend on field order.
+	ErrSmartRoutingInputConflict = infraerrors.BadRequest(
+		"SMART_ROUTING_ROUTE_INPUT_CONFLICT",
+		"route_group_ids and group_ids must contain the same groups when both are provided",
+	)
+	// ErrSmartRoutingPrimaryMismatch keeps group_id and the route list
+	// consistent: the primary group is always the first route candidate.
+	ErrSmartRoutingPrimaryMismatch = infraerrors.BadRequest(
+		"SMART_ROUTING_PRIMARY_GROUP_MISMATCH",
+		"group_id must equal the first entry of route_group_ids/group_ids",
+	)
 	// ErrAPIKeyExists is internal only: it may describe a unique-constraint race
 	// or an existing key owned by another user. It must never reach API clients,
 	// otherwise key creation becomes an API key existence oracle.
@@ -57,6 +70,17 @@ var (
 	ErrAPIKeyRateLimit5hExceeded = infraerrors.TooManyRequests("API_KEY_RATE_5H_EXCEEDED", "api key 5小时限额已用完")
 	ErrAPIKeyRateLimit1dExceeded = infraerrors.TooManyRequests("API_KEY_RATE_1D_EXCEEDED", "api key 日限额已用完")
 	ErrAPIKeyRateLimit7dExceeded = infraerrors.TooManyRequests("API_KEY_RATE_7D_EXCEEDED", "api key 7天限额已用完")
+
+	// ErrAPIKeySmartRoutesRequireGroupIDs rejects a group_id-only edit of a
+	// smart-routing key: without an explicit route list the backup routes would
+	// be silently dropped by the quick group switcher.
+	ErrAPIKeySmartRoutesRequireGroupIDs = infraerrors.BadRequest(
+		"API_KEY_SMART_ROUTES_REQUIRE_GROUP_IDS",
+		"this api key uses smart routing; send route_group_ids (or group_ids) to change its route groups",
+	)
+	// ErrAPIKeyRouteConflict reports a concurrent route-table write that could
+	// not be resolved by retrying; the client should retry the request.
+	ErrAPIKeyRouteConflict = infraerrors.Conflict("API_KEY_ROUTE_CONFLICT", "api key route groups were changed concurrently, please retry")
 )
 
 const (
@@ -230,13 +254,15 @@ type APIKeyAuthCacheInvalidator interface {
 
 // CreateAPIKeyRequest 创建API Key请求
 type CreateAPIKeyRequest struct {
-	Name                string   `json:"name"`
-	GroupID             *int64   `json:"group_id"`
-	SmartRoutingEnabled bool     `json:"smart_routing_enabled"`
-	RouteGroupIDs       []int64  `json:"route_group_ids"`
-	CustomKey           *string  `json:"custom_key"`   // 可选的自定义key
-	IPWhitelist         []string `json:"ip_whitelist"` // IP 白名单
-	IPBlacklist         []string `json:"ip_blacklist"` // IP 黑名单
+	Name                string  `json:"name"`
+	GroupID             *int64  `json:"group_id"`
+	SmartRoutingEnabled bool    `json:"smart_routing_enabled"`
+	RouteGroupIDs       []int64 `json:"route_group_ids"`
+	// GroupIDs 是 RouteGroupIDs 的别名（顺序与优先级语义相同）。
+	GroupIDs    []int64  `json:"group_ids"`
+	CustomKey   *string  `json:"custom_key"`   // 可选的自定义key
+	IPWhitelist []string `json:"ip_whitelist"` // IP 白名单
+	IPBlacklist []string `json:"ip_blacklist"` // IP 黑名单
 
 	// Quota fields
 	Quota         float64 `json:"quota"`           // Quota limit in USD (0 = unlimited)
@@ -250,13 +276,15 @@ type CreateAPIKeyRequest struct {
 
 // UpdateAPIKeyRequest 更新API Key请求
 type UpdateAPIKeyRequest struct {
-	Name                *string   `json:"name"`
-	GroupID             *int64    `json:"group_id"`
-	SmartRoutingEnabled *bool     `json:"smart_routing_enabled"`
-	RouteGroupIDs       *[]int64  `json:"route_group_ids"`
-	Status              *string   `json:"status"`
-	IPWhitelist         *[]string `json:"ip_whitelist"` // IP 白名单（nil 不修改，空数组清空）
-	IPBlacklist         *[]string `json:"ip_blacklist"` // IP 黑名单（nil 不修改，空数组清空）
+	Name                *string  `json:"name"`
+	GroupID             *int64   `json:"group_id"`
+	SmartRoutingEnabled *bool    `json:"smart_routing_enabled"`
+	RouteGroupIDs       *[]int64 `json:"route_group_ids"`
+	// GroupIDs 是 RouteGroupIDs 的别名；两者同时提供且内容不一致时拒绝请求。
+	GroupIDs    *[]int64  `json:"group_ids"`
+	Status      *string   `json:"status"`
+	IPWhitelist *[]string `json:"ip_whitelist"` // IP 白名单（nil 不修改，空数组清空）
+	IPBlacklist *[]string `json:"ip_blacklist"` // IP 黑名单（nil 不修改，空数组清空）
 
 	// Quota fields
 	Quota           *float64   `json:"quota"`       // Quota limit in USD (nil = no change, 0 = unlimited)
@@ -269,6 +297,52 @@ type UpdateAPIKeyRequest struct {
 	RateLimit1d         *float64 `json:"rate_limit_1d"`
 	RateLimit7d         *float64 `json:"rate_limit_7d"`
 	ResetRateLimitUsage *bool    `json:"reset_rate_limit_usage"` // Reset all usage counters to 0
+}
+
+// resolveCreateRouteGroupIDs 合并 route_group_ids 与 group_ids 别名。
+// 创建请求无法区分"未提供"与"空数组"，因此只把非空列表视为已提供；
+// 两个非空列表内容不一致时拒绝，避免优先级顺序依赖字段解析顺序。
+func resolveCreateRouteGroupIDs(primary, alias []int64) ([]int64, error) {
+	if len(primary) > 0 && len(alias) > 0 && !equalInt64Slices(primary, alias) {
+		return nil, ErrSmartRoutingInputConflict
+	}
+	if len(primary) > 0 {
+		return primary, nil
+	}
+	return alias, nil
+}
+
+// resolveUpdateRouteGroupIDs 合并 route_group_ids 与 group_ids 别名。
+// 指针语义保留显式空数组（清空路由列表）；同时提供时要求内容一致。
+func resolveUpdateRouteGroupIDs(primary, alias *[]int64) (*[]int64, error) {
+	if primary != nil && alias != nil && !equalInt64Slices(*primary, *alias) {
+		return nil, ErrSmartRoutingInputConflict
+	}
+	if primary != nil {
+		return primary, nil
+	}
+	return alias, nil
+}
+
+func equalInt64Slices(a, b []int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizeSmartRouteSelection 把校验通过的路由列表收敛为持久化形态：
+// 智能路由至少需要两个候选分组；只有一个候选时关闭开关，仅保存主分组。
+func normalizeSmartRouteSelection(enabled bool, ids []int64) (routeIDs []int64, smart bool) {
+	if !enabled || len(ids) < 2 {
+		return nil, false
+	}
+	return ids, true
 }
 
 func validateAPIKeyLimit(v float64) error {
@@ -576,18 +650,29 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 	smartRoutingEnabled := req.SmartRoutingEnabled
 	groupID := req.GroupID
 	var routeGroupIDs []int64
+	// primaryGroup 用于回填响应里的 apiKey.Group，避免创建/更新回执缺 group。
+	var primaryGroup *Group
+	requestedRouteIDs, err := resolveCreateRouteGroupIDs(req.RouteGroupIDs, req.GroupIDs)
+	if err != nil {
+		return nil, err
+	}
 	if smartRoutingEnabled {
-		ids := req.RouteGroupIDs
-		if len(ids) == 0 && groupID != nil {
+		ids := requestedRouteIDs
+		switch {
+		case len(ids) == 0 && groupID != nil:
 			ids = []int64{*groupID}
+		case groupID != nil && len(ids) > 0 && ids[0] != *groupID:
+			// 主分组必须等于路由列表首项，否则 route 表与 group_id 不一致。
+			return nil, ErrSmartRoutingPrimaryMismatch
 		}
 		normalized, primary, err := s.validateSmartRouteGroups(ctx, user, ids)
 		if err != nil {
 			return nil, err
 		}
-		routeGroupIDs = normalized
+		routeGroupIDs, smartRoutingEnabled = normalizeSmartRouteSelection(true, normalized)
 		primaryID := primary.ID
 		groupID = &primaryID
+		primaryGroup = primary
 	} else if groupID != nil {
 		group, err := s.groupRepo.GetByID(ctx, *groupID)
 		if err != nil {
@@ -598,6 +683,19 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		if !s.canUserBindGroup(ctx, user, group) {
 			return nil, ErrGroupNotAllowed
 		}
+		primaryGroup = group
+	} else if groupID == nil && len(requestedRouteIDs) > 0 {
+		// 未开启智能路由但只给了路由列表：按首项绑定主分组，与别名语义一致。
+		group, err := s.groupRepo.GetByID(ctx, requestedRouteIDs[0])
+		if err != nil {
+			return nil, fmt.Errorf("get group: %w", err)
+		}
+		if !s.canUserBindGroup(ctx, user, group) {
+			return nil, ErrGroupNotAllowed
+		}
+		primaryID := group.ID
+		groupID = &primaryID
+		primaryGroup = group
 	}
 
 	var key string
@@ -660,6 +758,7 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		RateLimit5h:         req.RateLimit5h,
 		RateLimit1d:         req.RateLimit1d,
 		RateLimit7d:         req.RateLimit7d,
+		Group:               primaryGroup,
 	}
 
 	// Set expiration time if specified
@@ -918,7 +1017,14 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		fields.Name = true
 	}
 
-	if req.SmartRoutingEnabled != nil || req.RouteGroupIDs != nil || req.GroupID != nil {
+	// routeList 是合并 group_ids 别名后的路由列表；nil 表示本次请求未提供列表。
+	routeList, err := resolveUpdateRouteGroupIDs(req.RouteGroupIDs, req.GroupIDs)
+	if err != nil {
+		return nil, err
+	}
+	hasRouteList := routeList != nil
+
+	if req.SmartRoutingEnabled != nil || hasRouteList || req.GroupID != nil {
 		user, err := s.userRepo.GetByID(ctx, userID)
 		if err != nil {
 			return nil, fmt.Errorf("get user: %w", err)
@@ -927,26 +1033,40 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		if req.SmartRoutingEnabled != nil {
 			targetSmart = *req.SmartRoutingEnabled
 		}
+		// 现有智能路由 Key 只传 group_id（前端快捷改组）且未显式关闭智能路由时，
+		// 无法表达"备用路由怎么处理"，静默丢弃会让多组路由退回单组，直接拒绝。
+		if targetSmart && apiKey.IsSmartRouting() && !hasRouteList && req.GroupID != nil {
+			return nil, ErrAPIKeySmartRoutesRequireGroupIDs
+		}
 		if targetSmart {
 			var ids []int64
-			if req.RouteGroupIDs != nil {
-				ids = *req.RouteGroupIDs
-			} else if req.GroupID != nil {
+			switch {
+			case hasRouteList:
+				ids = *routeList
+				// 显式 group_id 与列表首项冲突会让主分组和路由表不一致，直接拒绝。
+				if req.GroupID != nil && len(ids) > 0 && ids[0] != *req.GroupID {
+					return nil, ErrSmartRoutingPrimaryMismatch
+				}
+			case req.GroupID != nil:
 				ids = []int64{*req.GroupID}
-			} else {
+			default:
 				ids = append([]int64(nil), apiKey.RouteGroupIDs...)
 			}
-			if len(ids) == 0 && apiKey.GroupID != nil {
+			if len(ids) == 0 && req.GroupID == nil && apiKey.GroupID != nil {
 				ids = []int64{*apiKey.GroupID}
 			}
 			normalized, primary, err := s.validateSmartRouteGroups(ctx, user, ids)
 			if err != nil {
 				return nil, err
 			}
-			apiKey.SmartRoutingEnabled = true
-			apiKey.RouteGroupIDs = normalized
+			// 去重后不足两个候选分组时智能路由无意义：关闭开关并只保留主分组，
+			// 不写 route 行，避免 flag=true 但 IsSmartRouting()=false 的脏状态。
+			routeIDs, smart := normalizeSmartRouteSelection(true, normalized)
+			apiKey.SmartRoutingEnabled = smart
+			apiKey.RouteGroupIDs = routeIDs
 			primaryID := primary.ID
 			apiKey.GroupID = &primaryID
+			apiKey.Group = primary
 			fields.SmartRoutingEnabled = true
 			fields.GroupID = true
 			fields.RouteGroups = true
@@ -955,11 +1075,12 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 				apiKey.SmartRoutingEnabled = false
 				fields.SmartRoutingEnabled = true
 			}
-			if len(apiKey.RouteGroupIDs) > 0 {
+			if len(apiKey.RouteGroupIDs) > 0 || hasRouteList {
 				apiKey.RouteGroupIDs = nil
 				fields.RouteGroups = true
 			}
-			if req.GroupID != nil {
+			switch {
+			case req.GroupID != nil:
 				group, err := s.groupRepo.GetByID(ctx, *req.GroupID)
 				if err != nil {
 					return nil, fmt.Errorf("get group: %w", err)
@@ -968,6 +1089,20 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 					return nil, ErrGroupNotAllowed
 				}
 				apiKey.GroupID = req.GroupID
+				apiKey.Group = group
+				fields.GroupID = true
+			case hasRouteList && len(*routeList) > 0:
+				// 关闭智能路由时仍按列表首项落主分组，group_ids 别名语义一致。
+				group, err := s.groupRepo.GetByID(ctx, (*routeList)[0])
+				if err != nil {
+					return nil, fmt.Errorf("get group: %w", err)
+				}
+				if !s.canUserBindGroup(ctx, user, group) {
+					return nil, ErrGroupNotAllowed
+				}
+				primaryID := group.ID
+				apiKey.GroupID = &primaryID
+				apiKey.Group = group
 				fields.GroupID = true
 			}
 		}

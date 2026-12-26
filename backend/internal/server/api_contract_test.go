@@ -232,6 +232,7 @@ func TestAPIContracts(t *testing.T) {
 					"group_id": null,
 					"smart_routing_enabled": false,
 					"route_group_ids": [],
+					"group_ids": [],
 					"route_mode": "none",
 					"route_group_count": 0,
 					"is_smart_routing": false,
@@ -288,6 +289,7 @@ func TestAPIContracts(t *testing.T) {
 							"group_id": null,
 							"smart_routing_enabled": false,
 							"route_group_ids": [],
+							"group_ids": [],
 							"route_mode": "none",
 							"route_group_count": 0,
 							"is_smart_routing": false,
@@ -318,6 +320,96 @@ func TestAPIContracts(t *testing.T) {
 					"page_size": 10,
 					"pages": 1
 				}
+			}`,
+		},
+		{
+			name: "PUT /api/v1/keys/:id (rename keeps route fields)",
+			setup: func(t *testing.T, deps *contractDeps) {
+				t.Helper()
+				deps.apiKeyRepo.MustSeed(&service.APIKey{
+					ID:        100,
+					UserID:    1,
+					Key:       "sk_custom_1234567890",
+					Name:      "Key One",
+					Status:    service.StatusActive,
+					CreatedAt: deps.now,
+					UpdatedAt: deps.now,
+				})
+			},
+			method: http.MethodPut,
+			path:   "/api/v1/keys/100",
+			body:   `{"name":"Key Two"}`,
+			headers: map[string]string{
+				"Content-Type": "application/json",
+			},
+			wantStatus: http.StatusOK,
+			wantJSON: `{
+				"code": 0,
+				"message": "success",
+				"data": {
+					"id": 100,
+					"user_id": 1,
+					"key": "sk_custom_1234567890",
+					"name": "Key Two",
+					"group_id": null,
+					"smart_routing_enabled": false,
+					"route_group_ids": [],
+					"group_ids": [],
+					"route_mode": "none",
+					"route_group_count": 0,
+					"is_smart_routing": false,
+					"status": "active",
+					"ip_whitelist": null,
+					"ip_blacklist": null,
+					"last_used_at": null,
+					"last_used_ip": null,
+					"current_concurrency": 0,
+					"quota": 0,
+					"quota_used": 0,
+					"rate_limit_5h": 0,
+					"rate_limit_1d": 0,
+					"rate_limit_7d": 0,
+					"usage_5h": 0,
+					"usage_1d": 0,
+					"usage_7d": 0,
+					"window_5h_start": null,
+					"window_1d_start": null,
+					"window_7d_start": null,
+					"expires_at": null,
+					"created_at": "2025-01-02T03:04:05Z",
+					"updated_at": "2025-01-02T03:04:05Z"
+				}
+			}`,
+		},
+		{
+			name: "PUT /api/v1/keys/:id rejects group_id-only edit of smart-routing key",
+			setup: func(t *testing.T, deps *contractDeps) {
+				t.Helper()
+				primary, secondary := int64(10), int64(11)
+				deps.apiKeyRepo.MustSeed(&service.APIKey{
+					ID:                  100,
+					UserID:              1,
+					Key:                 "sk_custom_1234567890",
+					Name:                "Smart Key",
+					Status:              service.StatusActive,
+					GroupID:             &primary,
+					SmartRoutingEnabled: true,
+					RouteGroupIDs:       []int64{primary, secondary},
+					CreatedAt:           deps.now,
+					UpdatedAt:           deps.now,
+				})
+			},
+			method: http.MethodPut,
+			path:   "/api/v1/keys/100",
+			body:   `{"group_id":11}`,
+			headers: map[string]string{
+				"Content-Type": "application/json",
+			},
+			wantStatus: http.StatusBadRequest,
+			wantJSON: `{
+				"code": 400,
+				"message": "this api key uses smart routing; send route_group_ids (or group_ids) to change its route groups",
+				"reason": "API_KEY_SMART_ROUTES_REQUIRE_GROUP_IDS"
 			}`,
 		},
 		{
@@ -1551,6 +1643,7 @@ func newContractDeps(t *testing.T) *contractDeps {
 	v1Keys.Use(jwtAuth)
 	v1Keys.GET("/keys", apiKeyHandler.List)
 	v1Keys.POST("/keys", apiKeyHandler.Create)
+	v1Keys.PUT("/keys/:id", apiKeyHandler.Update)
 	v1Keys.GET("/groups/available", apiKeyHandler.GetAvailableGroups)
 
 	v1Usage := v1.Group("")

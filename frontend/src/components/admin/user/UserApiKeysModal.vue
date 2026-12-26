@@ -13,7 +13,25 @@
         <div v-for="key in apiKeys" :key="key.id" class="rounded-xl border border-gray-200 bg-white p-4 dark:border-dark-600 dark:bg-dark-800">
           <div class="flex items-start justify-between">
             <div class="min-w-0 flex-1">
-              <div class="mb-1 flex items-center gap-2"><span class="font-medium text-gray-900 dark:text-white">{{ key.name }}</span><span :class="['badge text-xs', key.status === 'active' ? 'badge-success' : 'badge-danger']">{{ key.status }}</span></div>
+              <div class="mb-1 flex flex-wrap items-center gap-2">
+                <span class="font-medium text-gray-900 dark:text-white">{{ key.name }}</span>
+                <span :class="['badge text-xs', key.status === 'active' ? 'badge-success' : 'badge-danger']">{{ key.status }}</span>
+                <span
+                  v-if="keyRouteMode(key) === 'smart'"
+                  class="badge text-xs badge-primary"
+                  :title="smartRoutingTooltip(key)"
+                  data-test="admin-key-smart-routing-badge"
+                >
+                  {{ smartRoutingBadge(key) }}
+                </span>
+                <span
+                  v-else-if="keyRouteMode(key) === 'single'"
+                  class="badge text-xs badge-gray"
+                  data-test="admin-key-single-routing-badge"
+                >
+                  {{ t('keys.smartRoutingStatusSingle') }}
+                </span>
+              </div>
               <p class="truncate font-mono text-sm text-gray-500">{{ key.key.substring(0, 20) }}...{{ key.key.substring(key.key.length - 8) }}</p>
             </div>
           </div>
@@ -23,8 +41,11 @@
               <button
                 :ref="(el) => setGroupButtonRef(key.id, el)"
                 @click="openGroupSelector(key)"
-                class="-mx-1 -my-0.5 flex cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 transition-colors hover:bg-gray-100 dark:hover:bg-dark-700"
-                :disabled="updatingKeyIds.has(key.id)"
+                class="flex items-center gap-1 rounded-md px-1 py-0.5 transition-colors"
+                :class="isSmartRoutingKey(key) ? 'cursor-not-allowed' : '-mx-1 -my-0.5 cursor-pointer hover:bg-gray-100 dark:hover:bg-dark-700'"
+                :disabled="updatingKeyIds.has(key.id) || isSmartRoutingKey(key)"
+                :title="isSmartRoutingKey(key) ? t('keys.smartRoutingQuickGroupDisabled') : undefined"
+                data-test="admin-key-group-trigger"
               >
                 <GroupBadge
                   v-if="key.group_id && key.group"
@@ -115,6 +136,7 @@ import type { AdminUser, AdminGroup, ApiKey } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
+import { getKeyBackupRouteCount, getKeyRouteMode, isSmartRoutingKey } from '@/utils/keyRouteGroups'
 
 const props = defineProps<{ show: boolean; user: AdminUser | null }>()
 const emit = defineEmits(['close'])
@@ -136,6 +158,20 @@ const selectedKeyForGroup = computed(() => {
   if (groupSelectorKeyId.value === null) return null
   return apiKeys.value.find((k) => k.id === groupSelectorKeyId.value) || null
 })
+
+const keyRouteMode = (key: ApiKey) => getKeyRouteMode(key)
+const smartRoutingBadge = (key: ApiKey) => {
+  const backupCount = getKeyBackupRouteCount(key)
+  return backupCount > 0
+    ? `${t('keys.smartRoutingLabel')} +${backupCount}`
+    : t('keys.smartRoutingLabel')
+}
+const smartRoutingTooltip = (key: ApiKey) => {
+  const backupCount = getKeyBackupRouteCount(key)
+  return backupCount > 0
+    ? t('keys.smartRoutingTooltipBackups', { count: backupCount })
+    : t('keys.smartRoutingTooltipSingle')
+}
 
 const setGroupButtonRef = (keyId: number, el: Element | ComponentPublicInstance | null) => {
   if (el instanceof HTMLElement) {
@@ -184,6 +220,12 @@ const DROPDOWN_HEIGHT = 272 // max-h-64 = 16rem = 256px + padding
 const DROPDOWN_GAP = 4
 
 const openGroupSelector = (key: ApiKey) => {
+  // 智能路由 Key 的候选分组顺序只能在用户编辑弹窗维护；管理员快捷改组
+  // 只会提交单个 group_id，可能被后端拒绝或清空备用路由。
+  if (isSmartRoutingKey(key)) {
+    appStore.showWarning(t('keys.smartRoutingQuickGroupDisabled'))
+    return
+  }
   if (groupSelectorKeyId.value === key.id) {
     closeGroupSelector()
   } else {
@@ -208,6 +250,10 @@ const closeGroupSelector = () => {
 
 const changeGroup = async (key: ApiKey, newGroupId: number | null) => {
   closeGroupSelector()
+  if (isSmartRoutingKey(key)) {
+    appStore.showWarning(t('keys.smartRoutingQuickGroupDisabled'))
+    return
+  }
   if (key.group_id === newGroupId || (!key.group_id && newGroupId === null)) return
 
   updatingKeyIds.value.add(key.id)

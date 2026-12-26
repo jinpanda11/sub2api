@@ -6,7 +6,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -282,7 +281,7 @@ func (s *OpenAIGatewayService) SelectAccountForTokenCount(
 	ctx = WithOpenAIProfitControlSuppressed(ctx)
 	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
 	apiKey := RequestAPIKeyFromContext(ctx)
-	if apiKey == nil || len(apiKey.CandidateGroupIDs()) <= 1 {
+	if !apiKey.IsSmartRouting() {
 		account, err := s.selectAccountForModelWithExclusions(
 			ctx,
 			groupID,
@@ -300,78 +299,39 @@ func (s *OpenAIGatewayService) SelectAccountForTokenCount(
 		}
 		return account, err
 	}
-	plan := routePlanForAPIKey(ctx, apiKey, sessionHash, requestedModel, s.routeGroupDeps(ctx, apiKey))
+	resolver := s.newRouteCandidateResolver(apiKey)
+	plan := routePlanForAPIKey(ctx, apiKey, sessionHash, requestedModel, s.routeGroupDepsWithResolver(ctx, apiKey, resolver))
 	basePlatform := NormalizeOpenAICompatiblePlatform(platform)
-	skips := routeSkipCounter{}
-	var lastErr error
-	for _, sourceGroupID := range plan.Order {
-		group, err := s.lookupRouteGroupForSelection(ctx, apiKey, sourceGroupID)
-		if err != nil || group == nil {
-			skips.add("group_unavailable")
-			continue
-		}
-		if !groupUsableForRequest(group, basePlatform, requestedModel) {
-			skips.add("group_filtered")
-			continue
-		}
-		if !routeGroupAllowedForSmartFailover(ctx, group) {
-			skips.add("composite_unsupported")
-			continue
-		}
-		routed := cloneAPIKeyWithGroupID(apiKey, group)
-		if !apiKeyRouteGroupAllowed(routed) {
-			skips.add("unauthorized")
-			continue
-		}
-		if !routeGroupSubscriptionUsable(ctx, s.userSubRepo, routed, group) {
-			skips.add("subscription_invalid")
-			continue
-		}
-		routeCtx := ContextWithAPIKeyRoute(ctx, routed)
-		candidatePlatform := group.Platform
+	opts := routeCandidateOptionsFromContext(ctx, basePlatform, requestedModel)
+	iter := newRouteCandidateIterator(ctx, apiKey, requestedModel, sessionHash, opts, resolver, plan)
+	for candidate := iter.Next(); candidate != nil; candidate = iter.Next() {
+		candidatePlatform := candidate.Group.Platform
 		if candidatePlatform == PlatformComposite {
 			candidatePlatform = basePlatform
 		} else {
 			candidatePlatform = NormalizeOpenAICompatiblePlatform(candidatePlatform)
 		}
 		account, err := s.selectAccountForModelWithExclusions(
-			routeCtx,
-			routed.GroupID,
+			candidate.RouteCtx,
+			candidate.BillingKey.GroupID,
 			candidatePlatform,
 			sessionHash,
-			requestedModel,
+			candidate.SelectionModel,
 			nil,
 			false,
 			0,
 			requiredCapability,
 			false,
 		)
-		recordRouteSelectionHealth(plan, sourceGroupID, requestedModel, err)
 		if err == nil {
-			plan.releaseUnusedProbes(sourceGroupID)
-			setActiveRoute(ctx, apiKey.ID, requestedModel, sessionHash, sourceGroupID, group.ID, plan.health, plan.probeGenFor(sourceGroupID))
-			plan.remember(ctx, sourceGroupID)
-			applyRouteGroupToAPIKey(apiKey, group)
+			iter.Settle(candidate)
 			return account, nil
 		}
-		lastErr = err
-		markRouteGroupFailed(ctx, sourceGroupID)
-		if !shouldContinueAlongKeyRoutes(err) {
-			plan.releaseUnusedProbes(0)
+		if !iter.Fail(candidate, err) {
 			return nil, err
 		}
 	}
-	plan.releaseUnusedProbes(0)
-	if lastErr != nil {
-		if summary := skips.summary(); summary != "" && errors.Is(lastErr, ErrNoAvailableAccounts) {
-			return nil, fmt.Errorf("%w (%s)", lastErr, summary)
-		}
-		return nil, lastErr
-	}
-	if summary := skips.summary(); summary != "" {
-		return nil, fmt.Errorf("%w: model %s not available in any route group (%s)", ErrNoAvailableAccounts, requestedModel, summary)
-	}
-	return nil, fmt.Errorf("%w supporting model: %s (smart routing exhausted)", ErrNoAvailableAccounts, requestedModel)
+	return nil, iter.Finish()
 }
 
 // NormalizeOpenAICompatiblePlatform 保留走 OpenAI 网关的平台（openai、grok 与多协议

@@ -61,6 +61,7 @@ type APIKey struct {
 	GroupID             *int64     `json:"group_id"`
 	SmartRoutingEnabled bool       `json:"smart_routing_enabled"`
 	RouteGroupIDs       []int64    `json:"route_group_ids"`
+	GroupIDs            []int64    `json:"group_ids"` // route_group_ids 的别名，取值相同
 	RouteMode           string     `json:"route_mode"`
 	RouteGroupCount     int        `json:"route_group_count"`
 	IsSmartRouting      bool       `json:"is_smart_routing"`

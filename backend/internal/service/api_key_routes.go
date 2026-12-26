@@ -14,8 +14,21 @@ type UpstreamPlatformResolver interface {
 	UpstreamPlatformForModel(ctx context.Context, apiKey *APIKey, model string) (string, bool)
 }
 
+// CandidateGroupIDs returns the groups this key may actually be scheduled onto.
+//
+// Smart routing is an explicit opt-in: when SmartRoutingEnabled is false the key
+// serves its bound group only. A stale or externally written route list must not
+// turn one key into a multi-group route, otherwise selection would fan out over
+// several groups while billing/session state still follows one group. Every
+// selection entry point and RouteMode/RouteGroupCount share this one predicate.
 func (k *APIKey) CandidateGroupIDs() []int64 {
 	if k == nil {
+		return nil
+	}
+	if !k.SmartRoutingEnabled {
+		if k.GroupID != nil && *k.GroupID > 0 {
+			return []int64{*k.GroupID}
+		}
 		return nil
 	}
 	if len(k.RouteGroupIDs) > 0 {
@@ -52,8 +65,13 @@ func (k *APIKey) RouteGroupCount() int {
 }
 
 func (k *APIKey) IsSmartRouting() bool {
-	// Smart routing is explicitly enabled by the API key; a stale or externally
-	// written route-group list must not silently enable multi-group routing.
+	// Smart routing is explicitly enabled by the API key. It also requires at
+	// least two distinct usable candidates: with one candidate there is nothing
+	// to route between, and the single-group path (with per-group billing,
+	// sticky session and health settlement) is exactly equivalent. Both
+	// CandidateGroupIDs and this predicate read the same flag, so a stale or
+	// externally written route list on a key with the switch off can neither
+	// enable multi-group selection nor change RouteMode.
 	return k != nil && k.SmartRoutingEnabled && k.RouteGroupCount() > 1
 }
 
@@ -185,8 +203,10 @@ func (s *GatewayService) lookupRouteGroup(ctx context.Context, apiKey *APIKey, g
 	if apiKey != nil && apiKey.Group != nil && apiKey.Group.ID == groupID {
 		return apiKey.Group, nil
 	}
-	if s != nil && s.groupRepo != nil {
-		return s.resolveGroupByID(ctx, groupID)
+	if s != nil {
+		// Snapshot-first: the plan already read these groups, and the lite view
+		// skips the account-count aggregate on every candidate.
+		return s.newRouteCandidateResolver(apiKey).group(ctx, groupID)
 	}
 	return nil, ErrGroupNotFound
 }
@@ -205,8 +225,9 @@ func (s *GatewayService) UpstreamPlatformForModel(ctx context.Context, apiKey *A
 	model = strings.TrimSpace(model)
 	detected, detectedOK := DetectModelPlatform(model)
 	groups := make([]*Group, 0, len(ids))
+	resolver := s.newRouteCandidateResolver(apiKey)
 	for _, gid := range ids {
-		group, err := s.lookupRouteGroup(ctx, apiKey, gid)
+		group, err := resolver.group(ctx, gid)
 		if err != nil || group == nil || !group.IsActive() {
 			continue
 		}

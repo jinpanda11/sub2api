@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -82,6 +83,17 @@ func TestAPIKeyRouteHelpers(t *testing.T) {
 	require.Equal(t, APIKeyRouteModeSmart, key.RouteMode())
 	require.True(t, key.UsesRequestTargetPlatform())
 
+	// The switch off collapses every predicate: the candidate list is the bound
+	// group only, so a stale multi-group list cannot fan selection out while
+	// billing/session state follows one group.
+	key.SmartRoutingEnabled = false
+	require.Equal(t, []int64{id1}, key.CandidateGroupIDs())
+	require.Equal(t, 1, key.RouteGroupCount())
+	require.Equal(t, APIKeyRouteModeSingle, key.RouteMode())
+	require.False(t, key.UsesRequestTargetPlatform())
+	require.False(t, key.IsSmartRouting())
+
+	key.SmartRoutingEnabled = true
 	key.RouteGroupIDs = nil
 	require.Equal(t, []int64{id1}, key.CandidateGroupIDs())
 	require.Equal(t, APIKeyRouteModeSingle, key.RouteMode())
@@ -353,10 +365,12 @@ func TestResolveAPIKeyRouteSubscriptionUsesSelectedGroup(t *testing.T) {
 func TestIsSmartRoutingRespectsEnabledFlag(t *testing.T) {
 	id1, id2 := int64(1), int64(2)
 	key := &APIKey{GroupID: &id1, RouteGroupIDs: []int64{id1, id2}}
-	require.Equal(t, 2, key.RouteGroupCount())
+	require.Equal(t, 1, key.RouteGroupCount(), "disabled smart routing exposes only the bound group")
+	require.Equal(t, []int64{id1}, key.CandidateGroupIDs(), "a stale route list must not surface as candidates")
 	require.False(t, key.IsSmartRouting(), "multiple routes alone must not enable smart routing")
 
 	key.SmartRoutingEnabled = true
+	require.Equal(t, 2, key.RouteGroupCount())
 	require.True(t, key.IsSmartRouting())
 
 	key.RouteGroupIDs = []int64{id1, id1}
@@ -411,10 +425,53 @@ func TestRecordRouteSelectionHealthDoesNotHealCooldown(t *testing.T) {
 	// Selection success (nil error) must not record a health success or heal cooldown.
 	recordRouteSelectionHealth(plan, 1, "gpt-4o", nil)
 	require.False(t, tracker.IsCooling(1, "gpt-4o"))
+}
 
-	// Selection failure counts as an upstream failure and trips cooldown.
+// Selection failures are local capability/no-capacity evidence: they must not
+// feed the upstream health tracker, otherwise a group without an account for
+// this model would be cooled for every other key (kiss semantics).
+func TestRecordRouteSelectionFailureDoesNotCoolGroup(t *testing.T) {
+	for _, err := range []error{
+		ErrNoAvailableAccounts,
+		ErrNoAvailableCompactAccounts,
+		ErrClaudeCodeOnly,
+		fmt.Errorf("%w supporting model: %s", ErrNoAvailableAccounts, "gpt-4o"),
+	} {
+		t.Run(err.Error(), func(t *testing.T) {
+			tracker := NewRouteGroupHealthTracker()
+			plan := routeGroupPlan{health: tracker}
+			for i := 0; i < routeHealthConsecutiveTrip*2; i++ {
+				recordRouteSelectionHealth(plan, 1, "gpt-4o", err)
+			}
+			require.False(t, tracker.IsCooling(1, "gpt-4o"), "selection failures must not cool a group")
+		})
+	}
+}
+
+// A selection failure for a group whose half-open probe this request claimed
+// releases the probe so the next request can retry it, without recording a
+// health failure.
+func TestRecordRouteSelectionFailureReleasesProbe(t *testing.T) {
+	tracker := NewRouteGroupHealthTracker()
+	for i := 0; i < routeHealthConsecutiveTrip; i++ {
+		tracker.RecordFailure(1, "gpt-4o")
+	}
+	now := time.Now()
+	tracker.now = func() time.Time { return now.Add(routeHealthCooldownBase + time.Second) }
+	state, _, gen := tracker.Evaluate(1, "gpt-4o")
+	require.Equal(t, routeGroupHealthy, state)
+	require.NotZero(t, gen)
+	plan := routeGroupPlan{
+		health:       tracker,
+		probedGroups: map[int64]uint64{1: gen},
+	}
 	recordRouteSelectionHealth(plan, 1, "gpt-4o", ErrNoAvailableAccounts)
-	require.True(t, tracker.IsCooling(1, "gpt-4o"))
+
+	// The probe slot is free again: the next evaluation claims a new probe
+	// instead of reporting routeGroupProbeOccupied.
+	state, _, nextGen := tracker.Evaluate(1, "gpt-4o")
+	require.Equal(t, routeGroupHealthy, state)
+	require.NotEqual(t, gen, nextGen)
 }
 
 func TestRecordRouteGroupForwardFailureCoolsGroupAndMarksRequestFailed(t *testing.T) {

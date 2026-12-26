@@ -537,13 +537,21 @@ func moveGroupToFront(ids []int64, id int64) []int64 {
 	return out
 }
 
-// routeGroupLookup is the cheap group lookup planning uses: the key's own group when
-// it matches, else the scheduler snapshot's in-process copy. It never touches the
-// database; a cold snapshot just means unknown.
-func routeGroupLookup(ctx context.Context, apiKey *APIKey, snapshot *SchedulerSnapshotService) func(int64) *Group {
+// routeGroupLookup is the cheap group lookup planning uses: a caller-supplied
+// resolver (which prefers the scheduler snapshot and memoizes candidates), else
+// the key's own group and the snapshot's in-process copy. It never touches the
+// database directly; a cold snapshot just means unknown.
+func routeGroupLookup(ctx context.Context, apiKey *APIKey, snapshot *SchedulerSnapshotService, resolver *routeCandidateResolver) func(int64) *Group {
 	return func(id int64) *Group {
 		if apiKey != nil && apiKey.Group != nil && apiKey.Group.ID == id {
 			return apiKey.Group
+		}
+		if resolver != nil {
+			group, err := resolver.group(ctx, id)
+			if err != nil {
+				return nil
+			}
+			return group
 		}
 		if snapshot == nil {
 			return nil
@@ -558,12 +566,22 @@ func routeGroupLookup(ctx context.Context, apiKey *APIKey, snapshot *SchedulerSn
 
 // routeGroupDeps wires planning to the Claude/Gemini gateway service.
 func (s *GatewayService) routeGroupDeps(ctx context.Context, apiKey *APIKey) routeGroupDeps {
+	return s.routeGroupDepsWithResolver(ctx, apiKey, nil)
+}
+
+// routeGroupDepsWithResolver wires planning to the Claude/Gemini gateway using
+// the attempt's candidate resolver so planning and selection share one group
+// lookup (snapshot-first, memoized).
+func (s *GatewayService) routeGroupDepsWithResolver(ctx context.Context, apiKey *APIKey, resolver *routeCandidateResolver) routeGroupDeps {
 	deps := routeGroupDeps{
 		quality: s.groupRouteQualityCache().Current(ctx),
 		health:  s.routeGroupHealthTracker(),
 		ttl:     stickySessionTTL,
-		group:   routeGroupLookup(ctx, apiKey, s.schedulerSnapshot),
+		group:   routeGroupLookup(ctx, apiKey, s.schedulerSnapshot, resolver),
 		rate: func(userID, groupID int64, groupDefault float64) float64 {
+			// Warm in-process cache (user-group-rate resolver) with a 30s TTL and
+			// singleflight; only a cold key reaches the repository. The value is
+			// user-specific, so it cannot come from the scheduler snapshot.
 			return s.ResolveUserGroupRateMultiplier(ctx, userID, groupID, groupDefault)
 		},
 	}
@@ -576,6 +594,12 @@ func (s *GatewayService) routeGroupDeps(ctx context.Context, apiKey *APIKey) rou
 // routeGroupDeps wires planning to the OpenAI-compatible gateway service, which
 // shares the process-default quality cache.
 func (s *OpenAIGatewayService) routeGroupDeps(ctx context.Context, apiKey *APIKey) routeGroupDeps {
+	return s.routeGroupDepsWithResolver(ctx, apiKey, nil)
+}
+
+// routeGroupDepsWithResolver wires planning to the OpenAI-compatible gateway
+// using the attempt's candidate resolver.
+func (s *OpenAIGatewayService) routeGroupDepsWithResolver(ctx context.Context, apiKey *APIKey, resolver *routeCandidateResolver) routeGroupDeps {
 	ttl := openaiStickySessionTTL
 	if s.cfg != nil && s.cfg.Gateway.OpenAIWS.StickySessionTTLSeconds > 0 {
 		ttl = time.Duration(s.cfg.Gateway.OpenAIWS.StickySessionTTLSeconds) * time.Second
@@ -584,8 +608,9 @@ func (s *OpenAIGatewayService) routeGroupDeps(ctx context.Context, apiKey *APIKe
 		quality: DefaultGroupRouteQualityCache().Current(ctx),
 		health:  s.routeGroupHealthTracker(),
 		ttl:     ttl,
-		group:   routeGroupLookup(ctx, apiKey, s.schedulerSnapshot),
+		group:   routeGroupLookup(ctx, apiKey, s.schedulerSnapshot, resolver),
 		rate: func(userID, groupID int64, groupDefault float64) float64 {
+			// Same warm user-group-rate cache as usage billing.
 			return s.ResolveUserGroupRateMultiplier(ctx, userID, groupID, groupDefault)
 		},
 	}

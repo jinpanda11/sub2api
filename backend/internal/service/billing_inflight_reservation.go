@@ -42,6 +42,21 @@ type InflightBalanceReservationRenewer interface {
 	RenewInflightBalance(ctx context.Context, userID int64, requestID string, ttl time.Duration) (bool, error)
 }
 
+// InflightBalanceReservationAdjuster 可选：智能路由切组时原地把余额预留从旧估算调整到新估算。
+// 相比「释放旧预留再全额重预留」，它没有空窗：调整在一条 Lua 内完成，且准入判定与
+// ReserveInflightBalance 一致（其他在途合计 + 新估算不得超过缓存余额）。amount<=0 等于释放。
+// 未实现时调用方回退到释放 + 重新预留。
+type InflightBalanceReservationAdjuster interface {
+	// AdjustInflightBalance 把 requestID 的预留金额设为 amount，返回是否放行与调整前其他在途合计。
+	AdjustInflightBalance(ctx context.Context, userID int64, requestID string, amount, balance float64, ttl time.Duration) (bool, float64, error)
+}
+
+// InflightScopeReservationSetter 可选：切组后把同一 requestID 在 scope 下的预留金额设为
+// amount（<=0 释放），而不是叠加一条新预留；返回该 scope 下其他在途合计。
+type InflightScopeReservationSetter interface {
+	SetInflightScope(ctx context.Context, scope, requestID string, amount float64, ttl time.Duration) (float64, error)
+}
+
 const (
 	defaultInflightReservationTTL          = 15 * time.Minute
 	defaultInflightDefaultMaxTokens        = 8192
@@ -52,6 +67,12 @@ const (
 	inflightInputBytesPerTokenEstimate     = 4
 	inflightUnpricedLogInterval            = time.Minute
 )
+
+// inflightScopeRef 是一次预留登记的 scope（订阅 / API Key 维度）及其金额。
+type inflightScopeRef struct {
+	scope  string
+	amount float64
+}
 
 // InflightReservation 一次请求的在途预留句柄。
 //
@@ -74,7 +95,7 @@ type InflightReservation struct {
 	ttl       time.Duration
 	// scopes 是同一金额在订阅 / API Key 维度登记的预留（与余额维度共用 requestID），不续期。
 	scopeCache InflightScopeReservationCache
-	scopes     []string
+	scopes     []inflightScopeRef
 
 	refs        atomic.Int64
 	releaseOnce sync.Once
@@ -138,8 +159,8 @@ func (r *InflightReservation) Release() {
 			}
 		}
 		for _, scope := range r.scopes {
-			if err := r.scopeCache.ReleaseInflightScope(relCtx, scope, r.requestID); err != nil {
-				logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation release failed for %s (expires by ttl): %v", scope, err)
+			if err := r.scopeCache.ReleaseInflightScope(relCtx, scope.scope, r.requestID); err != nil {
+				logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation release failed for %s (expires by ttl): %v", scope.scope, err)
 			}
 		}
 	})
@@ -295,8 +316,160 @@ func (s *BillingCacheService) reserveInflightScope(ctx context.Context, res *Inf
 		return res, 0
 	}
 	res.scopeCache = sc
-	res.scopes = append(res.scopes, scope)
+	res.scopes = append(res.scopes, inflightScopeRef{scope: scope, amount: amount})
 	return res, pending
+}
+
+// ScopeAmounts 返回当前登记的 scope 预留（只读快照，供切组重算比较）。
+func (r *InflightReservation) ScopeAmounts() map[string]float64 {
+	if r == nil || len(r.scopes) == 0 {
+		return nil
+	}
+	out := make(map[string]float64, len(r.scopes))
+	for _, ref := range r.scopes {
+		out[ref.scope] = ref.amount
+	}
+	return out
+}
+
+// RetargetInflightReservation re-prices an existing reservation after smart
+// routing selects another billing group.
+//
+// Supported caches adjust in place instead of release + reserve, so there is no
+// window without protection:
+//   - the balance dimension is re-priced atomically by
+//     InflightBalanceReservationAdjuster with the same admission rule as
+//     ReserveInflight (other in-flight sum + new estimate <= cached balance);
+//   - subscription / API Key scope reservations (fixed-charge handles) are
+//     re-priced by InflightScopeReservationSetter, keeping the same scope ids
+//     (a group switch does not change the subscription or key identity).
+//
+// A rejected balance adjustment rolls the scopes back and returns
+// ErrInsufficientBalance while leaving the current reservation intact, so the
+// caller's deferred handlerDone still releases it. Any other failure keeps the
+// current handle (fail-open). Caches lacking these optional capabilities fall
+// back to a fresh reservation; the caller releases the old handle afterwards.
+//
+// The returned handle is the one that must stay active (nil = no reservation
+// needed). Callers must release `current` only when the return value differs.
+func (s *BillingCacheService) RetargetInflightReservation(ctx context.Context, current *InflightReservation, user *User, group *Group, subscription *UserSubscription, estimate float64) (*InflightReservation, error) {
+	cfg, ok := s.inflightReservationConfig()
+	if !ok || user == nil {
+		return nil, nil
+	}
+	if group != nil && group.IsSubscriptionType() && subscription != nil {
+		return nil, nil
+	}
+	if cfg.MaxReservationUSD > 0 && estimate > cfg.MaxReservationUSD {
+		estimate = cfg.MaxReservationUSD
+	}
+	if estimate <= 0 || math.IsNaN(estimate) || math.IsInf(estimate, 0) {
+		return nil, nil
+	}
+	if current != nil && current.retargetable(user.ID) && current.retargetSupported(s.cache) {
+		adjustCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inflightReservationReserveTimeout)
+		defer cancel()
+
+		adjuster, hasBalance := s.cache.(InflightBalanceReservationAdjuster)
+		if hasBalance && adjuster == nil {
+			hasBalance = false
+		}
+		oldScopes := current.ScopeAmounts()
+		scopeMoved := false
+		if setter, ok := s.cache.(InflightScopeReservationSetter); ok && setter != nil && len(oldScopes) > 0 {
+			for scope := range oldScopes {
+				if _, err := setter.SetInflightScope(adjustCtx, scope, current.requestID, estimate, current.ttl); err != nil {
+					logger.LegacyPrintf("service.billing_cache", "Warning: inflight scope retarget failed for %s (keeping old reservation, fail-open): %v", scope, err)
+					rollbackInflightScopes(adjustCtx, setter, current.requestID, oldScopes, current.ttl)
+					return current, nil
+				}
+			}
+			scopeMoved = true
+		}
+		if hasBalance {
+			balance, err := s.GetUserBalance(ctx, user.ID)
+			if err != nil {
+				logger.LegacyPrintf("service.billing_cache", "Warning: inflight retarget balance read failed for user %d (keeping old reservation): %v", user.ID, err)
+				if scopeMoved {
+					rollbackInflightScopes(adjustCtx, s.cache.(InflightScopeReservationSetter), current.requestID, oldScopes, current.ttl)
+				}
+				return current, nil
+			}
+			allowed, _, adjustErr := adjuster.AdjustInflightBalance(adjustCtx, user.ID, current.requestID, estimate, balance, current.ttl)
+			switch {
+			case adjustErr != nil:
+				logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation adjust failed for user %d (keeping old amount, fail-open): %v", user.ID, adjustErr)
+				if scopeMoved {
+					rollbackInflightScopes(adjustCtx, s.cache.(InflightScopeReservationSetter), current.requestID, oldScopes, current.ttl)
+				}
+				return current, nil
+			case !allowed:
+				logger.LegacyPrintf("service.billing_cache", "inflight reservation adjust rejected: user=%d balance=%.6f estimate=%.6f", user.ID, balance, estimate)
+				if scopeMoved {
+					rollbackInflightScopes(adjustCtx, s.cache.(InflightScopeReservationSetter), current.requestID, oldScopes, current.ttl)
+				}
+				return current, ErrInsufficientBalance
+			}
+		}
+		current.amount = estimate
+		for i := range current.scopes {
+			current.scopes[i].amount = estimate
+		}
+		return current, nil
+	}
+	next, err := s.reserveInflight(ctx, user, group, subscription, estimate, true, true)
+	if err != nil {
+		return current, err
+	}
+	if next == nil {
+		return current, nil
+	}
+	return next, nil
+}
+
+// rollbackInflightScopes restores the previous amounts after a rejected retarget.
+func rollbackInflightScopes(ctx context.Context, setter InflightScopeReservationSetter, requestID string, old map[string]float64, ttl time.Duration) {
+	if setter == nil {
+		return
+	}
+	for scope, amount := range old {
+		if _, err := setter.SetInflightScope(ctx, scope, requestID, amount, ttl); err != nil {
+			logger.LegacyPrintf("service.billing_cache", "Warning: inflight scope rollback failed for %s (expires by ttl): %v", scope, err)
+		}
+	}
+}
+
+// retargetable reports whether an existing handle may be re-priced in place:
+// same user and still referenced (not released).
+func (r *InflightReservation) retargetable(userID int64) bool {
+	if r == nil || r.requestID == "" || r.userID != userID {
+		return false
+	}
+	if r.cache == nil && len(r.scopes) == 0 {
+		return false // nothing was actually reserved
+	}
+	return r.refs.Load() > 0
+}
+
+// retargetSupported reports whether every dimension of the handle can be moved
+// in place by cache: the balance dimension needs the adjuster, scope
+// reservations need the setter. Handles without a balance reservation (nil
+// cache) only need the setter for their scopes.
+func (r *InflightReservation) retargetSupported(cache BillingCache) bool {
+	if r == nil {
+		return false
+	}
+	if r.cache != nil {
+		if adjuster, ok := cache.(InflightBalanceReservationAdjuster); !ok || adjuster == nil {
+			return false
+		}
+	}
+	if len(r.scopes) > 0 {
+		if setter, ok := cache.(InflightScopeReservationSetter); !ok || setter == nil {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, group *Group, subscription *UserSubscription, estimate float64, renew, capped bool) (*InflightReservation, error) {

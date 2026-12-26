@@ -81,6 +81,8 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 	if k == nil {
 		return nil
 	}
+	routeGroupIDs := append([]int64{}, k.RouteGroupIDs...)
+	groupIDs := append([]int64{}, routeGroupIDs...)
 	out := &APIKey{
 		ID:                  k.ID,
 		UserID:              k.UserID,
@@ -88,7 +90,8 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 		Name:                k.Name,
 		GroupID:             k.GroupID,
 		SmartRoutingEnabled: k.SmartRoutingEnabled,
-		RouteGroupIDs:       append([]int64{}, k.RouteGroupIDs...),
+		RouteGroupIDs:       routeGroupIDs,
+		GroupIDs:            groupIDs,
 		RouteMode:           k.RouteMode(),
 		RouteGroupCount:     k.RouteGroupCount(),
 		IsSmartRouting:      k.IsSmartRouting(),

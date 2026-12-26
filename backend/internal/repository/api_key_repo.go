@@ -44,8 +44,124 @@ func (r *apiKeyRepository) activeQuery() *dbent.APIKeyQuery {
 	return r.client.APIKey.Query().Where(apikey.DeletedAtIsNil())
 }
 
+const apiKeyRouteTxMaxAttempts = 3
+
+// apiKeyWriteStage marks which statement of an API key write failed so callers
+// can translate constraint errors without guessing from the driver message.
+type apiKeyWriteStage int
+
+const (
+	apiKeyWriteStageKey apiKeyWriteStage = iota
+	apiKeyWriteStageRoutes
+)
+
+type apiKeyWriteError struct {
+	stage apiKeyWriteStage
+	err   error
+}
+
+func (e *apiKeyWriteError) Error() string { return e.err.Error() }
+func (e *apiKeyWriteError) Unwrap() error { return e.err }
+
+func apiKeyStageError(stage apiKeyWriteStage, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &apiKeyWriteError{stage: stage, err: err}
+}
+
+func apiKeyWriteStageOf(err error) (apiKeyWriteStage, bool) {
+	var writeErr *apiKeyWriteError
+	if errors.As(err, &writeErr) {
+		return writeErr.stage, true
+	}
+	return 0, false
+}
+
+// normalizeAPIKeyRouteGroups deduplicates the ordered route list and enforces
+// the persisted invariant: smart routing needs at least two candidates. A
+// single candidate is persisted as a plain primary group with no route rows.
+func normalizeAPIKeyRouteGroups(smartEnabled bool, ids []int64) ([]int64, bool) {
+	if len(ids) > 0 {
+		seen := make(map[int64]struct{}, len(ids))
+		normalized := make([]int64, 0, len(ids))
+		for _, id := range ids {
+			if id <= 0 {
+				continue
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			normalized = append(normalized, id)
+		}
+		ids = normalized
+	}
+	if !smartEnabled || len(ids) < 2 {
+		return nil, false
+	}
+	return ids, true
+}
+
+// Create inserts the API key and its ordered route rows in one transaction, so
+// a failed route write never leaves a key without its routing table.
 func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) error {
-	builder := r.client.APIKey.Create().
+	routeGroupIDs, smartEnabled := normalizeAPIKeyRouteGroups(key.SmartRoutingEnabled, key.RouteGroupIDs)
+	// 回填规范化结果，保证调用方拿到的对象与落库状态一致。
+	key.RouteGroupIDs = routeGroupIDs
+	key.SmartRoutingEnabled = smartEnabled
+
+	var created *dbent.APIKey
+	var err error
+	if tx := dbent.TxFromContext(ctx); tx != nil {
+		created, err = r.createInTx(ctx, tx.Client(), key, routeGroupIDs, smartEnabled)
+		err = translateAPIKeyCreateError(err, key.GroupID != nil || len(routeGroupIDs) > 0)
+	} else {
+		created, err = r.createWithRetry(ctx, key, routeGroupIDs, smartEnabled)
+	}
+	if err != nil {
+		return err
+	}
+
+	key.ID = created.ID
+	key.LastUsedAt = created.LastUsedAt
+	key.CreatedAt = created.CreatedAt
+	key.UpdatedAt = created.UpdatedAt
+	return nil
+}
+
+func (r *apiKeyRepository) createWithRetry(ctx context.Context, key *service.APIKey, routeGroupIDs []int64, smartEnabled bool) (*dbent.APIKey, error) {
+	var lastErr error
+	for attempt := 0; attempt < apiKeyRouteTxMaxAttempts; attempt++ {
+		tx, err := r.client.Tx(ctx)
+		if err != nil {
+			if errors.Is(err, dbent.ErrTxStarted) {
+				// Fall back to the ambient client; the caller owns that transaction.
+				created, createErr := r.createInTx(ctx, r.client, key, routeGroupIDs, smartEnabled)
+				return created, translateAPIKeyCreateError(createErr, key.GroupID != nil || len(routeGroupIDs) > 0)
+			}
+			return nil, err
+		}
+
+		created, err := r.createInTx(ctx, tx.Client(), key, routeGroupIDs, smartEnabled)
+		if err == nil {
+			err = tx.Commit()
+		} else {
+			_ = tx.Rollback()
+		}
+		if err == nil {
+			return created, nil
+		}
+		lastErr = err
+		if !isRetryableAPIKeyRouteTxError(err, false) {
+			break
+		}
+	}
+	return nil, translateAPIKeyCreateError(lastErr, key.GroupID != nil || len(routeGroupIDs) > 0)
+}
+
+func (r *apiKeyRepository) createInTx(ctx context.Context, client *dbent.Client, key *service.APIKey, routeGroupIDs []int64, smartEnabled bool) (*dbent.APIKey, error) {
+	builder := client.APIKey.Create().
 		SetUserID(key.UserID).
 		SetKey(key.Key).
 		SetName(key.Name).
@@ -58,7 +174,7 @@ func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) erro
 		SetRateLimit5h(key.RateLimit5h).
 		SetRateLimit1d(key.RateLimit1d).
 		SetRateLimit7d(key.RateLimit7d).
-		SetSmartRoutingEnabled(key.SmartRoutingEnabled)
+		SetSmartRoutingEnabled(smartEnabled)
 
 	if len(key.IPWhitelist) > 0 {
 		builder.SetIPWhitelist(key.IPWhitelist)
@@ -68,32 +184,142 @@ func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) erro
 	}
 
 	created, err := builder.Save(ctx)
-	if err == nil {
-		key.ID = created.ID
-		key.LastUsedAt = created.LastUsedAt
-		key.CreatedAt = created.CreatedAt
-		key.UpdatedAt = created.UpdatedAt
-		if routeErr := r.replaceRouteGroups(ctx, r.client, key); routeErr != nil {
-			return routeErr
-		}
+	if err != nil {
+		return nil, apiKeyStageError(apiKeyWriteStageKey, err)
 	}
-	return translatePersistenceError(err, nil, service.ErrAPIKeyExists)
+	if err := insertRouteGroups(ctx, client, created.ID, routeGroupIDs); err != nil {
+		return nil, apiKeyStageError(apiKeyWriteStageRoutes, err)
+	}
+	return created, nil
+}
+
+// translateAPIKeyCreateError keeps create-time constraint mapping local: a key
+// collision is a generic "exists" conflict, while a missing group is a 404 and
+// must not be reported as an API key conflict.
+//
+// groupBound says the insert touched a group column or the route table. SQLite
+// reports a bare "FOREIGN KEY constraint failed" without the column name, so for
+// SQLite the write stage plus a group-bound key is the only available signal;
+// Postgres still checks the constraint metadata.
+func translateAPIKeyCreateError(err error, groupBound bool) error {
+	if err == nil {
+		return nil
+	}
+	stage, ok := apiKeyWriteStageOf(err)
+	if !ok {
+		return err
+	}
+	if isGroupForeignKeyViolation(err, stage == apiKeyWriteStageRoutes || groupBound) {
+		return service.ErrGroupNotFound.WithCause(err)
+	}
+	if stage == apiKeyWriteStageKey && isUniqueConstraintViolation(err) {
+		return service.ErrAPIKeyExists.WithCause(err)
+	}
+	if stage == apiKeyWriteStageRoutes && isUniqueConstraintViolation(err) {
+		return service.ErrAPIKeyRouteConflict.WithCause(err)
+	}
+	return err
+}
+
+func insertRouteGroups(ctx context.Context, client *dbent.Client, apiKeyID int64, groupIDs []int64) error {
+	if len(groupIDs) == 0 {
+		return nil
+	}
+	seen := make(map[int64]struct{}, len(groupIDs))
+	priority := 0
+	for _, groupID := range groupIDs {
+		if groupID <= 0 {
+			continue
+		}
+		if _, ok := seen[groupID]; ok {
+			continue
+		}
+		seen[groupID] = struct{}{}
+		if _, err := client.APIKeyRouteGroup.Create().
+			SetAPIKeyID(apiKeyID).
+			SetGroupID(groupID).
+			SetPriority(priority).
+			Save(ctx); err != nil {
+			return err
+		}
+		priority++
+	}
+	return nil
 }
 
 func (r *apiKeyRepository) replaceRouteGroups(ctx context.Context, client *dbent.Client, key *service.APIKey) error {
 	if _, err := client.APIKeyRouteGroup.Delete().Where(apikeyroutegroup.APIKeyIDEQ(key.ID)).Exec(ctx); err != nil {
 		return err
 	}
-	for priority, groupID := range key.RouteGroupIDs {
-		if _, err := client.APIKeyRouteGroup.Create().
-			SetAPIKeyID(key.ID).
-			SetGroupID(groupID).
-			SetPriority(priority).
-			Save(ctx); err != nil {
-			return err
+	// 关联表只服务智能路由（至少两个候选）；不足两个候选时不落行，
+	// 保持「单分组 Key 没有 route 行」的持久化不变量。
+	normalized, smart := normalizeAPIKeyRouteGroups(true, key.RouteGroupIDs)
+	if !smart {
+		return nil
+	}
+	return insertRouteGroups(ctx, client, key.ID, normalized)
+}
+
+func isForeignKeyViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pgErr *pq.Error
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "23503"
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "foreign key constraint")
+}
+
+func isGroupForeignKeyViolation(err error, groupBound bool) bool {
+	if !isForeignKeyViolation(err) {
+		return false
+	}
+	var pgErr *pq.Error
+	if errors.As(err, &pgErr) {
+		// Postgres 能给出约束名与目标表。只认指向 groups 的引用，避免把
+		// api_key_route_groups -> api_keys 的外键误判为分组缺失。
+		constraint := strings.ToLower(pgErr.Constraint)
+		detail := strings.ToLower(pgErr.Detail)
+		return strings.Contains(detail, `table "groups"`) ||
+			strings.Contains(constraint, "_group_id_fkey") ||
+			strings.Contains(constraint, "_groups_")
+	}
+	// SQLite 只报 "FOREIGN KEY constraint failed"：退回"本次写入是否涉及分组"。
+	return groupBound
+}
+
+// isRetryableAPIKeyRouteTxError covers transaction aborts that a fresh attempt
+// can resolve. Deadlocks and serialization failures are always worth a retry;
+// retryRouteConflicts additionally accepts route-table unique conflicts because
+// Update deletes then reinserts rows, and a concurrent writer's rows may only
+// become visible after this transaction's DELETE snapshot was taken. Create
+// never re-inserts an existing key id, so those conflicts are final there.
+func isRetryableAPIKeyRouteTxError(err error, retryRouteConflicts bool) bool {
+	if err == nil {
+		return false
+	}
+	var pgErr *pq.Error
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "40001", "40P01":
+			return true
 		}
 	}
-	return nil
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "deadlock detected") ||
+		strings.Contains(msg, "could not serialize access") ||
+		strings.Contains(msg, "database is locked") ||
+		strings.Contains(msg, "database table is locked") {
+		return true
+	}
+	if retryRouteConflicts {
+		if stage, ok := apiKeyWriteStageOf(err); ok && stage == apiKeyWriteStageRoutes {
+			return isUniqueConstraintViolation(err)
+		}
+	}
+	return false
 }
 
 func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIKey, error) {
@@ -279,13 +505,68 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fiel
 		return nil
 	}
 
+	var routeGroupIDs []int64
+	if fields.RouteGroups {
+		var smartEnabled bool
+		routeGroupIDs, smartEnabled = normalizeAPIKeyRouteGroups(key.SmartRoutingEnabled, key.RouteGroupIDs)
+		key.RouteGroupIDs = routeGroupIDs
+		// 单组/空列表无法支撑智能路由：落库时关闭开关，避免脏状态。
+		if key.SmartRoutingEnabled != smartEnabled {
+			key.SmartRoutingEnabled = smartEnabled
+			fields.SmartRoutingEnabled = true
+		}
+	}
+
+	now := time.Now()
+	// groupBound 表示这次写入可能命中 groups 外键（主分组或路由行）。
+	groupBound := (fields.GroupID && key.GroupID != nil) || len(routeGroupIDs) > 0
+	if tx := dbent.TxFromContext(ctx); tx != nil {
+		// 调用方已开启事务：沿用同一 client，由调用方负责提交/回滚。
+		if err := r.updateInTx(ctx, tx.Client(), key, fields, routeGroupIDs, now); err != nil {
+			return translateAPIKeyUpdateError(err, groupBound)
+		}
+		key.UpdatedAt = now
+		return nil
+	}
+
+	var lastErr error
+	for attempt := 0; attempt < apiKeyRouteTxMaxAttempts; attempt++ {
+		tx, err := r.client.Tx(ctx)
+		if err != nil {
+			if errors.Is(err, dbent.ErrTxStarted) {
+				if err := r.updateInTx(ctx, r.client, key, fields, routeGroupIDs, now); err != nil {
+					return translateAPIKeyUpdateError(err, groupBound)
+				}
+				key.UpdatedAt = now
+				return nil
+			}
+			return err
+		}
+
+		err = r.updateInTx(ctx, tx.Client(), key, fields, routeGroupIDs, now)
+		if err == nil {
+			err = tx.Commit()
+		} else {
+			_ = tx.Rollback()
+		}
+		if err == nil {
+			key.UpdatedAt = now
+			return nil
+		}
+		lastErr = err
+		if !isRetryableAPIKeyRouteTxError(err, true) {
+			break
+		}
+	}
+	return translateAPIKeyUpdateError(lastErr, groupBound)
+}
+
+func (r *apiKeyRepository) updateInTx(ctx context.Context, client *dbent.Client, key *service.APIKey, fields service.APIKeyUpdateFields, routeGroupIDs []int64, now time.Time) error {
 	// 使用原子操作：将软删除检查与更新合并到同一语句，避免竞态条件。
 	// 之前的实现先检查 Exist 再 UpdateOneID，若在两步之间发生软删除，
 	// 则会更新已删除的记录。
 	// 这里选择 Update().Where()，确保只有未软删除记录能被更新。
 	// 同时显式设置 updated_at，避免二次查询带来的并发可见性问题。
-	client := clientFromContext(ctx, r.client)
-	now := time.Now()
 	builder := client.APIKey.Update().
 		Where(apikey.IDEQ(key.ID), apikey.DeletedAtIsNil()).
 		SetUpdatedAt(now)
@@ -366,21 +647,42 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fiel
 
 	affected, err := builder.Save(ctx)
 	if err != nil {
-		return err
+		return apiKeyStageError(apiKeyWriteStageKey, err)
 	}
 	if affected == 0 {
 		// 更新影响行数为 0，说明记录不存在或已被软删除。
 		return service.ErrAPIKeyNotFound
 	}
 
-	// 使用同一时间戳回填，避免并发删除导致二次查询失败。
-	key.UpdatedAt = now
 	if fields.RouteGroups {
-		if err := r.replaceRouteGroups(ctx, client, key); err != nil {
-			return err
+		if err := r.replaceRouteGroups(ctx, client, &service.APIKey{ID: key.ID, RouteGroupIDs: routeGroupIDs}); err != nil {
+			return apiKeyStageError(apiKeyWriteStageRoutes, err)
 		}
 	}
 	return nil
+}
+
+// translateAPIKeyUpdateError distinguishes a missing group (foreign key on
+// group_id or on route rows) from an internal write conflict, so the API can
+// return 404/409 instead of a generic 500.
+func translateAPIKeyUpdateError(err error, groupBound bool) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, service.ErrAPIKeyNotFound) {
+		return err
+	}
+	stage, ok := apiKeyWriteStageOf(err)
+	if !ok {
+		return err
+	}
+	if isGroupForeignKeyViolation(err, stage == apiKeyWriteStageRoutes || groupBound) {
+		return service.ErrGroupNotFound.WithCause(err)
+	}
+	if stage == apiKeyWriteStageRoutes && isUniqueConstraintViolation(err) {
+		return service.ErrAPIKeyRouteConflict.WithCause(err)
+	}
+	return err
 }
 
 func (r *apiKeyRepository) Delete(ctx context.Context, id int64) error {

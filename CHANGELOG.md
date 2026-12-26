@@ -2,6 +2,36 @@
 
 这里记录本 fork 相对 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 的改动。上游版本见[原版发布记录](https://github.com/Wei-Shaw/sub2api/releases)。当前已发布版本见下文。
 
+## 未发布
+
+### 智能路由（持久化、选组与健康语义对齐 kiss-kedaya）
+
+- 统一智能路由谓词：`CandidateGroupIDs()`、`RouteMode()`、`RouteGroupCount()`、`IsSmartRouting()` 与各选组入口都以 `SmartRoutingEnabled` 为同一口径；开关关闭时即使残留多条路由列表也只按主分组调度，避免“多组选号、单组计费”的分叉。
+- 候选组迭代器：候选分组优先从 scheduler snapshot 解析，减少每候选 DB 查询；逐候选校验模型白名单、生图意图权限、`/v1/messages` dispatch 权限、可调度平台，按候选渠道映射后的模型选号，并缓存候选订阅预检结果。
+- 健康结算语义：本地选组失败只释放半开探针、不再冷却健康分组；请求取消自动释放探针且不记失败；新增 `ReleaseActiveRouteProbe` / `ResetActiveRouteAttemptOutcome`；按客户端断开、零输出/不完整流、WS 终态、上游写出状态、cyber/请求级错误细分成功/失败/中性；上游失败立即按 CAS 删除会话路由绑定；`WithRouteHealthOutcomeContext` 支持脱离请求的异步健康结算且并发只结算一次。
+- 持久化与 API：Create/Update 与路由表替换放入同一事务（含有限重试与分组外键映射）；智能路由去重后不足两个分组时关闭开关且不写路由行；主分组与路由首项不一致直接拒绝；响应回填 primary group；请求/响应兼容 `group_ids` 别名（与 `route_group_ids` 冲突时返回 400）；智能路由 Key 仅传 `group_id` 的快捷更新返回 `API_KEY_SMART_ROUTES_REQUIRE_GROUP_IDS`。
+- 补充 core selection/iterator、健康生命周期、原子持久化、资格复检/在途预留增量、`/v1/models` 并集与前端交互测试。
+
+### 改进
+
+- 智能路由前端对齐 kiss-kedaya 交互：API 密钥编辑弹窗中主路由始终直接展示，备用路由默认折叠（可展开查看数量、顺序，上移/下移/移除），新增候选分组后自动展开一次便于确认顺序。
+- 智能路由添加分组下拉改用与单分组一致的分组选择组件，展示平台、名称、倍率、订阅类型和描述；分组存在渠道监控数据时展示健康点（复用 `/channel-monitors` 的 `group_name` + `primary_status`，监控关闭或无数据时不渲染）。
+- 密钥名称为空或智能路由列表为空时标红对应字段并阻止提交，不再只弹全局错误提示。
+- 密钥列表与管理员用户密钥弹窗中，智能路由 Key 的快捷改组被禁用并提示到编辑弹窗调整路由顺序，避免后端拒绝请求或清空备用路由；管理员弹窗新增「智能路由 +N」/「单分组」标识。
+- 前端兼容后端 `group_ids` 字段：`ApiKey` 的 `route_group_ids` 缺失时回退读取 `group_ids`，`CreateApiKeyRequest` / `UpdateApiKeyRequest` 增加可选 `group_ids`；`keysAPI.create`/`update` 仍发送 `route_group_ids`（后端继续接受该字段）。
+
+### 智能路由（运行期绑定与在途预留补齐）
+
+- 切组复检补齐：目标分组上重新校验 API Key 状态/过期/额度、用户状态、Key 身份一致性（`UserID` 与 `User.ID`、`GroupID` 与 `Group.ID`）、余额或订阅限额与 user×platform 配额；Key 限速窗口只读复核，RPM 改用只读 `CheckAPIKeyRouteRPM`，不再重复递增准入时已计过的计数。简易模式沿用准入语义（默认跳过；开启 Key 窗口限额时执行数据库权威检查）。
+- 订阅绑定身份守卫：`resolveAPIKeyRouteSubscription` / `validAPIKeyRouteSubscription` 要求订阅 `UserID`/`GroupID` 与 Key 选中分组一致（含预加载 `User`/`Group` 关联），停用的目标分组与不一致的 Key 快照直接拒绝。
+- 切组绑定集中化：新增 `bindSelectedKeyRoute`，统一完成利润门重绑、订阅解析、资格复检、在途预留重算和渠道映射刷新；已接入 Gateway Messages（含 Gemini 分支）/Chat/Responses/CountTokens、OpenAI Responses/Messages/Chat/Embeddings/Images/AlphaSearch/CountTokens/WebSocket、Gemini v1beta/Interactions/CachedContents、SystemOne、Web Search、Grok Media/Voice。
+- 在途预留增量重算：新增可选缓存能力 `AdjustInflightBalance`（余额维度原地调整）与 `SetInflightScope`（订阅/API Key scope 原地设置），Lua 内完成「其他在途 + 新估算 ≤ 缓存余额」判定与金额更新，切组不再先释放再全额重预留；余额调整被拒时回滚 scope 并保留旧预留。缓存未实现可选能力时回退「先新增、后释放旧预留」，对外语义不变。
+- `/v1/models` 多候选并集：智能路由 Key 按 `CandidateGroupIDs()` 逐候选解析并校验授权（启用、绑定资格或有效订阅；强制平台路由还要求平台可承接），按各分组自身模型白名单与渠道目录过滤后合并去重（主分组优先、顺序稳定）。非智能路由 Key 输出不变。
+
+### 已知未完成
+
+- 未做真实浏览器/生产端到端联调与数据库集成测试；在途预留增量与 Lua 脚本仅由进程内与 `miniredis` 单测覆盖。
+
 ## [v1.0.1](https://github.com/jinpanda11/sub2api/releases/tag/v1.0.1) — 2026-12-25
 
 ### 无限画布

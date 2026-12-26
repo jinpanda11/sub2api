@@ -162,13 +162,23 @@ func (b *inflightReservationBox) replace(next *service.InflightReservation) {
 	old := b.res
 	b.res = next
 	b.mu.Unlock()
-	if old != nil {
+	if old != nil && old != next {
 		// Drop the handler reference immediately so the old group's reservation
 		// stops counting against the user before the new one is checked. A
 		// billing task that already acquired its own reference keeps it until
 		// the deduction completes.
 		old.HandlerDone()
 	}
+}
+
+// current returns the reservation the deferred handlerDone will finish.
+func (b *inflightReservationBox) current() *service.InflightReservation {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.res
 }
 
 type inflightReservationBoxKey struct{}
@@ -249,9 +259,11 @@ func reserveInflightBalance(
 	return box.handlerDone, nil
 }
 
-// resyncKeyRouteInflightReservation releases the entry group's reservation and
-// reserves again for the group smart routing just selected. The same deferred
-// done returned by reserveInflightBalance finishes the new reservation.
+// resyncKeyRouteInflightReservation re-prices the reservation for the group
+// smart routing just selected. A supported cache adjusts the existing
+// reservation in place (no release window); otherwise the old reservation is
+// released and a fresh one created. The same deferred done returned by
+// reserveInflightBalance finishes whichever reservation ends up current.
 func resyncKeyRouteInflightReservation(
 	c *gin.Context,
 	billing *service.BillingCacheService,
@@ -266,6 +278,19 @@ func resyncKeyRouteInflightReservation(
 	ctx := c.Request.Context()
 	box := inflightReservationBoxFromContext(ctx)
 	if box == nil {
+		return nil
+	}
+	if apiKey != nil && apiKey.User != nil && billing != nil && billing.InflightReservationEnabled() && estimator != nil {
+		estimate, priced := estimator.EstimateInflightReservation(ctx, apiKey, req)
+		if !priced && billing.InflightReservationFailClosedOnUnpriced() {
+			return service.ErrInsufficientBalance
+		}
+		next, err := billing.RetargetInflightReservation(ctx, box.current(), apiKey.User, apiKey.Group, subscription, estimate)
+		if err != nil {
+			return err
+		}
+		box.replace(next)
+		c.Request = c.Request.WithContext(service.WithInflightReservation(ctx, next))
 		return nil
 	}
 	box.replace(nil)
