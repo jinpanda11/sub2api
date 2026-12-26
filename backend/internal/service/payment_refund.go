@@ -524,7 +524,93 @@ func (s *PaymentService) finalizePendingRefundSuccess(ctx context.Context, p *Re
 	if !p.deductionHeld && p.DeductionType == payment.DeductionTypeBalance && p.BalanceToDeduct > 0 {
 		s.invalidateRefundBalanceCache(ctx, p.Order.UserID)
 	}
+	s.applyAffiliateClawbackForRefund(ctx, p.Order, p.RefundAmount)
 	return result, nil
+}
+
+// applyAffiliateClawbackForRefund 在退款成功终态追回该订单实际入账的返利。
+// 追回失败不影响退款结果，只记录审计日志供后续补偿/重试。
+func (s *PaymentService) applyAffiliateClawbackForRefund(ctx context.Context, order *dbent.PaymentOrder, refundAmount float64) {
+	if s == nil || s.affiliateService == nil || order == nil || order.ID <= 0 || refundAmount <= 0 || order.Amount <= 0 {
+		return
+	}
+	var (
+		result AffiliateClawbackResult
+		err    error
+	)
+	for attempt := 0; attempt < 3; attempt++ {
+		result, err = s.affiliateService.ClawbackInviteRebateForOrder(ctx, order.ID, refundAmount, order.Amount)
+		if err == nil {
+			break
+		}
+		if attempt < 2 {
+			time.Sleep(time.Duration(attempt+1) * 50 * time.Millisecond)
+		}
+	}
+	if err != nil {
+		slog.Error("affiliate clawback failed after refund", "orderID", order.ID, "error", err)
+		s.writeAuditLog(ctx, order.ID, "AFFILIATE_CLAWBACK_FAILED", "system", map[string]any{
+			"refundAmount": refundAmount,
+			"error":        err.Error(),
+		})
+		s.mergeRefundSuccessAuditDetail(ctx, order.ID, map[string]any{
+			"level1Clawback": 0.0,
+			"level2Clawback": 0.0,
+			"totalClawback":  0.0,
+			"clawbackError":  err.Error(),
+		})
+		return
+	}
+	if result.Total <= 0 {
+		s.writeAuditLog(ctx, order.ID, "AFFILIATE_CLAWBACK_SKIPPED", "system", map[string]any{
+			"refundAmount": refundAmount,
+			"reason":       "no tracked affiliate accrual to claw back",
+		})
+		s.mergeRefundSuccessAuditDetail(ctx, order.ID, map[string]any{
+			"level1Clawback": 0.0,
+			"level2Clawback": 0.0,
+			"totalClawback":  0.0,
+		})
+		return
+	}
+	s.writeAuditLog(ctx, order.ID, "AFFILIATE_CLAWBACK_APPLIED", "system", map[string]any{
+		"refundAmount":   refundAmount,
+		"level1Clawback": result.Level1,
+		"level2Clawback": result.Level2,
+		"totalClawback":  result.Total,
+	})
+	s.mergeRefundSuccessAuditDetail(ctx, order.ID, map[string]any{
+		"level1Clawback": result.Level1,
+		"level2Clawback": result.Level2,
+		"totalClawback":  result.Total,
+	})
+}
+
+// mergeRefundSuccessAuditDetail 把返利追回结果补充到 REFUND_SUCCESS 审计 detail，便于按退款记录核对。
+func (s *PaymentService) mergeRefundSuccessAuditDetail(ctx context.Context, orderID int64, extra map[string]any) {
+	if s == nil || s.entClient == nil || len(extra) == 0 {
+		return
+	}
+	oid := strconv.FormatInt(orderID, 10)
+	logEntry, err := s.entClient.PaymentAuditLog.Query().
+		Where(paymentauditlog.OrderIDEQ(oid), paymentauditlog.ActionEQ("REFUND_SUCCESS")).
+		Limit(1).
+		Only(ctx)
+	if err != nil {
+		return
+	}
+	detail := map[string]any{}
+	if strings.TrimSpace(logEntry.Detail) != "" {
+		_ = json.Unmarshal([]byte(logEntry.Detail), &detail)
+	}
+	for k, v := range extra {
+		detail[k] = v
+	}
+	merged, err := json.Marshal(detail)
+	if err != nil {
+		return
+	}
+	_, _ = s.entClient.PaymentAuditLog.UpdateOneID(logEntry.ID).SetDetail(string(merged)).Save(ctx)
 }
 
 func (s *PaymentService) refundFinalizePlan(o *dbent.PaymentOrder) *RefundPlan {
@@ -773,6 +859,7 @@ func (s *PaymentService) markRefundOk(ctx context.Context, p *RefundPlan) (*Refu
 		return nil, fmt.Errorf("mark refund: %w", err)
 	}
 	s.writeAuditLog(ctx, p.OrderID, "REFUND_SUCCESS", "admin", map[string]any{"refundAmount": p.RefundAmount, "reason": p.Reason, "balanceDeducted": p.BalanceToDeduct, "force": p.Force})
+	s.applyAffiliateClawbackForRefund(ctx, p.Order, p.RefundAmount)
 	return &RefundResult{Success: true, BalanceDeducted: p.BalanceToDeduct, SubDaysDeducted: p.SubDaysToDeduct}, nil
 }
 

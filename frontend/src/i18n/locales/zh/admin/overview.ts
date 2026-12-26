@@ -425,7 +425,7 @@ export default {
 
     affiliates: {
       invitesDescription: '查看全站邀请关系和被邀请用户累计返利',
-      rebatesDescription: '查看每一笔返利入账，包括充值订单、兑换码和管理员充值产生的返利',
+      rebatesDescription: '查看每一笔返利入账与退款扣回，包括充值订单、兑换码和管理员充值产生的返利',
       transfersDescription: '查看返利额度转入余额与线下提现的流水',
       errors: {
         loadFailed: '加载邀请返利记录失败',
@@ -442,7 +442,12 @@ export default {
         user: '用户',
         affCode: '邀请码',
         order: '订单',
-        totalRebate: '累计返利',
+        grossRebate: '累计返利',
+        clawedBackRebate: '已扣回',
+        netRebate: '净返利',
+        rebateAction: '类型',
+        rebateLevel: '层级',
+        viaInviter: '中间邀请人',
         orderAmount: '充值金额',
         payAmount: '支付金额',
         rebateAmount: '返利金额',
@@ -462,6 +467,14 @@ export default {
         transfer: '转入余额',
         withdraw: '线下提现'
       },
+      rebateActions: {
+        accrue: '入账',
+        clawback: '退款扣回'
+      },
+      rebateLevels: {
+        level1: '一级',
+        level2: '二级'
+      },
       withdraw: {
         button: '登记线下提现',
         title: '登记线下提现',
@@ -471,6 +484,8 @@ export default {
         changeUser: '更换用户',
         availableQuota: '当前可提取额度',
         frozenHint: '冻结期内的返利不计入可提取额度',
+        debtQuota: '待抵扣欠款',
+        debtHint: '该用户有待抵扣返利欠款，后续返利将优先抵扣',
         amount: '提现金额（USD）',
         amountHint: '填写已在站外实际打款给该用户的金额',
         fillAll: '全部',
@@ -487,10 +502,13 @@ export default {
         title: '用户返利概览',
         affCode: '邀请码',
         rebateRate: '返利比例',
-        invitedCount: '邀请人数',
+        invitedCount: '一级邀请人数',
+        level2InvitedCount: '二级邀请人数',
         rebatedInviteeCount: '已产生返利人数',
         availableQuota: '可提余额',
-        historyQuota: '历史返利'
+        debtQuota: '待抵扣欠款',
+        historyQuota: '累计返利',
+        clawedBackQuota: '累计已扣回'
       }
     },
 

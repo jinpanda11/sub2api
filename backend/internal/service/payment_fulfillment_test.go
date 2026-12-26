@@ -93,6 +93,10 @@ type paymentFulfillmentAffiliateAccrueCall struct {
 	amount        float64
 	freezeHours   int
 	sourceOrderID *int64
+	rebateLevel   int
+	sourceType    string
+	sourceRefID   *int64
+	viaUserID     *int64
 }
 
 type paymentFulfillmentAffiliateRepoStub struct {
@@ -122,20 +126,54 @@ func (r *paymentFulfillmentAffiliateRepoStub) BindInviter(context.Context, int64
 	panic("unexpected BindInviter call")
 }
 
-func (r *paymentFulfillmentAffiliateRepoStub) AccrueQuota(_ context.Context, inviterID, inviteeUserID int64, amount float64, freezeHours int, sourceOrderID *int64) (bool, error) {
-	var sourceCopy *int64
-	if sourceOrderID != nil {
-		v := *sourceOrderID
-		sourceCopy = &v
+func (r *paymentFulfillmentAffiliateRepoStub) AccrueQuotas(_ context.Context, entries []AffiliateAccrualEntry, _ *AffiliateAdminRechargeLot) ([]float64, error) {
+	applied := make([]float64, len(entries))
+	for i, entry := range entries {
+		var sourceCopy *int64
+		if entry.SourceOrderID != nil {
+			v := *entry.SourceOrderID
+			sourceCopy = &v
+		}
+		var sourceRefCopy *int64
+		if entry.SourceRefID != nil {
+			v := *entry.SourceRefID
+			sourceRefCopy = &v
+		}
+		var viaCopy *int64
+		if entry.ViaUserID != nil {
+			v := *entry.ViaUserID
+			viaCopy = &v
+		}
+		r.accrueCalls = append(r.accrueCalls, paymentFulfillmentAffiliateAccrueCall{
+			inviterID:     entry.InviterID,
+			inviteeUserID: entry.InviteeUserID,
+			amount:        entry.Amount,
+			freezeHours:   entry.FreezeHours,
+			sourceOrderID: sourceCopy,
+			rebateLevel:   entry.RebateLevel,
+			sourceType:    entry.SourceType,
+			sourceRefID:   sourceRefCopy,
+			viaUserID:     viaCopy,
+		})
+		applied[i] = entry.Amount
 	}
-	r.accrueCalls = append(r.accrueCalls, paymentFulfillmentAffiliateAccrueCall{
-		inviterID:     inviterID,
-		inviteeUserID: inviteeUserID,
-		amount:        amount,
-		freezeHours:   freezeHours,
-		sourceOrderID: sourceCopy,
-	})
-	return true, nil
+	return applied, nil
+}
+
+func (r *paymentFulfillmentAffiliateRepoStub) ClawbackForOrder(context.Context, int64, float64, float64) (*AffiliateClawbackResult, error) {
+	return &AffiliateClawbackResult{}, nil
+}
+
+func (r *paymentFulfillmentAffiliateRepoStub) ClawbackForAdminDeduction(context.Context, int64, float64, int64) (*AffiliateClawbackResult, error) {
+	return &AffiliateClawbackResult{}, nil
+}
+
+func (r *paymentFulfillmentAffiliateRepoStub) ListLevel2Invitees(context.Context, int64, int) ([]AffiliateInvitee, error) {
+	panic("unexpected ListLevel2Invitees call")
+}
+
+func (r *paymentFulfillmentAffiliateRepoStub) CountLevel2Invitees(context.Context, int64) (int, error) {
+	panic("unexpected CountLevel2Invitees call")
 }
 
 func (r *paymentFulfillmentAffiliateRepoStub) GetAccruedRebateFromInvitee(context.Context, int64, int64) (float64, error) {

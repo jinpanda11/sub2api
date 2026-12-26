@@ -127,6 +127,7 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyDefaultConcurrency:                        strconv.Itoa(s.cfg.Default.UserConcurrency),
 		SettingKeyDefaultBalance:                            strconv.FormatFloat(s.cfg.Default.UserBalance, 'f', 8, 64),
 		SettingKeyAffiliateRebateRate:                       strconv.FormatFloat(AffiliateRebateRateDefault, 'f', 8, 64),
+		SettingKeyAffiliateRebateRateLevel2:                 strconv.FormatFloat(AffiliateRebateRateLevel2Default, 'f', 8, 64),
 		SettingKeyAffiliateRebateFreezeHours:                strconv.Itoa(AffiliateRebateFreezeHoursDefault),
 		SettingKeyAffiliateRebateDurationDays:               strconv.Itoa(AffiliateRebateDurationDaysDefault),
 		SettingKeyAffiliateRebatePerInviteeCap:              strconv.FormatFloat(AffiliateRebatePerInviteeCapDefault, 'f', 2, 64),
@@ -412,6 +413,14 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		result.AffiliateRebateRate = clampAffiliateRebateRate(rebateRate)
 	} else {
 		result.AffiliateRebateRate = AffiliateRebateRateDefault
+	}
+	if rebateRateLevel2, err := strconv.ParseFloat(settings[SettingKeyAffiliateRebateRateLevel2], 64); err == nil {
+		result.AffiliateRebateRateLevel2 = clampAffiliateRebateRateLevel2(rebateRateLevel2)
+	} else {
+		result.AffiliateRebateRateLevel2 = AffiliateRebateRateLevel2Default
+	}
+	if result.AffiliateRebateRate+result.AffiliateRebateRateLevel2 > AffiliateRebateRateMax {
+		result.AffiliateRebateRateLevel2 = math.Max(AffiliateRebateRateMin, AffiliateRebateRateMax-result.AffiliateRebateRate)
 	}
 	if freezeHours, err := strconv.Atoi(settings[SettingKeyAffiliateRebateFreezeHours]); err == nil && freezeHours >= 0 {
 		if freezeHours > AffiliateRebateFreezeHoursMax {
@@ -1020,6 +1029,19 @@ func normalizeOpenAITTFTMode(mode string) string {
 func clampAffiliateRebateRate(value float64) float64 {
 	if math.IsNaN(value) || math.IsInf(value, 0) {
 		return AffiliateRebateRateDefault
+	}
+	if value < AffiliateRebateRateMin {
+		return AffiliateRebateRateMin
+	}
+	if value > AffiliateRebateRateMax {
+		return AffiliateRebateRateMax
+	}
+	return value
+}
+
+func clampAffiliateRebateRateLevel2(value float64) float64 {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return AffiliateRebateRateLevel2Default
 	}
 	if value < AffiliateRebateRateMin {
 		return AffiliateRebateRateMin

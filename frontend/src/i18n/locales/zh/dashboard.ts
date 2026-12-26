@@ -792,13 +792,20 @@ export default {
     loadFailed: '加载邀请返利数据失败',
     transferFailed: '转入余额失败',
     stats: {
-      rebateRate: '我的返利比例',
-      rebateRateHint: '被邀请用户每次充值后你可获得的返利比例',
-      invitedUsers: '邀请人数',
+      rebateRateLevel1: '一级返利比例',
+      rebateRateLevel1Hint: '直接邀请的用户每次充值后你可获得的返利比例',
+      rebateRateLevel2: '二级返利比例',
+      rebateRateLevel2Hint: '你邀请的用户再邀请新用户充值后你可获得的返利比例',
+      invitedUsersLevel1: '一级邀请人数',
+      invitedUsersLevel2: '二级邀请人数',
       availableQuota: '可转返利额度',
       frozenQuota: '冻结中',
       frozenQuotaHint: '新产生的返利正在冻结期中',
-      totalQuota: '历史返利额度'
+      totalQuota: '累计返利',
+      clawedBackQuota: '已扣回',
+      netQuota: '净返利',
+      debtQuota: '待抵扣欠款',
+      debtQuotaHint: '后续返利将优先抵扣该欠款'
     },
     transfer: {
       title: '返利额度转余额',
@@ -806,24 +813,32 @@ export default {
       button: '转入余额',
       transferring: '转入中...',
       empty: '当前没有可转入额度',
+      debtHint: '当前有待抵扣欠款 {amount}，抵扣完成后剩余返利才可转入余额',
       success: '已转入余额：{amount}'
     },
     invitees: {
-      title: '已邀请用户',
+      title: '邀请名单',
+      level1Title: '一级邀请',
+      level2Title: '二级邀请',
       empty: '暂无邀请记录',
       columns: {
         email: '邮箱',
         username: '用户名',
-        rebate: '返利明细',
+        grossRebate: '累计返利',
+        clawedBack: '已扣回',
+        netRebate: '净返利',
         joinedAt: '注册时间'
       }
     },
     tips: {
       title: '使用说明',
       line1: '将邀请码或邀请链接分享给新用户。',
-      line2: '被邀请用户充值后，你可获得 {rate} 的返利额度。',
-      line3: '返利额度可随时转入账户余额。',
-      line4: '新产生的返利需要经过冻结期后才能提现。'
+      line2: '被邀请用户充值后，你可获得 {rate} 的一级返利额度。',
+      line3: '你邀请的用户再邀请新用户并充值后，你可获得 {rate} 的二级返利额度。',
+      line4: '返利额度可随时转入账户余额。',
+      line5: '新产生的返利需要经过冻结期后才能提现。',
+      line6: '若被邀请用户退款或管理员扣减余额，已产生的返利将从返利额度中扣回；不足部分记为待抵扣欠款，后续返利会优先抵扣。',
+      line7: '当前有待抵扣欠款 {amount}，抵扣完成后剩余返利才可转入余额。'
     }
   },
 
