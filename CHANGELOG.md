@@ -2,6 +2,12 @@
 
 这里记录本 fork 相对 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 的改动。上游版本见[原版发布记录](https://github.com/Wei-Shaw/sub2api/releases)。当前已发布版本见下文。
 
+## 未发布
+
+### 修复
+
+- 工单详情将不显眼的纯图标关闭按钮改为回复发送栏旁带文字的「关闭工单」按钮（用户端与管理端 `/admin/tickets` 共用），避免管理员找不到关闭工单入口；已关闭工单仍通过底部栏的「重新打开」恢复。
+
 ## [v1.1.0](https://github.com/jinpanda11/sub2api/releases/tag/v1.1.0) — 2026-12-26
 
 ### 智能路由（持久化、选组与健康语义对齐 kiss-kedaya）
