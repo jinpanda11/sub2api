@@ -10,7 +10,7 @@ export default {
       addTarget: '添加检测目标',
       emptyTitle: '还没有检测目标',
       emptyHint: '添加一个“分组 + 模型”目标后，系统会按设定间隔自动检测。',
-      gatewayNotConfigured: '未配置站点地址（系统设置 → 前台地址），标准审计暂无法提交。',
+      gatewayNotConfigured: '未配置站点地址（系统设置 → 安全与认证 → 注册设置 → 站点地址），标准审计暂无法提交。',
       chanshuiService: '标准审计服务：{url}',
       rules: {
         intro: '用同一道推理题定时抽检，只反映这类题的表现，不代表模型的完整能力。',

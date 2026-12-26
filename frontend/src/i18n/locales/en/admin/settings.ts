@@ -220,9 +220,9 @@ export default {
         invitationCodeHint: 'When enabled, users must enter a valid invitation code to register',
         passwordReset: 'Password Reset',
         passwordResetHint: 'Allow users to reset their password via email',
-        frontendUrl: 'Frontend URL',
+        frontendUrl: 'Site URL (public URL)',
         frontendUrlPlaceholder: 'https://example.com',
-        frontendUrlHint: 'Used to generate password reset links in emails. Example: https://example.com',
+        frontendUrlHint: 'Public HTTPS base URL used for password reset links and server-side callbacks such as intelligence standard audits. Example: https://example.com',
         totp: 'Two-Factor Authentication (2FA)',
         totpHint: 'Allow users to use authenticator apps like Google Authenticator',
         totpKeyNotConfigured:

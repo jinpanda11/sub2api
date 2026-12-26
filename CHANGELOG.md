@@ -2,6 +2,12 @@
 
 这里记录本 fork 相对 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 的改动。上游版本见[原版发布记录](https://github.com/Wei-Shaw/sub2api/releases)。当前已发布版本见下文。
 
+## 未发布
+
+### 修复
+
+- 管理后台「安全与认证 → 注册设置」中的站点地址（原「前端地址」）不再依赖“邮箱验证/忘记密码”开关隐藏，始终可配置；文案明确说明用于邮件重置链接与智力状态标准审计等后台回调，并修正智力状态页面的配置路径提示。
+
 ## [v1.1.1](https://github.com/jinpanda11/sub2api/releases/tag/v1.1.1) — 2026-12-26
 
 ### 新增

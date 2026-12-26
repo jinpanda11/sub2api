@@ -1559,20 +1559,22 @@
                 </div>
                 <Toggle v-model="form.password_reset_enabled" />
               </div>
-              <!-- Frontend URL - Only show when password reset is enabled -->
+              <!-- Site URL: used by email links and server-side callbacks such as intelligence audits -->
               <div
-                v-if="form.email_verify_enabled && form.password_reset_enabled"
                 class="border-t border-gray-100 pt-4 dark:border-dark-700"
               >
                 <label
                   class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
+                  for="settings-frontend-url"
                 >
                   {{ t("admin.settings.registration.frontendUrl") }}
                 </label>
                 <input
+                  id="settings-frontend-url"
                   v-model="form.frontend_url"
                   type="url"
                   class="input"
+                  data-testid="settings-frontend-url"
                   :placeholder="
                     t('admin.settings.registration.frontendUrlPlaceholder')
                   "

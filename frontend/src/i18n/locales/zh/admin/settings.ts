@@ -220,9 +220,9 @@ export default {
         invitationCodeHint: '开启后，用户注册时需要填写有效的邀请码',
         passwordReset: '忘记密码',
         passwordResetHint: '允许用户通过邮箱重置密码',
-        frontendUrl: '前端地址',
+        frontendUrl: '站点地址（公网访问地址）',
         frontendUrlPlaceholder: 'https://example.com',
-        frontendUrlHint: '用于生成邮件中的密码重置链接，例如 https://example.com',
+        frontendUrlHint: '用于邮件中的密码重置链接，以及智力状态标准审计等后台任务访问本站的入口，需填写公网 HTTPS 地址，例如 https://example.com',
         totp: '双因素认证 (2FA)',
         totpHint: '允许用户使用 Google Authenticator 等应用进行二次验证',
         totpKeyNotConfigured:
