@@ -6,6 +6,7 @@
 
 ### 修复
 
+- 修复无限画布打开/同步配置时拉取 `/v1/models` 失败：模型发现请求改为仅鉴权、跳过余额/订阅/配额计费门槛（对齐 kiss-kedaya）；画布自动创建的 `Infinite Canvas` Key 优先把有效订阅分组排在主路由，并在复用旧 Key 时自动修复路由分组顺序与智能路由状态。
 - 修复同源内置无限画布调用模型时报 `EvalError`：`/canvas/` 响应的 CSP 在原有 `frame-ancestors 'self'` 放宽基础上增加 `script-src 'unsafe-eval'`，允许画布用 `new Function()` 执行 provider 协议脚本；该放宽仅作用于 `/canvas` 路由，主站其余页面 CSP 不变。
 
 ## [v1.1.0](https://github.com/jinpanda11/sub2api/releases/tag/v1.1.0) — 2026-12-26
