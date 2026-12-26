@@ -166,7 +166,7 @@ func normalizeIntelligenceText(raw string) string {
 		if unicode.IsSpace(r) || strings.ContainsRune("。、，,；;：:!！?？*`\"'“”‘’（）()[]【】", r) {
 			continue
 		}
-		b.WriteRune(r)
+		_, _ = b.WriteRune(r)
 	}
 	return b.String()
 }

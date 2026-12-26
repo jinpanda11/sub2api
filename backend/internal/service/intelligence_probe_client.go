@@ -202,7 +202,7 @@ func (c *IntelligenceProbeHTTPClient) consumeSSE(
 			ms := int(time.Since(start).Milliseconds())
 			result.FirstTokenMs = &ms
 		}
-		text.WriteString(chunk)
+		_, _ = text.WriteString(chunk)
 	}
 
 	for scanner.Scan() {
@@ -371,7 +371,7 @@ func parseIntelligenceNonStreamResponse(protocol string, payload []byte) (string
 			for _, raw := range content {
 				if block, ok := raw.(map[string]any); ok {
 					if text, ok := block["text"].(string); ok {
-						b.WriteString(text)
+						_, _ = b.WriteString(text)
 					}
 				}
 			}
@@ -381,7 +381,7 @@ func parseIntelligenceNonStreamResponse(protocol string, payload []byte) (string
 			if choice, ok := choices[0].(map[string]any); ok {
 				if msg, ok := choice["message"].(map[string]any); ok {
 					if text, ok := msg["content"].(string); ok {
-						b.WriteString(text)
+						_, _ = b.WriteString(text)
 					}
 				}
 			}

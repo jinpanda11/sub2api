@@ -112,7 +112,9 @@ func TestIntelligenceProbeHTTPClientErrors(t *testing.T) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
 			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"部分\"}}]}\n\n")
-			w.(http.Flusher).Flush()
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
 		}))
 		defer srv.Close()
 		result := NewIntelligenceProbeHTTPClient(srv.URL).RunProbe(context.Background(), "key", "gpt-6.3-astra", "openai", "题目", 5*time.Second, 0, intelligenceProbeMaxReasoningResponseBytes)
