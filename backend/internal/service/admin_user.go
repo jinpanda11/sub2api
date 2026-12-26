@@ -556,11 +556,35 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 		return nil, err
 	}
 
-	balanceDiff := change.New - change.Old
+	balanceDiff := roundTo(change.New-change.Old, 8)
 	if s.authCacheInvalidator != nil && balanceDiff != 0 {
 		s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
 	}
-	s.tryAccrueAffiliateRebateForAdminRecharge(ctx, userID, operation, balance)
+
+	// 余额调整记录先落库，返利/追回需要关联该记录 ID 以支持管理员扣减时 FIFO 追回与幂等。
+	var adjustmentID int64
+	if balanceDiff != 0 {
+		code, codeErr := GenerateRedeemCode()
+		if codeErr != nil {
+			logger.LegacyPrintf("service.admin", "failed to generate adjustment redeem code: %v", codeErr)
+		} else {
+			adjustmentRecord := &RedeemCode{
+				Code:   code,
+				Type:   AdjustmentTypeAdminBalance,
+				Value:  balanceDiff,
+				Status: StatusUsed,
+				UsedBy: &user.ID,
+				Notes:  notes,
+			}
+			now := time.Now()
+			adjustmentRecord.UsedAt = &now
+			if err := s.redeemCodeRepo.Create(ctx, adjustmentRecord); err != nil {
+				logger.LegacyPrintf("service.admin", "failed to create balance adjustment redeem code: %v", err)
+			} else {
+				adjustmentID = adjustmentRecord.ID
+			}
+		}
+	}
 
 	if s.billingCacheService != nil {
 		go func() {
@@ -572,48 +596,25 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 		}()
 	}
 
-	if balanceDiff != 0 {
-		code, err := GenerateRedeemCode()
+	if balanceDiff > 0 && operation == "add" && s.settingService != nil && s.affiliateService != nil && adjustmentID > 0 {
+		if s.settingService.IsAffiliateAdminRechargeEnabled(ctx) {
+			result, err := s.affiliateService.AccrueInviteRebateForAdminRecharge(ctx, userID, balanceDiff, adjustmentID)
+			if err != nil {
+				logger.LegacyPrintf("service.admin", "affiliate rebate failed for admin recharge: user_id=%d amount=%.8f err=%v", userID, balanceDiff, err)
+			} else if result.Total > 0 {
+				logger.LegacyPrintf("service.admin", "affiliate rebate accrued for admin recharge: user_id=%d amount=%.8f rebate=%.8f (level1=%.8f level2=%.8f)", userID, balanceDiff, result.Total, result.Level1, result.Level2)
+			}
+		}
+	} else if balanceDiff < 0 && s.affiliateService != nil && adjustmentID > 0 {
+		result, err := s.affiliateService.ClawbackInviteRebateForAdminDeduction(ctx, userID, -balanceDiff, adjustmentID)
 		if err != nil {
-			logger.LegacyPrintf("service.admin", "failed to generate adjustment redeem code: %v", err)
-			return user, nil
-		}
-
-		adjustmentRecord := &RedeemCode{
-			Code:   code,
-			Type:   AdjustmentTypeAdminBalance,
-			Value:  balanceDiff,
-			Status: StatusUsed,
-			UsedBy: &user.ID,
-			Notes:  notes,
-		}
-		now := time.Now()
-		adjustmentRecord.UsedAt = &now
-
-		if err := s.redeemCodeRepo.Create(ctx, adjustmentRecord); err != nil {
-			logger.LegacyPrintf("service.admin", "failed to create balance adjustment redeem code: %v", err)
+			logger.LegacyPrintf("service.admin", "affiliate clawback failed for admin deduction: user_id=%d amount=%.8f err=%v", userID, -balanceDiff, err)
+		} else if result.Total > 0 {
+			logger.LegacyPrintf("service.admin", "affiliate rebate clawed back for admin deduction: user_id=%d amount=%.8f clawback=%.8f (level1=%.8f level2=%.8f)", userID, -balanceDiff, result.Total, result.Level1, result.Level2)
 		}
 	}
 
 	return user, nil
-}
-
-func (s *adminServiceImpl) tryAccrueAffiliateRebateForAdminRecharge(ctx context.Context, userID int64, operation string, amount float64) {
-	if operation != "add" || amount <= 0 || s.settingService == nil || s.affiliateService == nil {
-		return
-	}
-	if !s.settingService.IsAffiliateAdminRechargeEnabled(ctx) {
-		return
-	}
-
-	rebate, err := s.affiliateService.AccrueInviteRebate(ctx, userID, amount)
-	if err != nil {
-		logger.LegacyPrintf("service.admin", "affiliate rebate failed for admin recharge: user_id=%d amount=%.8f err=%v", userID, amount, err)
-		return
-	}
-	if rebate > 0 {
-		logger.LegacyPrintf("service.admin", "affiliate rebate accrued for admin recharge: user_id=%d amount=%.8f rebate=%.8f", userID, amount, rebate)
-	}
 }
 
 func (s *adminServiceImpl) GetUserAPIKeys(ctx context.Context, userID int64, page, pageSize int, sortBy, sortOrder string) ([]APIKey, int64, error) {

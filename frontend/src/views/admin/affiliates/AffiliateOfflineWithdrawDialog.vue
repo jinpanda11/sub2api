@@ -72,6 +72,13 @@
           </span>
         </div>
         <p class="mt-1 text-xs text-gray-500 dark:text-dark-400">{{ t('admin.affiliates.withdraw.frozenHint') }}</p>
+        <template v-if="debtQuota > 0">
+          <div class="mt-2 flex items-center justify-between border-t border-gray-200 pt-2 text-sm dark:border-dark-700" data-test="withdraw-debt-quota">
+            <span class="text-amber-700 dark:text-amber-300">{{ t('admin.affiliates.withdraw.debtQuota') }}</span>
+            <span class="font-semibold text-amber-600 dark:text-amber-400">${{ formatPreciseAmount(debtQuota) }}</span>
+          </div>
+          <p class="mt-1 text-xs text-amber-600 dark:text-amber-400">{{ t('admin.affiliates.withdraw.debtHint') }}</p>
+        </template>
       </div>
 
       <div>
@@ -166,6 +173,7 @@ const userResults = ref<SimpleUser[]>([])
 const searched = ref(false)
 const selectedUser = ref<SimpleUser | null>(null)
 const availableQuota = ref(0)
+const debtQuota = ref(0)
 const overviewLoading = ref(false)
 const amount = ref<number | string>('')
 const submitting = ref(false)
@@ -249,9 +257,11 @@ async function loadAvailableQuota(userId: number) {
     const overview = await affiliatesAPI.getUserOverview(userId)
     if (seq !== overviewSeq) return
     availableQuota.value = Number(overview.available_quota || 0)
+    debtQuota.value = Number(overview.debt_quota || 0)
   } catch (error) {
     if (seq !== overviewSeq) return
     availableQuota.value = 0
+    debtQuota.value = 0
     // 从未产生过邀请返利的用户没有返利档案，概览接口返回 USER_NOT_FOUND，可提取额度即为 0。
     if (extractApiErrorCode(error) === 'USER_NOT_FOUND') return
     if (!outcomeUncertain.value) selectedUser.value = null
@@ -269,6 +279,7 @@ function selectUser(user: SimpleUser) {
   userResults.value = []
   searched.value = false
   availableQuota.value = 0
+  debtQuota.value = 0
   amount.value = ''
   void loadAvailableQuota(user.id)
 }
@@ -277,6 +288,7 @@ function clearUser() {
   overviewSeq++
   selectedUser.value = null
   availableQuota.value = 0
+  debtQuota.value = 0
   overviewLoading.value = false
   amount.value = ''
 }
@@ -294,6 +306,7 @@ function resetForm() {
   searched.value = false
   selectedUser.value = null
   availableQuota.value = 0
+  debtQuota.value = 0
   overviewLoading.value = false
   amount.value = ''
   submitting.value = false

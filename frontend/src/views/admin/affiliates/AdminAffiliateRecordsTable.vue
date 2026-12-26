@@ -82,8 +82,17 @@
             <OrderStatusBadge v-if="row.order_status" :status="row.order_status" />
             <span v-else class="text-sm text-gray-400 dark:text-dark-500">-</span>
           </template>
+          <template #cell-gross_rebate="{ row }">
+            <AmountText :value="row.gross_rebate ?? 0" />
+          </template>
+          <template #cell-clawed_back_rebate="{ row }">
+            <AmountText
+              :value="row.clawed_back_rebate ?? 0"
+              :tone="(row.clawed_back_rebate ?? 0) > 0 ? 'danger' : 'default'"
+            />
+          </template>
           <template #cell-total_rebate="{ row }">
-            <AmountText :value="row.total_rebate" />
+            <AmountText :value="row.total_rebate" tone="success" />
           </template>
           <template #cell-order_amount="{ row }">
             <NullableAmountText :value="row.order_amount" />
@@ -93,10 +102,31 @@
             <span v-else class="text-sm text-gray-900 dark:text-white">¥{{ formatAmount(row.pay_amount) }}</span>
           </template>
           <template #cell-rebate_amount="{ row }">
-            <AmountText :value="row.rebate_amount" strong />
+            <AmountText :value="row.rebate_amount" strong :tone="row.rebate_amount < 0 ? 'danger' : 'success'" />
+          </template>
+          <template #cell-rebate_level="{ row }">
+            <span :class="['badge whitespace-nowrap', row.rebate_level === 2 ? 'badge-purple' : 'badge-primary']">
+              {{ rebateLevelLabel(row.rebate_level) }}
+            </span>
+          </template>
+          <template #cell-via="{ row }">
+            <span v-if="row.via_user_id == null" class="text-sm text-gray-400 dark:text-dark-500">-</span>
+            <UserCell
+              v-else
+              :id="row.via_user_id"
+              :email="row.via_email"
+              :username="row.via_username"
+              :clickable="true"
+              @open="openUserOverview"
+            />
           </template>
           <template #cell-action="{ row }">
-            <span :class="['badge whitespace-nowrap', row.action === 'withdraw' ? 'badge-warning' : 'badge-primary']">
+            <template v-if="props.type === 'rebates'">
+              <span :class="['badge whitespace-nowrap', row.action === 'clawback' ? 'badge-danger' : 'badge-success']">
+                {{ rebateActionLabel(row.action) }}
+              </span>
+            </template>
+            <span v-else :class="['badge whitespace-nowrap', row.action === 'withdraw' ? 'badge-warning' : 'badge-primary']">
               {{ outflowTypeLabel(row.action) }}
             </span>
           </template>
@@ -159,9 +189,12 @@
           <OverviewStat :label="t('admin.affiliates.overview.affCode')" :value="selectedOverview.aff_code || '-'" mono />
           <OverviewStat :label="t('admin.affiliates.overview.rebateRate')" :value="formatPercent(selectedOverview.rebate_rate_percent)" />
           <OverviewStat :label="t('admin.affiliates.overview.invitedCount')" :value="String(selectedOverview.invited_count)" />
+          <OverviewStat :label="t('admin.affiliates.overview.level2InvitedCount')" :value="String(selectedOverview.level2_invited_count ?? 0)" />
           <OverviewStat :label="t('admin.affiliates.overview.rebatedInviteeCount')" :value="String(selectedOverview.rebated_invitee_count)" />
           <OverviewStat :label="t('admin.affiliates.overview.availableQuota')" :value="'$' + formatAmount(selectedOverview.available_quota)" />
+          <OverviewStat :label="t('admin.affiliates.overview.debtQuota')" :value="'$' + formatAmount(selectedOverview.debt_quota)" />
           <OverviewStat :label="t('admin.affiliates.overview.historyQuota')" :value="'$' + formatAmount(selectedOverview.history_quota)" />
+          <OverviewStat :label="t('admin.affiliates.overview.clawedBackQuota')" :value="'$' + formatAmount(selectedOverview.clawed_back_quota)" />
         </div>
       </div>
     </BaseDialog>
@@ -211,15 +244,20 @@ const columns = computed<Column[]>(() => {
       { key: 'inviter', label: t('admin.affiliates.records.inviter'), sortable: true },
       { key: 'invitee', label: t('admin.affiliates.records.invitee'), sortable: true },
       { key: 'aff_code', label: t('admin.affiliates.records.affCode'), sortable: true },
-      { key: 'total_rebate', label: t('admin.affiliates.records.totalRebate'), sortable: true },
+      { key: 'gross_rebate', label: t('admin.affiliates.records.grossRebate') },
+      { key: 'clawed_back_rebate', label: t('admin.affiliates.records.clawedBackRebate') },
+      { key: 'total_rebate', label: t('admin.affiliates.records.netRebate'), sortable: true },
       { key: 'created_at', label: t('admin.affiliates.records.invitedAt'), sortable: true },
     ]
   }
   if (props.type === 'rebates') {
     return [
+      { key: 'action', label: t('admin.affiliates.records.rebateAction') },
+      { key: 'rebate_level', label: t('admin.affiliates.records.rebateLevel') },
       { key: 'order', label: t('admin.affiliates.records.order'), sortable: true },
       { key: 'inviter', label: t('admin.affiliates.records.inviter'), sortable: true },
       { key: 'invitee', label: t('admin.affiliates.records.invitee'), sortable: true },
+      { key: 'via', label: t('admin.affiliates.records.viaInviter') },
       { key: 'order_amount', label: t('admin.affiliates.records.orderAmount'), sortable: true },
       { key: 'pay_amount', label: t('admin.affiliates.records.payAmount'), sortable: true },
       { key: 'rebate_amount', label: t('admin.affiliates.records.rebateAmount') },
@@ -344,6 +382,18 @@ function outflowTypeLabel(action: string | null | undefined): string {
     : t('admin.affiliates.outflowTypes.transfer')
 }
 
+function rebateActionLabel(action: string | null | undefined): string {
+  return action === 'clawback'
+    ? t('admin.affiliates.rebateActions.clawback')
+    : t('admin.affiliates.rebateActions.accrue')
+}
+
+function rebateLevelLabel(level: number | null | undefined): string {
+  return Number(level) === 2
+    ? t('admin.affiliates.rebateLevels.level2')
+    : t('admin.affiliates.rebateLevels.level1')
+}
+
 function formatAmount(value: number | null | undefined): string {
   return Number(value || 0).toFixed(2)
 }
@@ -399,13 +449,21 @@ const AmountText = defineComponent({
   props: {
     value: { type: Number, default: 0 },
     strong: { type: Boolean, default: false },
+    tone: { type: String as PropType<'default' | 'success' | 'danger'>, default: 'default' },
   },
   setup(amountProps) {
-    return () => h('span', {
-      class: amountProps.strong
-        ? 'text-sm font-semibold text-emerald-600 dark:text-emerald-400'
-        : 'text-sm text-gray-900 dark:text-white',
-    }, `$${formatAmount(amountProps.value)}`)
+    return () => {
+      const value = Number(amountProps.value || 0)
+      const negative = value < 0
+      const tone = negative ? 'danger' : amountProps.tone
+      const base = amountProps.strong ? 'text-sm font-semibold' : 'text-sm'
+      const color = tone === 'danger'
+        ? 'text-red-600 dark:text-red-400'
+        : tone === 'success'
+          ? 'text-emerald-600 dark:text-emerald-400'
+          : 'text-gray-900 dark:text-white'
+      return h('span', { class: `${base} ${color}` }, `${negative ? '-' : ''}$${formatAmount(Math.abs(value))}`)
+    }
   },
 })
 

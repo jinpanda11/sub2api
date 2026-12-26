@@ -148,9 +148,16 @@ func TestAffiliateRepository_AccrueQuota_ReusesOuterTransaction(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, bound, "invitee must bind to inviter")
 
-	applied, err := repo.AccrueQuota(txCtx, inviter.ID, invitee.ID, 3.5, 0, nil)
+	applied, err := repo.AccrueQuotas(txCtx, []service.AffiliateAccrualEntry{{
+		InviterID:     inviter.ID,
+		InviteeUserID: invitee.ID,
+		Amount:        3.5,
+		SourceType:    service.AffiliateSourceLegacy,
+		RebateLevel:   1,
+	}}, nil)
 	require.NoError(t, err)
-	require.True(t, applied, "AccrueQuota must report applied=true")
+	require.Len(t, applied, 1)
+	require.InDelta(t, 3.5, applied[0], 1e-9, "AccrueQuotas must report applied amount")
 
 	// Visible inside the outer tx.
 	innerQuota := querySingleFloat(t, txCtx, client,
@@ -777,9 +784,16 @@ func TestAffiliateRepository_ListAffiliateRebateRecords_IncludesNonOrderAccruals
 	invitee := mustCreateAffiliateWithdrawUser(t, client, "invitee")
 	mustSeedAffiliateQuota(t, txCtx, client, inviter.ID, 0, 0, 0)
 
-	applied, err := repo.AccrueQuota(txCtx, inviter.ID, invitee.ID, 2, 0, nil)
+	applied, err := repo.AccrueQuotas(txCtx, []service.AffiliateAccrualEntry{{
+		InviterID:     inviter.ID,
+		InviteeUserID: invitee.ID,
+		Amount:        2,
+		SourceType:    service.AffiliateSourceLegacy,
+		RebateLevel:   1,
+	}}, nil)
 	require.NoError(t, err)
-	require.True(t, applied)
+	require.Len(t, applied, 1)
+	require.InDelta(t, 2.0, applied[0], 1e-9)
 
 	records, total, err := repo.ListAffiliateRebateRecords(txCtx, service.AffiliateRecordFilter{
 		Search:   invitee.Email,

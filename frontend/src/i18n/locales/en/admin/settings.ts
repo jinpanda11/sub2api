@@ -103,6 +103,8 @@ export default {
           adminRechargeRebateHint: 'When enabled, balance added through User Management > Deposit generates affiliate rebates. Setting a balance or withdrawing funds does not.',
           rebateRate: 'Global Rebate Rate',
           rebateRateHint: 'Default percentage given back to the inviter on recharges (0-100, e.g. 10 = 10%).',
+          rebateRateLevel2: 'Level 2 Rebate Rate',
+          rebateRateLevel2Hint: 'Percentage given back to the level 2 inviter (invited by someone you invited) on their recharges (0-100, 0 = disabled). Keep the level 1 and level 2 rates combined at or below 100%.',
           freezeHours: 'Rebate Freeze Period (hours)',
           freezeHoursDesc: 'New rebates will be frozen for this period before becoming available for withdrawal. 0 = no freeze.',
           durationDays: 'Rebate Duration (days)',

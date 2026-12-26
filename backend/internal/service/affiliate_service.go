@@ -18,6 +18,7 @@ var (
 	ErrAffiliateCodeInvalid     = infraerrors.BadRequest("AFFILIATE_CODE_INVALID", "invalid affiliate code")
 	ErrAffiliateCodeTaken       = infraerrors.Conflict("AFFILIATE_CODE_TAKEN", "affiliate code already in use")
 	ErrAffiliateAlreadyBound    = infraerrors.Conflict("AFFILIATE_ALREADY_BOUND", "affiliate inviter already bound")
+	ErrAffiliateInviteCycle     = infraerrors.BadRequest("AFFILIATE_INVITE_CYCLE", "invite cycle is not allowed")
 	ErrAffiliateQuotaEmpty      = infraerrors.BadRequest("AFFILIATE_QUOTA_EMPTY", "no affiliate quota available to transfer")
 
 	ErrAffiliateQuotaInsufficient     = infraerrors.BadRequest("AFFILIATE_QUOTA_INSUFFICIENT", "insufficient available affiliate quota")
@@ -72,43 +73,96 @@ type AffiliateSummary struct {
 	AffQuota             float64   `json:"aff_quota"`
 	AffFrozenQuota       float64   `json:"aff_frozen_quota"`
 	AffHistoryQuota      float64   `json:"aff_history_quota"`
+	AffClawedBackQuota   float64   `json:"aff_clawed_back_quota"`
 	CreatedAt            time.Time `json:"created_at"`
 	UpdatedAt            time.Time `json:"updated_at"`
 }
 
 type AffiliateInvitee struct {
-	UserID      int64      `json:"user_id"`
-	Email       string     `json:"email"`
-	Username    string     `json:"username"`
-	CreatedAt   *time.Time `json:"created_at,omitempty"`
-	TotalRebate float64    `json:"total_rebate"`
+	UserID           int64      `json:"user_id"`
+	Email            string     `json:"email"`
+	Username         string     `json:"username"`
+	CreatedAt        *time.Time `json:"created_at,omitempty"`
+	GrossRebate      float64    `json:"gross_rebate"`
+	ClawedBackRebate float64    `json:"clawed_back_rebate"`
+	TotalRebate      float64    `json:"total_rebate"`
 }
 
 type AffiliateDetail struct {
-	UserID          int64   `json:"user_id"`
-	AffCode         string  `json:"aff_code"`
-	InviterID       *int64  `json:"inviter_id,omitempty"`
-	AffCount        int     `json:"aff_count"`
-	AffQuota        float64 `json:"aff_quota"`
-	AffFrozenQuota  float64 `json:"aff_frozen_quota"`
-	AffHistoryQuota float64 `json:"aff_history_quota"`
-	// EffectiveRebateRatePercent 是当前用户作为邀请人时实际生效的返利比例：
+	UserID             int64   `json:"user_id"`
+	AffCode            string  `json:"aff_code"`
+	InviterID          *int64  `json:"inviter_id,omitempty"`
+	AffCount           int     `json:"aff_count"`
+	AffLevel2Count     int     `json:"aff_level2_count"`
+	AffQuota           float64 `json:"aff_quota"`
+	AffDebtQuota       float64 `json:"aff_debt_quota"`
+	AffFrozenQuota     float64 `json:"aff_frozen_quota"`
+	AffHistoryQuota    float64 `json:"aff_history_quota"`
+	AffClawedBackQuota float64 `json:"aff_clawed_back_quota"`
+	// EffectiveRebateRatePercent 是当前用户作为邀请人时实际生效的一级返利比例：
 	// 优先用户自己的专属比例（aff_rebate_rate_percent），否则回退到全局比例。
 	// 用于在用户的 /affiliate 页面直观展示「分享后能拿到多少」。
-	EffectiveRebateRatePercent float64            `json:"effective_rebate_rate_percent"`
-	Invitees                   []AffiliateInvitee `json:"invitees"`
+	EffectiveRebateRatePercent       float64            `json:"effective_rebate_rate_percent"`
+	EffectiveRebateRateLevel2Percent float64            `json:"effective_rebate_rate_level2_percent"`
+	Invitees                         []AffiliateInvitee `json:"invitees"`
+	Level2Invitees                   []AffiliateInvitee `json:"level2_invitees"`
+}
+
+const (
+	AffiliateSourcePaymentOrder = "payment_order"
+	AffiliateSourceRedeemCode   = "redeem_code"
+	AffiliateSourceAdminBalance = "admin_balance"
+	AffiliateSourceLegacy       = "legacy"
+)
+
+// AffiliateAccrualEntry 描述一笔待入账的返利流水（一级或二级）。
+type AffiliateAccrualEntry struct {
+	InviterID     int64
+	InviteeUserID int64
+	Amount        float64
+	FreezeHours   int
+	SourceOrderID *int64
+	SourceType    string
+	SourceRefID   *int64
+	RebateLevel   int
+	ViaUserID     *int64
+	// PerInviteeCap > 0 时，仓储在同一事务内按净累计返利原子截断本次入账金额。
+	PerInviteeCap float64
+}
+
+// AffiliateAdminRechargeLot 记录一次管理员充值产生的返利批次，用于后续管理员扣减余额时按 FIFO 追回。
+type AffiliateAdminRechargeLot struct {
+	UserID       int64
+	AdjustmentID int64
+	Amount       float64
+}
+
+type AffiliateAccrualResult struct {
+	Level1 float64 `json:"level1"`
+	Level2 float64 `json:"level2"`
+	Total  float64 `json:"total"`
+}
+
+type AffiliateClawbackResult struct {
+	Level1 float64 `json:"level1"`
+	Level2 float64 `json:"level2"`
+	Total  float64 `json:"total"`
 }
 
 type AffiliateRepository interface {
 	EnsureUserAffiliate(ctx context.Context, userID int64) (*AffiliateSummary, error)
 	GetAffiliateByCode(ctx context.Context, code string) (*AffiliateSummary, error)
 	BindInviter(ctx context.Context, userID, inviterID int64) (bool, error)
-	AccrueQuota(ctx context.Context, inviterID, inviteeUserID int64, amount float64, freezeHours int, sourceOrderID *int64) (bool, error)
+	AccrueQuotas(ctx context.Context, entries []AffiliateAccrualEntry, adminLot *AffiliateAdminRechargeLot) ([]float64, error)
 	GetAccruedRebateFromInvitee(ctx context.Context, inviterID, inviteeUserID int64) (float64, error)
+	ClawbackForOrder(ctx context.Context, orderID int64, refundAmount, orderAmount float64) (*AffiliateClawbackResult, error)
+	ClawbackForAdminDeduction(ctx context.Context, userID int64, deductAmount float64, adjustmentID int64) (*AffiliateClawbackResult, error)
 	ThawFrozenQuota(ctx context.Context, userID int64) (float64, error)
 	TransferQuotaToBalance(ctx context.Context, userID int64) (float64, float64, error)
 	WithdrawQuota(ctx context.Context, userID int64, amount float64, operationID string) (*AffiliateWithdrawResult, error)
 	ListInvitees(ctx context.Context, inviterID int64, limit int) ([]AffiliateInvitee, error)
+	ListLevel2Invitees(ctx context.Context, inviterID int64, limit int) ([]AffiliateInvitee, error)
+	CountLevel2Invitees(ctx context.Context, inviterID int64) (int, error)
 
 	// 管理端：用户级专属配置
 	UpdateUserAffCode(ctx context.Context, userID int64, newCode string) error
@@ -151,15 +205,17 @@ type AffiliateRecordFilter struct {
 }
 
 type AffiliateInviteRecord struct {
-	InviterID       int64     `json:"inviter_id"`
-	InviterEmail    string    `json:"inviter_email"`
-	InviterUsername string    `json:"inviter_username"`
-	InviteeID       int64     `json:"invitee_id"`
-	InviteeEmail    string    `json:"invitee_email"`
-	InviteeUsername string    `json:"invitee_username"`
-	AffCode         string    `json:"aff_code"`
-	TotalRebate     float64   `json:"total_rebate"`
-	CreatedAt       time.Time `json:"created_at"`
+	InviterID        int64     `json:"inviter_id"`
+	InviterEmail     string    `json:"inviter_email"`
+	InviterUsername  string    `json:"inviter_username"`
+	InviteeID        int64     `json:"invitee_id"`
+	InviteeEmail     string    `json:"invitee_email"`
+	InviteeUsername  string    `json:"invitee_username"`
+	AffCode          string    `json:"aff_code"`
+	GrossRebate      float64   `json:"gross_rebate"`
+	ClawedBackRebate float64   `json:"clawed_back_rebate"`
+	TotalRebate      float64   `json:"total_rebate"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 // AffiliateRebateRecord 是一笔返利入账流水。非订单来源（兑换码、管理员充值）
@@ -168,6 +224,11 @@ type AffiliateInviteRecord struct {
 type AffiliateRebateRecord struct {
 	OrderID         *int64    `json:"order_id"`
 	OutTradeNo      string    `json:"out_trade_no"`
+	Action          string    `json:"action"`
+	RebateLevel     int       `json:"rebate_level"`
+	ViaUserID       *int64    `json:"via_user_id"`
+	ViaEmail        string    `json:"via_email"`
+	ViaUsername     string    `json:"via_username"`
 	InviterID       int64     `json:"inviter_id"`
 	InviterEmail    string    `json:"inviter_email"`
 	InviterUsername string    `json:"inviter_username"`
@@ -223,9 +284,12 @@ type AffiliateUserOverview struct {
 	RebateRatePercent   float64 `json:"rebate_rate_percent"`
 	RebateRateCustom    bool    `json:"-"`
 	InvitedCount        int     `json:"invited_count"`
+	Level2InvitedCount  int     `json:"level2_invited_count"`
 	RebatedInviteeCount int     `json:"rebated_invitee_count"`
 	AvailableQuota      float64 `json:"available_quota"`
+	DebtQuota           float64 `json:"debt_quota"`
 	HistoryQuota        float64 `json:"history_quota"`
+	ClawedBackQuota     float64 `json:"clawed_back_quota"`
 }
 
 type AffiliateService struct {
@@ -277,16 +341,37 @@ func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64)
 	if err != nil {
 		return nil, err
 	}
+	level2Invitees, err := s.listLevel2Invitees(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	level2Count, err := s.repo.CountLevel2Invitees(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	availableQuota := summary.AffQuota
+	debtQuota := 0.0
+	if availableQuota < 0 {
+		debtQuota = roundTo(-availableQuota, 8)
+		availableQuota = 0
+	} else {
+		availableQuota = roundTo(availableQuota, 8)
+	}
 	return &AffiliateDetail{
-		UserID:                     summary.UserID,
-		AffCode:                    summary.AffCode,
-		InviterID:                  summary.InviterID,
-		AffCount:                   summary.AffCount,
-		AffQuota:                   summary.AffQuota,
-		AffFrozenQuota:             summary.AffFrozenQuota,
-		AffHistoryQuota:            summary.AffHistoryQuota,
-		EffectiveRebateRatePercent: s.resolveRebateRatePercent(ctx, summary),
-		Invitees:                   invitees,
+		UserID:                           summary.UserID,
+		AffCode:                          summary.AffCode,
+		InviterID:                        summary.InviterID,
+		AffCount:                         summary.AffCount,
+		AffLevel2Count:                   level2Count,
+		AffQuota:                         availableQuota,
+		AffDebtQuota:                     debtQuota,
+		AffFrozenQuota:                   summary.AffFrozenQuota,
+		AffHistoryQuota:                  summary.AffHistoryQuota,
+		AffClawedBackQuota:               summary.AffClawedBackQuota,
+		EffectiveRebateRatePercent:       s.resolveRebateRatePercent(ctx, summary),
+		EffectiveRebateRateLevel2Percent: s.resolveLevel2RatePercent(ctx),
+		Invitees:                         invitees,
+		Level2Invitees:                   level2Invitees,
 	}, nil
 }
 
@@ -335,79 +420,222 @@ func (s *AffiliateService) BindInviterByCode(ctx context.Context, userID int64, 
 	return nil
 }
 
+// AccrueInviteRebate 是历史兼容入口：按 legacy 来源入账，返回总返利金额。
+// 新业务应使用带来源的 AccrueInviteRebateForOrder / ForRedeem / ForAdminRecharge。
 func (s *AffiliateService) AccrueInviteRebate(ctx context.Context, inviteeUserID int64, baseRechargeAmount float64) (float64, error) {
-	return s.AccrueInviteRebateForOrder(ctx, inviteeUserID, baseRechargeAmount, nil)
+	result, err := s.accrueInviteRebates(ctx, inviteeUserID, baseRechargeAmount, AffiliateSourceLegacy, nil, nil, nil)
+	return result.Total, err
 }
 
-func (s *AffiliateService) AccrueInviteRebateForOrder(ctx context.Context, inviteeUserID int64, baseRechargeAmount float64, sourceOrderID *int64) (float64, error) {
+func (s *AffiliateService) AccrueInviteRebateForOrder(ctx context.Context, inviteeUserID int64, baseRechargeAmount float64, sourceOrderID *int64) (AffiliateAccrualResult, error) {
+	return s.accrueInviteRebates(ctx, inviteeUserID, baseRechargeAmount, AffiliateSourcePaymentOrder, sourceOrderID, nil, nil)
+}
+
+func (s *AffiliateService) AccrueInviteRebateForRedeem(ctx context.Context, inviteeUserID int64, baseRechargeAmount float64, redeemCodeID *int64) (AffiliateAccrualResult, error) {
+	return s.accrueInviteRebates(ctx, inviteeUserID, baseRechargeAmount, AffiliateSourceRedeemCode, nil, redeemCodeID, nil)
+}
+
+func (s *AffiliateService) AccrueInviteRebateForAdminRecharge(ctx context.Context, inviteeUserID int64, baseRechargeAmount float64, adjustmentID int64) (AffiliateAccrualResult, error) {
+	var result AffiliateAccrualResult
+	if adjustmentID <= 0 {
+		// 没有管理员调整记录 ID 就无法建立可追回的批次，宁可不发返利也不留下不可追踪的返利。
+		return result, nil
+	}
+	ref := adjustmentID
+	lot := &AffiliateAdminRechargeLot{UserID: inviteeUserID, AdjustmentID: adjustmentID, Amount: baseRechargeAmount}
+	return s.accrueInviteRebates(ctx, inviteeUserID, baseRechargeAmount, AffiliateSourceAdminBalance, nil, &ref, lot)
+}
+
+func (s *AffiliateService) accrueInviteRebates(
+	ctx context.Context,
+	inviteeUserID int64,
+	baseRechargeAmount float64,
+	sourceType string,
+	sourceOrderID, sourceRefID *int64,
+	adminLot *AffiliateAdminRechargeLot,
+) (AffiliateAccrualResult, error) {
+	var result AffiliateAccrualResult
 	if s == nil || s.repo == nil {
-		return 0, nil
+		return result, nil
 	}
 	if inviteeUserID <= 0 || baseRechargeAmount <= 0 || math.IsNaN(baseRechargeAmount) || math.IsInf(baseRechargeAmount, 0) {
-		return 0, nil
+		return result, nil
 	}
 	// 总开关关闭时，新充值不再产生返利
 	if !s.IsEnabled(ctx) {
-		return 0, nil
+		return result, nil
+	}
+	if sourceType == "" {
+		sourceType = AffiliateSourceLegacy
 	}
 
 	inviteeSummary, err := s.repo.EnsureUserAffiliate(ctx, inviteeUserID)
 	if err != nil {
-		return 0, err
+		return result, err
 	}
 	if inviteeSummary.InviterID == nil || *inviteeSummary.InviterID <= 0 {
-		return 0, nil
+		return result, nil
 	}
+	inviterID := *inviteeSummary.InviterID
 
-	// 加载邀请人 profile，优先使用专属比例（覆盖全局）
-	inviterSummary, err := s.repo.EnsureUserAffiliate(ctx, *inviteeSummary.InviterID)
+	// 加载一级邀请人 profile，优先使用专属比例（覆盖全局）
+	inviterSummary, err := s.repo.EnsureUserAffiliate(ctx, inviterID)
 	if err != nil {
-		return 0, err
+		return result, err
 	}
-	// 有效期检查：超过返利有效期后不再产生返利
+	// 有效期检查：超过返利有效期后不再产生返利（一级、二级都基于充值用户的档案时间）
 	if s.settingService != nil {
 		if durationDays := s.settingService.GetAffiliateRebateDurationDays(ctx); durationDays > 0 {
 			if time.Now().After(inviteeSummary.CreatedAt.AddDate(0, 0, durationDays)) {
-				return 0, nil
-			}
-		}
-	}
-
-	rebateRatePercent := s.resolveRebateRatePercent(ctx, inviterSummary)
-	rebate := roundTo(baseRechargeAmount*(rebateRatePercent/100), 8)
-	if rebate <= 0 {
-		return 0, nil
-	}
-
-	// 单人上限检查：精确截断到剩余额度
-	if s.settingService != nil {
-		if perInviteeCap := s.settingService.GetAffiliateRebatePerInviteeCap(ctx); perInviteeCap > 0 {
-			existing, err := s.repo.GetAccruedRebateFromInvitee(ctx, *inviteeSummary.InviterID, inviteeUserID)
-			if err != nil {
-				return 0, err
-			}
-			if existing >= perInviteeCap {
-				return 0, nil
-			}
-			if remaining := perInviteeCap - existing; rebate > remaining {
-				rebate = roundTo(remaining, 8)
+				return result, nil
 			}
 		}
 	}
 
 	var freezeHours int
+	var perInviteeCap float64
 	if s.settingService != nil {
 		freezeHours = s.settingService.GetAffiliateRebateFreezeHours(ctx)
+		perInviteeCap = s.settingService.GetAffiliateRebatePerInviteeCap(ctx)
 	}
 
-	applied, err := s.repo.AccrueQuota(ctx, *inviteeSummary.InviterID, inviteeUserID, rebate, freezeHours, sourceOrderID)
+	entries := make([]AffiliateAccrualEntry, 0, 2)
+
+	// 一级返利
+	rate1 := s.resolveRebateRatePercent(ctx, inviterSummary)
+	rebate1 := roundTo(baseRechargeAmount*(rate1/100), 8)
+	rebate1, err = s.truncateAffiliateRebateByCap(ctx, inviterID, inviteeUserID, rebate1, perInviteeCap)
+	if err != nil {
+		return result, err
+	}
+	if rebate1 > 0 {
+		entries = append(entries, AffiliateAccrualEntry{
+			InviterID:     inviterID,
+			InviteeUserID: inviteeUserID,
+			Amount:        rebate1,
+			FreezeHours:   freezeHours,
+			SourceOrderID: sourceOrderID,
+			SourceType:    sourceType,
+			SourceRefID:   sourceRefID,
+			RebateLevel:   1,
+			PerInviteeCap: perInviteeCap,
+		})
+	}
+
+	// 二级返利：X -> P -> G，只到两跳；防自返/重复
+	if rate2 := s.resolveLevel2RatePercent(ctx); rate2 > 0 && inviterSummary.InviterID != nil {
+		grandInviterID := *inviterSummary.InviterID
+		if grandInviterID > 0 && grandInviterID != inviteeUserID && grandInviterID != inviterID {
+			if _, err := s.repo.EnsureUserAffiliate(ctx, grandInviterID); err != nil {
+				return result, err
+			}
+			rebate2 := roundTo(baseRechargeAmount*(rate2/100), 8)
+			rebate2, err = s.truncateAffiliateRebateByCap(ctx, grandInviterID, inviteeUserID, rebate2, perInviteeCap)
+			if err != nil {
+				return result, err
+			}
+			if rebate2 > 0 {
+				via := inviterID
+				entries = append(entries, AffiliateAccrualEntry{
+					InviterID:     grandInviterID,
+					InviteeUserID: inviteeUserID,
+					Amount:        rebate2,
+					FreezeHours:   freezeHours,
+					SourceOrderID: sourceOrderID,
+					SourceType:    sourceType,
+					SourceRefID:   sourceRefID,
+					RebateLevel:   2,
+					ViaUserID:     &via,
+					PerInviteeCap: perInviteeCap,
+				})
+			}
+		}
+	}
+
+	if len(entries) == 0 {
+		return result, nil
+	}
+	appliedAmounts, err := s.repo.AccrueQuotas(ctx, entries, adminLot)
+	if err != nil {
+		return result, err
+	}
+	for i, entry := range entries {
+		if i < len(appliedAmounts) && appliedAmounts[i] > 0 {
+			if entry.RebateLevel == 2 {
+				result.Level2 += appliedAmounts[i]
+			} else {
+				result.Level1 += appliedAmounts[i]
+			}
+		}
+	}
+	result.Level1 = roundTo(result.Level1, 8)
+	result.Level2 = roundTo(result.Level2, 8)
+	result.Total = roundTo(result.Level1+result.Level2, 8)
+	return result, nil
+}
+
+// truncateAffiliateRebateByCap 按「返利获得人 + 充值来源用户」的净累计返利截断本次返利。
+func (s *AffiliateService) truncateAffiliateRebateByCap(ctx context.Context, inviterID, inviteeUserID int64, rebate, perInviteeCap float64) (float64, error) {
+	if rebate <= 0 {
+		return 0, nil
+	}
+	if perInviteeCap <= 0 {
+		return rebate, nil
+	}
+	existing, err := s.repo.GetAccruedRebateFromInvitee(ctx, inviterID, inviteeUserID)
 	if err != nil {
 		return 0, err
 	}
-	if !applied {
+	if existing >= perInviteeCap {
 		return 0, nil
 	}
+	if remaining := perInviteeCap - existing; rebate > remaining {
+		rebate = roundTo(remaining, 8)
+	}
 	return rebate, nil
+}
+
+// ClawbackInviteRebateForOrder 在支付订单退款成功终态追回该订单实际入账的一级/二级返利。
+func (s *AffiliateService) ClawbackInviteRebateForOrder(ctx context.Context, orderID int64, refundAmount, orderAmount float64) (AffiliateClawbackResult, error) {
+	var result AffiliateClawbackResult
+	if s == nil || s.repo == nil {
+		return result, infraerrors.ServiceUnavailable("SERVICE_UNAVAILABLE", "affiliate service unavailable")
+	}
+	if orderID <= 0 || refundAmount <= 0 || orderAmount <= 0 ||
+		math.IsNaN(refundAmount) || math.IsInf(refundAmount, 0) ||
+		math.IsNaN(orderAmount) || math.IsInf(orderAmount, 0) {
+		return result, nil
+	}
+	if refundAmount > orderAmount {
+		refundAmount = orderAmount
+	}
+	res, err := s.repo.ClawbackForOrder(ctx, orderID, refundAmount, orderAmount)
+	if err != nil {
+		return result, err
+	}
+	if res != nil {
+		result = *res
+	}
+	return result, nil
+}
+
+// ClawbackInviteRebateForAdminDeduction 在管理员扣减用户余额时按 FIFO 追回升级后管理员充值产生的返利。
+func (s *AffiliateService) ClawbackInviteRebateForAdminDeduction(ctx context.Context, userID int64, deductAmount float64, adjustmentID int64) (AffiliateClawbackResult, error) {
+	var result AffiliateClawbackResult
+	if s == nil || s.repo == nil {
+		return result, infraerrors.ServiceUnavailable("SERVICE_UNAVAILABLE", "affiliate service unavailable")
+	}
+	if userID <= 0 || adjustmentID <= 0 || deductAmount <= 0 || math.IsNaN(deductAmount) || math.IsInf(deductAmount, 0) {
+		return result, nil
+	}
+	res, err := s.repo.ClawbackForAdminDeduction(ctx, userID, deductAmount, adjustmentID)
+	if err != nil {
+		return result, err
+	}
+	if res != nil {
+		result = *res
+	}
+	return result, nil
 }
 
 // resolveRebateRatePercent returns the inviter's exclusive rate when set,
@@ -421,6 +649,14 @@ func (s *AffiliateService) resolveRebateRatePercent(ctx context.Context, inviter
 		return clampAffiliateRebateRate(v)
 	}
 	return s.globalRebateRatePercent(ctx)
+}
+
+// resolveLevel2RatePercent returns the global level-2 rebate rate (0 = disabled).
+func (s *AffiliateService) resolveLevel2RatePercent(ctx context.Context) float64 {
+	if s == nil || s.settingService == nil {
+		return AffiliateRebateRateLevel2Default
+	}
+	return s.settingService.GetAffiliateRebateRateLevel2Percent(ctx)
 }
 
 // globalRebateRatePercent reads the system-wide rebate rate via SettingService,
@@ -452,6 +688,20 @@ func (s *AffiliateService) listInvitees(ctx context.Context, inviterID int64) ([
 		return nil, infraerrors.ServiceUnavailable("SERVICE_UNAVAILABLE", "affiliate service unavailable")
 	}
 	invitees, err := s.repo.ListInvitees(ctx, inviterID, affiliateInviteesLimit)
+	if err != nil {
+		return nil, err
+	}
+	for i := range invitees {
+		invitees[i].Email = maskEmail(invitees[i].Email)
+	}
+	return invitees, nil
+}
+
+func (s *AffiliateService) listLevel2Invitees(ctx context.Context, inviterID int64) ([]AffiliateInvitee, error) {
+	if s == nil || s.repo == nil {
+		return nil, infraerrors.ServiceUnavailable("SERVICE_UNAVAILABLE", "affiliate service unavailable")
+	}
+	invitees, err := s.repo.ListLevel2Invitees(ctx, inviterID, affiliateInviteesLimit)
 	if err != nil {
 		return nil, err
 	}

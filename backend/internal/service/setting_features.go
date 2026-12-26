@@ -128,6 +128,26 @@ func (s *SettingService) GetAffiliateRebateRatePercent(ctx context.Context) floa
 	return clampAffiliateRebateRate(rate)
 }
 
+// GetAffiliateRebateRateLevel2Percent 读取并 clamp 全局二级返利比例。
+// 缺失/解析失败/越界时返回 0（二级返利默认关闭）。
+func (s *SettingService) GetAffiliateRebateRateLevel2Percent(ctx context.Context) float64 {
+	raw, err := s.settingRepo.GetValue(ctx, SettingKeyAffiliateRebateRateLevel2)
+	if err != nil {
+		return AffiliateRebateRateLevel2Default
+	}
+	rate, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil {
+		return AffiliateRebateRateLevel2Default
+	}
+	rate = clampAffiliateRebateRateLevel2(rate)
+	// 联合校验一级 + 二级不超过 100%（防止直改库或异常数据导致总返利超限）。
+	rate1 := s.GetAffiliateRebateRatePercent(ctx)
+	if rate1+rate > AffiliateRebateRateMax {
+		rate = math.Max(AffiliateRebateRateMin, AffiliateRebateRateMax-rate1)
+	}
+	return rate
+}
+
 // GetAffiliateRebateFreezeHours 返回返利冻结期（小时）。
 // 返回 0 表示不冻结（向后兼容）。
 func (s *SettingService) GetAffiliateRebateFreezeHours(ctx context.Context) int {
