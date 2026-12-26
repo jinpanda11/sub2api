@@ -52,6 +52,10 @@ func (s *balanceRedeemRepoStub) Create(ctx context.Context, code *RedeemCode) er
 		return nil
 	}
 	clone := *code
+	if clone.ID == 0 {
+		clone.ID = int64(len(s.created) + 1)
+	}
+	code.ID = clone.ID
 	s.created = append(s.created, &clone)
 	return nil
 }
@@ -63,19 +67,34 @@ type authCacheInvalidatorStub struct {
 }
 
 type adminRechargeAffiliateAccruerStub struct {
-	calls  []adminRechargeAffiliateAccrual
-	rebate float64
-	err    error
+	calls          []adminRechargeAffiliateAccrual
+	clawbackCalls  []adminRechargeAffiliateClawback
+	rebate         float64
+	clawbackAmount float64
+	err            error
+	clawbackErr    error
 }
 
 type adminRechargeAffiliateAccrual struct {
-	userID int64
-	amount float64
+	userID       int64
+	amount       float64
+	adjustmentID int64
 }
 
-func (s *adminRechargeAffiliateAccruerStub) AccrueInviteRebate(_ context.Context, userID int64, amount float64) (float64, error) {
-	s.calls = append(s.calls, adminRechargeAffiliateAccrual{userID: userID, amount: amount})
-	return s.rebate, s.err
+type adminRechargeAffiliateClawback struct {
+	userID       int64
+	deductAmount float64
+	adjustmentID int64
+}
+
+func (s *adminRechargeAffiliateAccruerStub) AccrueInviteRebateForAdminRecharge(_ context.Context, userID int64, amount float64, adjustmentID int64) (AffiliateAccrualResult, error) {
+	s.calls = append(s.calls, adminRechargeAffiliateAccrual{userID: userID, amount: amount, adjustmentID: adjustmentID})
+	return AffiliateAccrualResult{Total: s.rebate}, s.err
+}
+
+func (s *adminRechargeAffiliateAccruerStub) ClawbackInviteRebateForAdminDeduction(_ context.Context, userID int64, deductAmount float64, adjustmentID int64) (AffiliateClawbackResult, error) {
+	s.clawbackCalls = append(s.clawbackCalls, adminRechargeAffiliateClawback{userID: userID, deductAmount: deductAmount, adjustmentID: adjustmentID})
+	return AffiliateClawbackResult{Total: s.clawbackAmount}, s.clawbackErr
 }
 
 func adminRechargeSettingService(enabled bool) *SettingService {
@@ -191,11 +210,12 @@ func TestAdminService_UpdateUserBalance_NoChangeNoInvalidate(t *testing.T) {
 
 func TestAdminService_UpdateUserBalance_AdminRechargeAffiliateRebate(t *testing.T) {
 	tests := []struct {
-		name      string
-		enabled   bool
-		operation string
-		amount    float64
-		wantCalls []adminRechargeAffiliateAccrual
+		name              string
+		enabled           bool
+		operation         string
+		amount            float64
+		wantCalls         []adminRechargeAffiliateAccrual
+		wantClawbackCalls []adminRechargeAffiliateClawback
 	}{
 		{
 			name:      "disabled by default",
@@ -207,7 +227,7 @@ func TestAdminService_UpdateUserBalance_AdminRechargeAffiliateRebate(t *testing.
 			enabled:   true,
 			operation: "add",
 			amount:    0.1,
-			wantCalls: []adminRechargeAffiliateAccrual{{userID: 7, amount: 0.1}},
+			wantCalls: []adminRechargeAffiliateAccrual{{userID: 7, amount: 0.1, adjustmentID: 1}},
 		},
 		{
 			name:      "enabled set increase",
@@ -216,10 +236,18 @@ func TestAdminService_UpdateUserBalance_AdminRechargeAffiliateRebate(t *testing.
 			amount:    15,
 		},
 		{
-			name:      "enabled subtract",
-			enabled:   true,
-			operation: "subtract",
-			amount:    5,
+			name:              "enabled subtract",
+			enabled:           true,
+			operation:         "subtract",
+			amount:            5,
+			wantClawbackCalls: []adminRechargeAffiliateClawback{{userID: 7, deductAmount: 5, adjustmentID: 1}},
+		},
+		{
+			name:              "enabled set decrease",
+			enabled:           true,
+			operation:         "set",
+			amount:            4,
+			wantClawbackCalls: []adminRechargeAffiliateClawback{{userID: 7, deductAmount: 6, adjustmentID: 1}},
 		},
 	}
 
@@ -239,6 +267,7 @@ func TestAdminService_UpdateUserBalance_AdminRechargeAffiliateRebate(t *testing.
 			_, err := svc.UpdateUserBalance(context.Background(), 7, tt.amount, tt.operation, "")
 			require.NoError(t, err)
 			require.Equal(t, tt.wantCalls, affiliate.calls)
+			require.Equal(t, tt.wantClawbackCalls, affiliate.clawbackCalls)
 		})
 	}
 }
@@ -258,6 +287,6 @@ func TestAdminService_UpdateUserBalance_AffiliateFailureDoesNotRollbackRecharge(
 	user, err := svc.UpdateUserBalance(context.Background(), 7, 5, "add", "")
 	require.NoError(t, err)
 	require.Equal(t, 15.0, user.Balance)
-	require.Equal(t, []adminRechargeAffiliateAccrual{{userID: 7, amount: 5}}, affiliate.calls)
+	require.Equal(t, []adminRechargeAffiliateAccrual{{userID: 7, amount: 5, adjustmentID: 1}}, affiliate.calls)
 	require.Len(t, redeemRepo.created, 1)
 }

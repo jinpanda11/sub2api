@@ -788,13 +788,20 @@ export default {
     loadFailed: 'Failed to load affiliate data',
     transferFailed: 'Failed to transfer affiliate quota',
     stats: {
-      rebateRate: 'My Rebate Rate',
-      rebateRateHint: 'What you earn each time an invitee recharges',
-      invitedUsers: 'Invited Users',
+      rebateRateLevel1: 'Level 1 Rebate Rate',
+      rebateRateLevel1Hint: 'What you earn each time a directly invited user recharges',
+      rebateRateLevel2: 'Level 2 Rebate Rate',
+      rebateRateLevel2Hint: 'What you earn when users you invited invite others who recharge',
+      invitedUsersLevel1: 'Level 1 Invited Users',
+      invitedUsersLevel2: 'Level 2 Invited Users',
       availableQuota: 'Available Rebate Quota',
       frozenQuota: 'Frozen',
       frozenQuotaHint: 'Recently earned rebates pending release',
-      totalQuota: 'Historical Rebate Quota'
+      totalQuota: 'Total Rebates',
+      clawedBackQuota: 'Clawed Back',
+      netQuota: 'Net Rebates',
+      debtQuota: 'Debt to Offset',
+      debtQuotaHint: 'Future rebates will offset this debt first'
     },
     transfer: {
       title: 'Transfer Rebate Quota',
@@ -802,24 +809,32 @@ export default {
       button: 'Transfer to Balance',
       transferring: 'Transferring...',
       empty: 'No available rebate quota',
+      debtHint: 'You have {amount} in debt to offset; remaining rebates can be transferred only after it is settled',
       success: '{amount} has been transferred to your balance'
     },
     invitees: {
       title: 'Invited Users',
+      level1Title: 'Level 1 Invites',
+      level2Title: 'Level 2 Invites',
       empty: 'No invited users yet',
       columns: {
         email: 'Email',
         username: 'Username',
-        rebate: 'Rebate',
+        grossRebate: 'Total Rebate',
+        clawedBack: 'Clawed Back',
+        netRebate: 'Net Rebate',
         joinedAt: 'Joined At'
       }
     },
     tips: {
       title: 'How It Works',
       line1: 'Share your affiliate code or invite link with new users.',
-      line2: 'When invitees recharge, you receive {rate} of the recharge as rebate quota.',
-      line3: 'Transfer rebate quota to balance at any time.',
-      line4: 'Newly earned rebates may have a waiting period before they can be transferred.'
+      line2: 'When invitees recharge, you receive {rate} of the recharge as level 1 rebate quota.',
+      line3: 'When users you invited invite others who recharge, you receive {rate} as level 2 rebate quota.',
+      line4: 'Transfer rebate quota to balance at any time.',
+      line5: 'Newly earned rebates may have a waiting period before they can be transferred.',
+      line6: 'If an invitee receives a refund or an admin deducts their balance, the corresponding rebate is clawed back from your rebate quota. Any shortfall becomes debt to offset, which future rebates settle first.',
+      line7: 'You have {amount} in debt to offset; remaining rebates can be transferred only after it is settled.'
     }
   },
 

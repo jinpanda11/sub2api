@@ -95,6 +95,11 @@ describe('AdminAffiliateRecordsTable', () => {
         order_amount: null,
         pay_amount: null,
         rebate_amount: 2,
+        action: 'accrue',
+        rebate_level: 1,
+        via_user_id: null,
+        via_email: '',
+        via_username: '',
         payment_type: '',
         order_status: '',
         created_at: '2026-09-17T08:00:00Z',
@@ -110,8 +115,76 @@ describe('AdminAffiliateRecordsTable', () => {
     expect(row.get('[data-test="cell-pay_amount"]').text()).toBe('-')
     expect(row.get('[data-test="cell-payment_type"]').text()).toBe('-')
     expect(row.get('[data-test="cell-order_status"]').text()).toBe('-')
+    expect(row.get('[data-test="cell-action"]').text()).toBe('admin.affiliates.rebateActions.accrue')
+    expect(row.get('[data-test="cell-rebate_level"]').text()).toBe('admin.affiliates.rebateLevels.level1')
+    expect(row.get('[data-test="cell-via"]').text()).toBe('-')
     expect(row.get('[data-test="cell-rebate_amount"]').text()).toBe('$2.00')
     expect(wrapper.find('[data-test="affiliate-withdraw-open"]').exists()).toBe(false)
+  })
+
+  it('renders level 2 clawback rebates with signed amount and via inviter', async () => {
+    listRebateRecords.mockResolvedValue(page([
+      {
+        order_id: 99,
+        out_trade_no: 'ORDER99',
+        inviter_id: 1,
+        inviter_email: 'grandparent@example.com',
+        inviter_username: 'grandparent',
+        invitee_id: 3,
+        invitee_email: 'invitee@example.com',
+        invitee_username: 'invitee',
+        order_amount: 10,
+        pay_amount: 10,
+        rebate_amount: -1.5,
+        action: 'clawback',
+        rebate_level: 2,
+        via_user_id: 2,
+        via_email: 'middle@example.com',
+        via_username: 'middle',
+        payment_type: 'alipay',
+        order_status: 'REFUNDED',
+        created_at: '2026-09-17T08:00:00Z',
+      },
+    ]))
+
+    const wrapper = mountTable('rebates')
+    await flushPromises()
+
+    const row = wrapper.get('[data-test="row-0"]')
+    expect(row.get('[data-test="cell-action"]').text()).toBe('admin.affiliates.rebateActions.clawback')
+    expect(row.get('[data-test="cell-rebate_level"]').text()).toBe('admin.affiliates.rebateLevels.level2')
+    const viaCell = row.get('[data-test="cell-via"]')
+    expect(viaCell.text()).toContain('#2')
+    expect(viaCell.text()).toContain('middle@example.com')
+    const amountCell = row.get('[data-test="cell-rebate_amount"]')
+    expect(amountCell.text()).toBe('-$1.50')
+    expect(amountCell.html()).toContain('text-red-600')
+  })
+
+  it('renders gross, clawed back, and net rebate columns for invites', async () => {
+    listInviteRecords.mockResolvedValue(page([
+      {
+        inviter_id: 1,
+        inviter_email: 'inviter@example.com',
+        inviter_username: 'inviter',
+        invitee_id: 2,
+        invitee_email: 'invitee@example.com',
+        invitee_username: 'invitee',
+        aff_code: 'CODE',
+        gross_rebate: 10,
+        clawed_back_rebate: 4,
+        total_rebate: 6,
+        created_at: '2026-09-17T08:00:00Z',
+      },
+    ]))
+
+    const wrapper = mountTable('invites')
+    await flushPromises()
+
+    const row = wrapper.get('[data-test="row-0"]')
+    expect(row.get('[data-test="cell-gross_rebate"]').text()).toBe('$10.00')
+    expect(row.get('[data-test="cell-clawed_back_rebate"]').text()).toBe('$4.00')
+    expect(row.get('[data-test="cell-total_rebate"]').text()).toBe('$6.00')
   })
 
   it('lists offline withdrawals next to balance transfers with their type', async () => {

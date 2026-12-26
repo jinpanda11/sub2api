@@ -391,8 +391,24 @@ func (r *oauthEmailAffiliateRepoStub) BindInviter(_ context.Context, userID, inv
 	return true, nil
 }
 
-func (r *oauthEmailAffiliateRepoStub) AccrueQuota(context.Context, int64, int64, float64, int, *int64) (bool, error) {
-	panic("unexpected AccrueQuota call")
+func (r *oauthEmailAffiliateRepoStub) AccrueQuotas(context.Context, []service.AffiliateAccrualEntry, *service.AffiliateAdminRechargeLot) ([]float64, error) {
+	panic("unexpected AccrueQuotas call")
+}
+
+func (r *oauthEmailAffiliateRepoStub) ClawbackForOrder(context.Context, int64, float64, float64) (*service.AffiliateClawbackResult, error) {
+	panic("unexpected ClawbackForOrder call")
+}
+
+func (r *oauthEmailAffiliateRepoStub) ClawbackForAdminDeduction(context.Context, int64, float64, int64) (*service.AffiliateClawbackResult, error) {
+	panic("unexpected ClawbackForAdminDeduction call")
+}
+
+func (r *oauthEmailAffiliateRepoStub) ListLevel2Invitees(context.Context, int64, int) ([]service.AffiliateInvitee, error) {
+	panic("unexpected ListLevel2Invitees call")
+}
+
+func (r *oauthEmailAffiliateRepoStub) CountLevel2Invitees(context.Context, int64) (int, error) {
+	panic("unexpected CountLevel2Invitees call")
 }
 
 func (r *oauthEmailAffiliateRepoStub) GetAccruedRebateFromInvitee(context.Context, int64, int64) (float64, error) {

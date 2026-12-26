@@ -180,6 +180,7 @@ type UpdateSettingsRequest struct {
 	DefaultConcurrency                        int                               `json:"default_concurrency"`
 	DefaultBalance                            float64                           `json:"default_balance"`
 	AffiliateRebateRate                       *float64                          `json:"affiliate_rebate_rate"`
+	AffiliateRebateRateLevel2                 *float64                          `json:"affiliate_rebate_rate_level2"`
 	AffiliateRebateFreezeHours                *int                              `json:"affiliate_rebate_freeze_hours"`
 	AffiliateRebateDurationDays               *int                              `json:"affiliate_rebate_duration_days"`
 	AffiliateRebatePerInviteeCap              *float64                          `json:"affiliate_rebate_per_invitee_cap"`
@@ -641,6 +642,22 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	if affiliateRebateRate > service.AffiliateRebateRateMax {
 		affiliateRebateRate = service.AffiliateRebateRateMax
+	}
+	affiliateRebateRateLevel2 := previousSettings.AffiliateRebateRateLevel2
+	if req.AffiliateRebateRateLevel2 != nil {
+		affiliateRebateRateLevel2 = *req.AffiliateRebateRateLevel2
+	}
+	if affiliateRebateRateLevel2 < service.AffiliateRebateRateMin {
+		affiliateRebateRateLevel2 = service.AffiliateRebateRateMin
+	}
+	if affiliateRebateRateLevel2 > service.AffiliateRebateRateMax {
+		affiliateRebateRateLevel2 = service.AffiliateRebateRateMax
+	}
+	if affiliateRebateRate+affiliateRebateRateLevel2 > service.AffiliateRebateRateMax {
+		affiliateRebateRateLevel2 = service.AffiliateRebateRateMax - affiliateRebateRate
+		if affiliateRebateRateLevel2 < service.AffiliateRebateRateMin {
+			affiliateRebateRateLevel2 = service.AffiliateRebateRateMin
+		}
 	}
 	affiliateRebateFreezeHours := previousSettings.AffiliateRebateFreezeHours
 	if req.AffiliateRebateFreezeHours != nil {
@@ -1724,6 +1741,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		DefaultConcurrency:                     req.DefaultConcurrency,
 		DefaultBalance:                         req.DefaultBalance,
 		AffiliateRebateRate:                    affiliateRebateRate,
+		AffiliateRebateRateLevel2:              affiliateRebateRateLevel2,
 		AffiliateRebateFreezeHours:             affiliateRebateFreezeHours,
 		AffiliateRebateDurationDays:            affiliateRebateDurationDays,
 		AffiliateRebatePerInviteeCap:           affiliateRebatePerInviteeCap,
@@ -2397,6 +2415,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		DefaultConcurrency:                                     updatedSettings.DefaultConcurrency,
 		DefaultBalance:                                         updatedSettings.DefaultBalance,
 		AffiliateRebateRate:                                    updatedSettings.AffiliateRebateRate,
+		AffiliateRebateRateLevel2:                              updatedSettings.AffiliateRebateRateLevel2,
 		AffiliateRebateFreezeHours:                             updatedSettings.AffiliateRebateFreezeHours,
 		AffiliateRebateDurationDays:                            updatedSettings.AffiliateRebateDurationDays,
 		AffiliateRebatePerInviteeCap:                           updatedSettings.AffiliateRebatePerInviteeCap,

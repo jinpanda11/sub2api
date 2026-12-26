@@ -150,6 +150,11 @@ export interface AffiliateInvitee {
   email: string
   username: string
   created_at?: string
+  /** 累计返利毛额（不因退款追回减少）。 */
+  gross_rebate: number
+  /** 累计已扣回金额（正值）。 */
+  clawed_back_rebate: number
+  /** 净返利（gross_rebate - clawed_back_rebate）。 */
   total_rebate: number
 }
 
@@ -157,13 +162,27 @@ export interface UserAffiliateDetail {
   user_id: number
   aff_code: string
   inviter_id?: number | null
+  /** 一级邀请人数。 */
   aff_count: number
+  /** 二级邀请人数。 */
+  aff_level2_count: number
+  /** 当前可提取额度（>= 0）。 */
   aff_quota: number
+  /** 待抵扣返利欠款（>= 0）。 */
+  aff_debt_quota: number
   aff_frozen_quota: number
+  /** 累计返利毛额（不因追回减少）。 */
   aff_history_quota: number
-  /** 当前用户作为邀请人时实际生效的返利比例（专属覆盖全局）。0-100。 */
+  /** 累计已扣回金额（正值）。 */
+  aff_clawed_back_quota: number
+  /** 当前用户作为邀请人时实际生效的一级返利比例（专属覆盖全局）。0-100。 */
   effective_rebate_rate_percent: number
+  /** 当前生效的二级返利比例（全局）。0-100。 */
+  effective_rebate_rate_level2_percent: number
+  /** 一级邀请列表。 */
   invitees: AffiliateInvitee[]
+  /** 二级邀请列表。 */
+  level2_invitees: AffiliateInvitee[]
 }
 
 export interface AffiliateTransferResponse {

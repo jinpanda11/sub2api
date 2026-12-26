@@ -370,6 +370,11 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyDefaultBalance] = strconv.FormatFloat(settings.DefaultBalance, 'f', 8, 64)
 	settings.AffiliateRebateRate = clampAffiliateRebateRate(settings.AffiliateRebateRate)
 	updates[SettingKeyAffiliateRebateRate] = strconv.FormatFloat(settings.AffiliateRebateRate, 'f', 8, 64)
+	settings.AffiliateRebateRateLevel2 = clampAffiliateRebateRateLevel2(settings.AffiliateRebateRateLevel2)
+	if settings.AffiliateRebateRate+settings.AffiliateRebateRateLevel2 > AffiliateRebateRateMax {
+		settings.AffiliateRebateRateLevel2 = math.Max(AffiliateRebateRateMin, AffiliateRebateRateMax-settings.AffiliateRebateRate)
+	}
+	updates[SettingKeyAffiliateRebateRateLevel2] = strconv.FormatFloat(settings.AffiliateRebateRateLevel2, 'f', 8, 64)
 	if settings.AffiliateRebateFreezeHours < 0 {
 		settings.AffiliateRebateFreezeHours = AffiliateRebateFreezeHoursDefault
 	}
