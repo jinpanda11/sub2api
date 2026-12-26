@@ -13,11 +13,11 @@ import (
 
 const (
 	intelligenceRunnerLockKey      = "intelligence:runner"
-	intelligenceRunnerLockTTL      = 12 * time.Minute
+	intelligenceRunnerLockTTL      = 7 * time.Minute
 	intelligenceRunnerTickInterval = 20 * time.Second
 	intelligenceRunnerWorkers      = 8
-	intelligenceRunnerProbeBatch   = 16
-	intelligenceRunnerAnimBatch    = 2
+	intelligenceRunnerProbeBatch   = 8
+	intelligenceRunnerAnimBatch    = 1
 	intelligenceRunnerPollBatch    = 20
 	intelligenceAuditSubmitGap     = 60 * time.Second
 	intelligenceRetention          = 30 * 24 * time.Hour
@@ -117,7 +117,7 @@ func (r *IntelligenceRunnerService) runCycle() {
 	}
 	defer release()
 
-	ctx, cancel := context.WithTimeout(context.Background(), intelligenceRunnerLockTTL-2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), intelligenceRunnerLockTTL-time.Minute)
 	defer cancel()
 	r.RunOnce(ctx)
 }
@@ -129,8 +129,17 @@ func (r *IntelligenceRunnerService) RunOnce(ctx context.Context) {
 	}
 	r.pollActiveAudits(ctx)
 	r.submitDueAudit(ctx)
-	r.runDueProbes(ctx)
-	r.runDueAnimations(ctx)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		r.runDueProbes(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		r.runDueAnimations(ctx)
+	}()
+	wg.Wait()
 	r.maybePrune(ctx)
 }
 
@@ -212,7 +221,7 @@ func (r *IntelligenceRunnerService) runDueAnimations(ctx context.Context) {
 	if len(targets) == 0 {
 		return
 	}
-	runWithWorkers(targets, 2, func(target IntelligenceProbeTarget) {
+	runWithWorkers(targets, 1, func(target IntelligenceProbeTarget) {
 		r.svc.RunAnimationProbe(ctx, target)
 	})
 }

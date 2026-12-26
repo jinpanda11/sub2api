@@ -53,6 +53,27 @@ func intelligenceRound(now time.Time) (int64, intelligenceQuestion) {
 	return bucket, intelligenceQuestions[idx]
 }
 
+// intelligenceRunQuestionPrompt returns the stored prompt, falling back to the
+// built-in bank for runs recorded before question_prompt was persisted.
+func intelligenceRunQuestionPrompt(run IntelligenceProbeRun) string {
+	if prompt := strings.TrimSpace(run.QuestionPrompt); prompt != "" {
+		return prompt
+	}
+	id := strings.TrimSpace(run.QuestionID)
+	if idx := strings.LastIndex(id, ":"); idx >= 0 {
+		id = id[idx+1:]
+	}
+	if id == "pelican" {
+		return intelligenceAnimationPrompt
+	}
+	for _, q := range intelligenceQuestions {
+		if q.ID == id {
+			return q.Prompt
+		}
+	}
+	return ""
+}
+
 func intelligenceReasoningPromptFor(q intelligenceQuestion) string {
 	return fmt.Sprintf(intelligenceReasoningPrompt, q.Prompt)
 }

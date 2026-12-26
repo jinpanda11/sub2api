@@ -64,9 +64,11 @@ function fixture(): IntelligenceStatusItem {
       slowest_avg_ms: 35000,
       cache_rate_24h: 0.5,
       cache_requests_24h: 20,
+      latest_question: '小明有 3 个盒子，还剩多少个球？',
       runs: [errorRun, slowRun, fastRun],
     },
     animation: null,
+    animation_run: null,
     audit: {
       baseline_iq_score: 90,
       latest: {
@@ -124,7 +126,7 @@ beforeEach(() => {
 })
 
 describe('IntelligenceStatusCard', () => {
-  it('renders probe metrics, trends, state and audit badges', () => {
+  it('renders probe metrics, trends, state and audit badges', async () => {
     const view = mount(IntelligenceStatusCard, {
       props: { item: fixture() },
       global: {
@@ -146,7 +148,25 @@ describe('IntelligenceStatusCard', () => {
     expect(view.text()).toContain('admin.intelligence.fingerprintStates.mismatch')
     expect(view.text()).toContain('admin.intelligence.decisions.watered')
     expect(view.text()).toContain('admin.intelligence.card.auditIntegrityValue:{"score":95,"coverage":"100"}')
+    expect(view.text()).toContain('admin.intelligence.card.latestQuestion')
     expect(view.findAll('.rounded-full.h-\\[5px\\]')).toHaveLength(3)
+    await view.get('[data-testid="intelligence-view-runs"]').trigger('click')
+    expect(view.emitted('view-runs')?.[0]?.[0]).toMatchObject({ id: 1 })
+  })
+
+  it('hides management actions for read-only viewers', () => {
+    const view = mount(IntelligenceStatusCard, {
+      props: { item: fixture(), canManage: false },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon" />' },
+          AnimationPreview: { template: '<div class="animation-stub" />' },
+        },
+      },
+    })
+    expect(view.find('button[aria-label="admin.intelligence.form.edit"]').exists()).toBe(false)
+    expect(view.findAll('button').some((b) => b.text().includes('admin.intelligence.card.auditRun'))).toBe(false)
+    expect(view.find('[data-testid="intelligence-view-runs"]').exists()).toBe(true)
   })
 
   it('shows request_error when five failures and pending audit state', async () => {
@@ -260,5 +280,26 @@ describe('AnimationPreview', () => {
     })
     expect(view.find('iframe').exists()).toBe(false)
     expect(view.text()).toContain('admin.intelligence.card.animationEmpty')
+  })
+
+  it('shows the last animation failure reason instead of a silent empty placeholder', () => {
+    const view = mount(AnimationPreview, {
+      props: {
+        meta: null,
+        model: 'gpt-6.3-astra',
+        lastRun: {
+          id: 9,
+          outcome: 'error',
+          error_kind: 'timeout',
+          error_message: '探测请求超时',
+          first_token_ms: null,
+          duration_ms: 240000,
+          created_at: '2026-12-26T05:10:00Z',
+        },
+      },
+      global: { stubs: { BaseDialog: { template: '<div />' } } },
+    })
+    expect(view.text()).toContain('admin.intelligence.card.animationFailed')
+    expect(view.text()).toContain('探测请求超时')
   })
 })

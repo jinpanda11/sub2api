@@ -813,6 +813,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
   }
   items.push(
     { path: '/tickets', label: t('tickets.title'), icon: SupportIcon, badge: ticketBadge('user') },
+    { path: '/intelligence', label: t('nav.intelligence'), icon: LightbulbIcon },
     { path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon },
     { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: CanvasIcon, hideInSimpleMode: true, featureFlag: flagCanvas },
     { path: '/batch-image', label: t('nav.batchImage'), icon: BatchImageIcon, hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
@@ -870,7 +871,7 @@ const adminNavItems = computed((): NavItem[] => {
   const baseItems: NavItem[] = [
     { path: '/admin/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
     { path: '/admin/tickets', label: t('tickets.adminTitle'), icon: SupportIcon, badge: ticketBadge('admin') },
-    { path: '/admin/intelligence', label: t('nav.intelligence'), icon: LightbulbIcon },
+    { path: '/intelligence', label: t('nav.intelligence'), icon: LightbulbIcon },
     { path: '/admin/ops', label: t('nav.ops'), icon: ChartIcon, featureFlag: flagOpsMonitoring },
     { path: '/admin/users', label: t('nav.users'), icon: UsersIcon, hideInSimpleMode: true },
     { path: '/admin/groups', label: t('nav.groups'), icon: FolderIcon },

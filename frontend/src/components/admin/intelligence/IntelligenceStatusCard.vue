@@ -39,6 +39,21 @@
         <p class="mt-0.5 text-[11px] text-gray-400 dark:text-gray-500">
           {{ t('admin.intelligence.card.dayRate', { rate: formatPercent(item.probe.day_rate, true) }) }}
         </p>
+        <button
+          type="button"
+          class="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-primary-600 transition-colors hover:text-primary-700 hover:underline dark:text-primary-400 dark:hover:text-primary-300"
+          data-testid="intelligence-view-runs"
+          @click="emit('view-runs', item.target)"
+        >
+          {{ t('admin.intelligence.card.viewQuestions') }}
+        </button>
+        <p
+          v-if="item.probe.latest_question"
+          class="mt-1 line-clamp-2 text-[10px] leading-relaxed text-gray-400 dark:text-gray-500"
+          :title="item.probe.latest_question"
+        >
+          {{ t('admin.intelligence.card.latestQuestion', { question: item.probe.latest_question }) }}
+        </p>
       </div>
 
       <!-- Probe trend -->
@@ -89,7 +104,7 @@
 
       <!-- Animation -->
       <div class="min-w-0">
-        <AnimationPreview :meta="item.animation" :model="item.target.model" />
+        <AnimationPreview :meta="item.animation" :model="item.target.model" :last-run="item.animation_run" />
       </div>
     </div>
 
@@ -151,7 +166,7 @@
           {{ t('admin.intelligence.card.auditDetail') }}
         </button>
         <button
-          v-if="item.target.audit_enabled"
+          v-if="canManage && item.target.audit_enabled"
           type="button"
           class="rounded-lg border border-gray-200 px-2.5 py-1 text-[11px] font-medium text-gray-600 transition-colors hover:bg-gray-50 disabled:opacity-50 dark:border-dark-600 dark:text-gray-300 dark:hover:bg-dark-700"
           :disabled="running"
@@ -160,6 +175,7 @@
           {{ t('admin.intelligence.card.auditRun') }}
         </button>
         <button
+          v-if="canManage"
           type="button"
           class="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-gray-200 text-gray-500 transition-colors hover:bg-gray-50 hover:text-gray-700 dark:border-dark-600 dark:text-gray-400 dark:hover:bg-dark-700 dark:hover:text-gray-200"
           :title="t('admin.intelligence.form.edit')"
@@ -182,14 +198,18 @@ import SpeedTrendSparkline from './SpeedTrendSparkline.vue'
 import AnimationPreview from './AnimationPreview.vue'
 import type { IntelligenceAuditResult, IntelligenceProbeState, IntelligenceProbeTarget, IntelligenceStatusItem } from '@/api/admin/intelligence'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   item: IntelligenceStatusItem
-}>()
+  canManage?: boolean
+}>(), {
+  canManage: true
+})
 
 const emit = defineEmits<{
   (e: 'edit', target: IntelligenceProbeTarget): void
   (e: 'audit-detail', payload: { target: IntelligenceProbeTarget; result: IntelligenceAuditResult }): void
   (e: 'run', kind: 'probe' | 'animation' | 'audit'): void
+  (e: 'view-runs', target: IntelligenceProbeTarget): void
 }>()
 
 const { t } = useI18n()

@@ -137,6 +137,25 @@ type IntelligenceProbePoint struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
+// IntelligenceProbeRunDetail is the full run row returned by the read-only
+// runs endpoint so users can verify the question, expected answer and answer.
+type IntelligenceProbeRunDetail struct {
+	ID             int64     `json:"id"`
+	TargetID       int64     `json:"target_id"`
+	Kind           string    `json:"kind"`
+	QuestionID     string    `json:"question_id"`
+	QuestionPrompt string    `json:"question_prompt"`
+	Outcome        string    `json:"outcome"`
+	ErrorKind      string    `json:"error_kind"`
+	ErrorMessage   string    `json:"error_message"`
+	ExpectedAnswer string    `json:"expected_answer"`
+	AnswerText     string    `json:"answer_text"`
+	RawResponse    string    `json:"raw_response"`
+	FirstTokenMs   *int      `json:"first_token_ms"`
+	DurationMs     int       `json:"duration_ms"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
 // IntelligenceProbeRun is one recorded lightweight probe attempt.
 type IntelligenceProbeRun struct {
 	ID             int64     `json:"id"`
@@ -145,6 +164,7 @@ type IntelligenceProbeRun struct {
 	Model          string    `json:"model"`
 	Kind           string    `json:"kind"`
 	QuestionID     string    `json:"question_id"`
+	QuestionPrompt string    `json:"question_prompt"`
 	Outcome        string    `json:"outcome"`
 	ErrorKind      string    `json:"error_kind"`
 	ErrorMessage   string    `json:"error_message"`
@@ -262,6 +282,7 @@ type IntelligenceRepository interface {
 	InsertIntelligenceProbeArtifact(ctx context.Context, artifact *IntelligenceProbeArtifact) error
 	GetIntelligenceArtifact(ctx context.Context, id int64) (*IntelligenceProbeArtifact, error)
 	ListRecentIntelligenceProbeRuns(ctx context.Context, targetID int64, kind string, limit int) ([]IntelligenceProbeRun, error)
+	GetLatestIntelligenceProbeRun(ctx context.Context, targetID int64, kind string) (*IntelligenceProbeRun, error)
 	CountIntelligenceProbeDayStats(ctx context.Context, targetID int64, kind string, since time.Time) (IntelligenceProbeDayStats, error)
 	GetLatestIntelligenceAnimationArtifact(ctx context.Context, targetID int64) (*IntelligenceArtifactMeta, error)
 	CacheRatesIntelligence24h(ctx context.Context, groupIDs []int64, since time.Time, excludeUserID int64) (map[int64]IntelligenceCacheRate, error)

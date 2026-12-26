@@ -5,7 +5,7 @@ import (
 	"unicode/utf8"
 )
 
-const intelligenceAnimationMaxHTMLBytes = 160 << 10
+const intelligenceAnimationMaxHTMLBytes = 512 << 10
 
 // sanitizeIntelligenceAnimationHTML extracts the model's HTML/SVG document
 // from a response and performs structural checks. Rendering happens only in

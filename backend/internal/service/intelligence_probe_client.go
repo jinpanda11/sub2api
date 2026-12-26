@@ -17,8 +17,8 @@ const (
 	intelligenceProbeProtocolMessages = "messages"
 	intelligenceProbeProtocolChat     = "chat"
 
-	intelligenceProbeMaxReasoningResponseBytes = 256 << 10
-	intelligenceProbeMaxAnimationResponseBytes = 768 << 10
+	intelligenceProbeMaxReasoningResponseBytes = 2 << 20
+	intelligenceProbeMaxAnimationResponseBytes = 16 << 20
 	intelligenceProbeRawResponseLimit          = 4096
 	intelligenceProbeErrorMessageLimit         = 600
 )

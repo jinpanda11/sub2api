@@ -28,7 +28,25 @@ export interface IntelligenceProbeSummary {
   slowest_avg_ms: number
   cache_rate_24h: number | null
   cache_requests_24h: number
+  latest_question: string
   runs: IntelligenceProbePoint[]
+}
+
+export interface IntelligenceProbeRunDetail {
+  id: number
+  target_id: number
+  kind: 'reasoning' | 'animation'
+  question_id: string
+  question_prompt: string
+  outcome: IntelligenceProbeOutcome
+  error_kind: string
+  error_message: string
+  expected_answer: string
+  answer_text: string
+  raw_response: string
+  first_token_ms: number | null
+  duration_ms: number
+  created_at: string
 }
 
 export interface IntelligenceProbeTarget {
@@ -123,6 +141,7 @@ export interface IntelligenceStatusItem {
   target: IntelligenceProbeTarget
   probe: IntelligenceProbeSummary
   animation: IntelligenceArtifactMeta | null
+  animation_run: IntelligenceProbePoint | null
   audit: IntelligenceAuditSnapshot | null
 }
 
@@ -163,8 +182,14 @@ export interface IntelligenceArtifact {
 
 export const intelligenceAPI = {
   async status(): Promise<IntelligenceStatusResponse> {
-    const { data } = await apiClient.get<IntelligenceStatusResponse>('/admin/intelligence/status')
+    const { data } = await apiClient.get<IntelligenceStatusResponse>('/intelligence/status')
     return data
+  },
+  async runs(targetID: number, kind: 'reasoning' | 'animation' = 'reasoning', limit = 50): Promise<IntelligenceProbeRunDetail[]> {
+    const { data } = await apiClient.get<{ items: IntelligenceProbeRunDetail[] }>('/intelligence/runs', {
+      params: { target_id: targetID, kind, limit }
+    })
+    return data.items || []
   },
   async createTarget(payload: IntelligenceTargetInput): Promise<IntelligenceProbeTarget> {
     const { data } = await apiClient.post<IntelligenceProbeTarget>('/admin/intelligence/targets', payload)
@@ -181,7 +206,7 @@ export const intelligenceAPI = {
     await apiClient.post(`/admin/intelligence/targets/${id}/run`, { kind })
   },
   async artifact(id: number): Promise<IntelligenceArtifact> {
-    const { data } = await apiClient.get<IntelligenceArtifact>(`/admin/intelligence/artifacts/${id}`)
+    const { data } = await apiClient.get<IntelligenceArtifact>(`/intelligence/artifacts/${id}`)
     return data
   }
 }

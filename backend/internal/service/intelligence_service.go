@@ -23,9 +23,9 @@ var (
 
 const (
 	intelligenceProbeReasoningTimeout = 90 * time.Second
-	intelligenceProbeAnimationTimeout = 180 * time.Second
+	intelligenceProbeAnimationTimeout = 240 * time.Second
 	intelligenceProbeReasoningTokens  = 4096
-	intelligenceProbeAnimationTokens  = 8192
+	intelligenceProbeAnimationTokens  = 16384
 )
 
 var intelligenceAllowedAuditSections = map[string]bool{
@@ -51,6 +51,7 @@ type IntelligenceService struct {
 	chanshui       *chanshuiAuditClient
 	now            func() time.Time
 	probeUserMu    sync.Mutex
+	probeKeyMu     sync.Mutex
 	// gatewayBaseURLOverride is used by tests when no SettingService is wired.
 	gatewayBaseURLOverride string
 }
@@ -155,6 +156,8 @@ func (s *IntelligenceService) EnsureProbeUser(ctx context.Context) (int64, error
 // EnsureProbeAPIKey returns (creating if needed) the internal probe API key
 // bound to a group.
 func (s *IntelligenceService) EnsureProbeAPIKey(ctx context.Context, groupID int64) (string, error) {
+	s.probeKeyMu.Lock()
+	defer s.probeKeyMu.Unlock()
 	if id, key, found, err := s.repo.FindIntelligenceProbeAPIKey(ctx, groupID); err != nil {
 		return "", err
 	} else if found && id > 0 && key != "" {
@@ -435,6 +438,9 @@ func (s *IntelligenceService) ResetTargetSchedule(ctx context.Context, id int64,
 	case "probe", "reasoning", "":
 		target.NextProbeAt = now
 	case "animation":
+		if !target.AnimationEnabled {
+			return infraerrors.BadRequest("INTELLIGENCE_ANIMATION_DISABLED", "请先启用动画题")
+		}
 		target.NextAnimationAt = now
 	case "audit":
 		target.NextAuditAt = now
@@ -447,10 +453,11 @@ func (s *IntelligenceService) ResetTargetSchedule(ctx context.Context, id int64,
 // --- Status aggregation ---
 
 type IntelligenceStatusItem struct {
-	Target    IntelligenceProbeTarget    `json:"target"`
-	Probe     IntelligenceProbeSummary   `json:"probe"`
-	Animation *IntelligenceArtifactMeta  `json:"animation"`
-	Audit     *IntelligenceAuditSnapshot `json:"audit"`
+	Target       IntelligenceProbeTarget    `json:"target"`
+	Probe        IntelligenceProbeSummary   `json:"probe"`
+	Animation    *IntelligenceArtifactMeta  `json:"animation"`
+	AnimationRun *IntelligenceProbePoint    `json:"animation_run"`
+	Audit        *IntelligenceAuditSnapshot `json:"audit"`
 }
 
 type IntelligenceAuditSnapshot struct {
@@ -504,12 +511,19 @@ func (s *IntelligenceService) GetStatus(ctx context.Context) (*IntelligenceStatu
 			cachePtr = &rateCopy
 		}
 		summary := summarizeIntelligenceProbes(runs, dayStats, cachePtr, now)
+		if len(runs) > 0 {
+			summary.LatestQuestion = intelligenceRunQuestionPrompt(runs[0])
+		}
 		item := IntelligenceStatusItem{
 			Target: target,
 			Probe:  summary,
 		}
 		if meta, animErr := s.repo.GetLatestIntelligenceAnimationArtifact(ctx, target.ID); animErr == nil && meta != nil {
 			item.Animation = meta
+		}
+		if latestAnim, animErr := s.repo.GetLatestIntelligenceProbeRun(ctx, target.ID, IntelligenceProbeKindAnimation); animErr == nil && latestAnim != nil {
+			point := intelligenceProbePointForRun(*latestAnim)
+			item.AnimationRun = &point
 		}
 		snapshot := &IntelligenceAuditSnapshot{BaselineIQScore: target.BaselineIQScore}
 		if latest, auditErr := s.repo.GetLatestIntelligenceAuditResult(ctx, target.ID); auditErr == nil && latest != nil {
@@ -530,6 +544,66 @@ func (s *IntelligenceService) GetStatus(ctx context.Context) (*IntelligenceStatu
 		GatewayConfigured: gatewayBaseURL != "",
 		Items:             items,
 	}, nil
+}
+
+// ListTargetRuns returns recent probe runs with question/answer details for
+// the read-only 题目与答案 view. It is available to all authenticated users.
+func (s *IntelligenceService) ListTargetRuns(ctx context.Context, targetID int64, kind string, limit int) ([]IntelligenceProbeRunDetail, error) {
+	if targetID <= 0 {
+		return nil, infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET", "无效的检测目标")
+	}
+	if _, err := s.repo.GetIntelligenceTarget(ctx, targetID); err != nil {
+		return nil, err
+	}
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	if kind == "" {
+		kind = IntelligenceProbeKindReasoning
+	}
+	if kind != IntelligenceProbeKindReasoning && kind != IntelligenceProbeKindAnimation {
+		return nil, infraerrors.BadRequest("INTELLIGENCE_INVALID_KIND", "不支持的检测类型")
+	}
+	if limit <= 0 {
+		limit = IntelligenceRecentWindow
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	runs, err := s.repo.ListRecentIntelligenceProbeRuns(ctx, targetID, kind, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]IntelligenceProbeRunDetail, 0, len(runs))
+	for _, run := range runs {
+		out = append(out, IntelligenceProbeRunDetail{
+			ID:             run.ID,
+			TargetID:       run.TargetID,
+			Kind:           run.Kind,
+			QuestionID:     run.QuestionID,
+			QuestionPrompt: intelligenceRunQuestionPrompt(run),
+			Outcome:        run.Outcome,
+			ErrorKind:      run.ErrorKind,
+			ErrorMessage:   run.ErrorMessage,
+			ExpectedAnswer: run.ExpectedAnswer,
+			AnswerText:     run.AnswerText,
+			RawResponse:    run.RawResponse,
+			FirstTokenMs:   run.FirstTokenMs,
+			DurationMs:     run.DurationMs,
+			CreatedAt:      run.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+func intelligenceProbePointForRun(run IntelligenceProbeRun) IntelligenceProbePoint {
+	return IntelligenceProbePoint{
+		ID:           run.ID,
+		Outcome:      run.Outcome,
+		ErrorKind:    run.ErrorKind,
+		ErrorMessage: run.ErrorMessage,
+		FirstTokenMs: run.FirstTokenMs,
+		DurationMs:   run.DurationMs,
+		CreatedAt:    run.CreatedAt,
+	}
 }
 
 func (s *IntelligenceService) GetArtifact(ctx context.Context, id int64) (*IntelligenceProbeArtifact, error) {
@@ -566,6 +640,7 @@ func (s *IntelligenceService) RunLightProbe(ctx context.Context, target Intellig
 	}
 	roundID, question := intelligenceRound(started)
 	run.QuestionID = fmt.Sprintf("%d:%s", roundID, question.ID)
+	run.QuestionPrompt = question.Prompt
 	run.ExpectedAnswer = question.Expected
 	prompt := intelligenceReasoningPromptFor(question)
 	result := s.probeClient.RunProbe(ctx, apiKey, target.Model, target.GroupPlatform, prompt,
@@ -598,10 +673,12 @@ func (s *IntelligenceService) RunAnimationProbe(ctx context.Context, target Inte
 	}()
 
 	run := &IntelligenceProbeRun{
-		TargetID: target.ID,
-		GroupID:  target.GroupID,
-		Model:    target.Model,
-		Kind:     IntelligenceProbeKindAnimation,
+		TargetID:       target.ID,
+		GroupID:        target.GroupID,
+		Model:          target.Model,
+		Kind:           IntelligenceProbeKindAnimation,
+		QuestionID:     "pelican",
+		QuestionPrompt: intelligenceAnimationPrompt,
 	}
 	apiKey, err := s.EnsureProbeAPIKey(ctx, target.GroupID)
 	if err != nil {

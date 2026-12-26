@@ -101,6 +101,27 @@ func (h *IntelligenceHandler) RunTarget(c *gin.Context) {
 	response.Success(c, gin.H{"queued": true})
 }
 
+// Runs GET /intelligence/runs?target_id=1&kind=reasoning&limit=50
+func (h *IntelligenceHandler) Runs(c *gin.Context) {
+	targetID, err := strconv.ParseInt(c.Query("target_id"), 10, 64)
+	if err != nil || targetID <= 0 {
+		response.BadRequest(c, "invalid target id")
+		return
+	}
+	limit := 50
+	if raw := c.Query("limit"); raw != "" {
+		if parsed, parseErr := strconv.Atoi(raw); parseErr == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	runs, err := h.svc.ListTargetRuns(c.Request.Context(), targetID, c.Query("kind"), limit)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"items": runs})
+}
+
 // Artifact GET /admin/intelligence/artifacts/:id
 func (h *IntelligenceHandler) Artifact(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
