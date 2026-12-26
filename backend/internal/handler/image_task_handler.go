@@ -58,15 +58,20 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 		imageTaskError(c, service.ErrImageTaskForbidden)
 		return
 	}
-	platform := ""
-	if apiKey.Group != nil {
-		platform = apiKey.Group.Platform
-	}
+	platform := effectiveAPIKeyPlatform(c, apiKey)
 	if platform != service.PlatformOpenAI && platform != service.PlatformGrok {
-		imageTaskJSONError(c, http.StatusNotFound, "not_found_error", "Images API is not supported for this platform")
-		return
+		if !apiKey.IsSmartRouting() {
+			imageTaskJSONError(c, http.StatusNotFound, "not_found_error", "Images API is not supported for this platform")
+			return
+		}
+		if _, resolved := service.ResolvedTargetPlatformFromContext(c.Request.Context()); resolved {
+			imageTaskJSONError(c, http.StatusNotFound, "not_found_error", "Images API is not supported for this platform")
+			return
+		}
+		// 智能路由密钥的入口分组可能是 Anthropic 等非生图分组，目标平台由模型和候选分组决定。
+		platform = ""
 	}
-	if !service.GroupAllowsImageGeneration(apiKey.Group) {
+	if imageGenerationPermissionDenied(apiKey) {
 		imageTaskJSONError(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return
 	}
@@ -92,6 +97,14 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 	if asyncImageRequestStreams(c.GetHeader("Content-Type"), body) {
 		imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", "streaming image requests cannot be submitted as asynchronous tasks")
 		return
+	}
+	if platform == "" {
+		var supported bool
+		platform, supported = asyncImageSubmitPlatform(c.GetHeader("Content-Type"), body)
+		if !supported {
+			imageTaskJSONError(c, http.StatusNotFound, "not_found_error", "Images API is not supported for this platform")
+			return
+		}
 	}
 	if err := h.validateRequest(c, platform, body); err != nil {
 		imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
@@ -130,6 +143,17 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 	})
 
 	go h.run(task.ID, platform, taskCtx, recorder, cancel)
+}
+
+func asyncImageSubmitPlatform(contentType string, body []byte) (string, bool) {
+	model := service.ParseGrokMediaRequest(contentType, body).Model
+	if platform, ok := service.DetectModelPlatform(model); ok {
+		if platform == service.PlatformOpenAI || platform == service.PlatformGrok {
+			return platform, true
+		}
+		return "", false
+	}
+	return service.PlatformOpenAI, true
 }
 
 func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKey *service.APIKey, platform string, body []byte) bool {
