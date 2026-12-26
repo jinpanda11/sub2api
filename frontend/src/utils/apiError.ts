@@ -5,6 +5,28 @@
  * This utility extracts the user-facing message from any error shape.
  */
 
+import {
+  TICKET_DAILY_LIMIT,
+  TICKET_MIN_BALANCE_REQUIRED,
+  formatTicketBalanceAmount,
+  localizeTicketDailyLimitError,
+  localizeTicketMinBalanceError,
+  parseTicketBalanceNumber,
+  registerGlobalErrorTranslator,
+  type GlobalErrorTranslator,
+} from './ticketErrors'
+
+export {
+  TICKET_DAILY_LIMIT,
+  TICKET_MIN_BALANCE_REQUIRED,
+  formatTicketBalanceAmount,
+  localizeTicketDailyLimitError,
+  localizeTicketMinBalanceError,
+  parseTicketBalanceNumber,
+  registerGlobalErrorTranslator,
+  type GlobalErrorTranslator,
+}
+
 interface ApiErrorLike {
   status?: number
   code?: number | string
@@ -17,6 +39,8 @@ interface ApiErrorLike {
       detail?: string
       message?: string
       code?: number | string
+      reason?: string
+      metadata?: Record<string, unknown>
     }
   }
 }
@@ -31,7 +55,7 @@ interface ApiErrorLike {
 export function extractApiErrorCode(err: unknown): string | undefined {
   if (!err || typeof err !== 'object') return undefined
   const e = err as ApiErrorLike
-  const code = e.reason ?? e.code ?? e.response?.data?.code
+  const code = e.reason ?? e.response?.data?.reason ?? e.code ?? e.response?.data?.code
   return code != null ? String(code) : undefined
 }
 
@@ -42,7 +66,7 @@ export function extractApiErrorCode(err: unknown): string | undefined {
 export function extractApiErrorMetadata(err: unknown): Record<string, unknown> | undefined {
   if (!err || typeof err !== 'object') return undefined
   const e = err as ApiErrorLike
-  return e.metadata
+  return e.metadata ?? e.response?.data?.metadata
 }
 
 type TranslateFn = (key: string, params?: Record<string, unknown>) => string
@@ -83,14 +107,9 @@ function localizeMetadata(metadata: Record<string, unknown>, t: TranslateFn): Re
  * Extract a localized error message from an API error by looking up
  * `<namespace>.<REASON>` in i18n and substituting metadata as placeholders.
  *
- * Config-field names in metadata (`key` / `keys`) are automatically translated
- * to their UI labels before substitution, so error messages read like
- * "缺少必填项：证书序列号" instead of "缺少必填项：certSerial".
- *
- * @param err      - The caught error
- * @param t        - Vue i18n translate function
- * @param namespace- i18n key prefix, e.g. "payment.errors"
- * @param fallback - Fallback key or plain string if no localized mapping exists
+ * Ticket balance / daily-limit errors are always resolved through the shared
+ * `tickets.errors.*` copy first so custom limits and thresholds localize
+ * regardless of the caller's namespace.
  */
 export function extractI18nErrorMessage(
   err: unknown,
@@ -100,6 +119,10 @@ export function extractI18nErrorMessage(
 ): string {
   const code = extractApiErrorCode(err)
   if (code) {
+    const ticketBalanceMessage = localizeTicketMinBalanceError(err, t)
+    if (ticketBalanceMessage) return ticketBalanceMessage
+    const ticketDailyLimitMessage = localizeTicketDailyLimitError(err, t)
+    if (ticketDailyLimitMessage) return ticketDailyLimitMessage
     const key = `${namespace}.${code}`
     const rawMetadata = extractApiErrorMetadata(err) ?? {}
     const metadata = localizeMetadata(rawMetadata, t)
@@ -132,6 +155,12 @@ export function extractApiErrorMessage(
     const code = extractApiErrorCode(err)
     if (code && i18nMap[code]) return i18nMap[code]
   }
+
+  // Shared ticket error codes: prefer localized copy over raw backend text.
+  const ticketBalanceMessage = localizeTicketMinBalanceError(err)
+  if (ticketBalanceMessage) return ticketBalanceMessage
+  const ticketDailyLimitMessage = localizeTicketDailyLimitError(err)
+  if (ticketDailyLimitMessage) return ticketDailyLimitMessage
 
   // Plain object from API client interceptor (most common case)
   if (typeof err === 'object' && err !== null) {
