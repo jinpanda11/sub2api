@@ -2466,4 +2466,21 @@ describe("admin SettingsView support ticket settings", () => {
       }),
     );
   });
+  it("always shows the site URL field in security settings even when email verification and password reset are disabled", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await openSecurityTab(wrapper);
+
+    const input = wrapper.get('[data-testid="settings-frontend-url"]');
+    expect(input.exists()).toBe(true);
+    expect((input.element as HTMLInputElement).value).toBe("");
+
+    await input.setValue("https://sub2api.example.com");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ frontend_url: "https://sub2api.example.com" }),
+    );
+  });
+
 });

@@ -10,7 +10,7 @@ export default {
       addTarget: 'Add detection target',
       emptyTitle: 'No detection targets yet',
       emptyHint: 'Add a “group + model” target and the system will probe it on the configured interval.',
-      gatewayNotConfigured: 'Site URL is not configured (Settings → Frontend URL); standard audits cannot be submitted.',
+      gatewayNotConfigured: 'Site URL is not configured (Settings → Security → Registration → Site URL); standard audits cannot be submitted.',
       chanshuiService: 'Standard audit service: {url}',
       rules: {
         intro: 'The same reasoning question is sampled periodically. This only reflects performance on this type of question, not the model’s full capability.',
