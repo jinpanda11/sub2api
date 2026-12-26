@@ -29,7 +29,6 @@
             <button
               type="button"
               class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white/80 px-3 py-2 text-xs font-medium text-gray-700 transition-colors hover:bg-white disabled:opacity-60 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200"
-              :disabled="loading"
               data-testid="intelligence-refresh-button"
               @click="load(false)"
             >
@@ -38,8 +37,11 @@
             </button>
           </div>
         </div>
-        <div v-if="status" class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-gray-500 dark:text-gray-400">
-          <span>{{ t('admin.intelligence.chanshuiService', { url: status.chanshui_base_url }) }}</span>
+        <div
+          v-if="isAdmin && status && (status.chanshui_base_url || !status.gateway_configured)"
+          class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-gray-500 dark:text-gray-400"
+        >
+          <span v-if="status.chanshui_base_url">{{ t('admin.intelligence.chanshuiService', { url: status.chanshui_base_url }) }}</span>
           <span v-if="!status.gateway_configured" class="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">
             <Icon name="exclamationTriangle" size="xs" />
             {{ t('admin.intelligence.gatewayNotConfigured') }}
@@ -239,8 +241,9 @@ import {
   type IntelligenceStatusResponse
 } from '@/api/admin/intelligence'
 import { extractApiErrorMessage } from '@/utils/apiError'
+import { formatIntelligenceTime } from '@/utils/intelligenceFormat'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const isAdmin = computed(() => Boolean(authStore.isAdmin))
@@ -253,6 +256,8 @@ const editTargetId = ref<number | null>(null)
 const selectedAudit = ref<{ target: IntelligenceProbeTarget; result: IntelligenceAuditResult } | null>(null)
 const selectedRunsTarget = ref<IntelligenceProbeTarget | null>(null)
 let pollTimer: number | undefined
+let loadPending = false
+let pendingQuiet = true
 
 const ruleCards = computed(() => [
   { key: 'how', title: t('admin.intelligence.rules.howTitle'), desc: t('admin.intelligence.rules.howDesc') },
@@ -263,7 +268,11 @@ const ruleCards = computed(() => [
 ])
 
 async function load(quiet = false) {
-  if (loading.value) return
+  if (loading.value) {
+    loadPending = true
+    pendingQuiet = pendingQuiet && quiet
+    return
+  }
   loading.value = true
   if (!quiet) error.value = ''
   try {
@@ -273,6 +282,12 @@ async function load(quiet = false) {
     error.value = extractApiErrorMessage(err, t('admin.intelligence.loadFailed'))
   } finally {
     loading.value = false
+    if (loadPending) {
+      const nextQuiet = pendingQuiet
+      loadPending = false
+      pendingQuiet = true
+      void load(nextQuiet)
+    }
   }
 }
 
@@ -305,30 +320,11 @@ function openAuditDetail(payload: { target: IntelligenceProbeTarget; result: Int
 }
 
 function formatUpdatedAt(value: string) {
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return '—'
-  return new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  }).format(d)
+  return formatIntelligenceTime(value, locale?.value, { year: 'numeric' })
 }
 
 function formatTime(value: string) {
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return '—'
-  return new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  }).format(d)
+  return formatIntelligenceTime(value, locale?.value)
 }
 
 function formatPlainNumber(value: number) {

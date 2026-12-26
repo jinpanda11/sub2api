@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"testing"
 	"time"
 
@@ -15,21 +16,26 @@ import (
 
 type fakeIntelligenceRepo struct {
 	IntelligenceRepository
-	targets         []IntelligenceProbeTarget
-	runs            map[int64][]IntelligenceProbeRun
-	dayStats        map[int64]IntelligenceProbeDayStats
-	cacheRates      map[int64]IntelligenceCacheRate
-	animationMeta   map[int64]*IntelligenceArtifactMeta
-	auditResults    map[int64]*IntelligenceAuditResult
-	auditJobs       map[int64]*IntelligenceAuditJob
-	probeKeys       map[int64]string
-	auditIQs        map[int64][]int
-	insertedResults []*IntelligenceAuditResult
-	createdJobs     []*IntelligenceAuditJob
-	markedAudit     []time.Time
-	baselineUpdates map[int64]float64
-	nextID          int64
-	failCreate      error
+	targets           []IntelligenceProbeTarget
+	runs              map[int64][]IntelligenceProbeRun
+	dayStats          map[int64]IntelligenceProbeDayStats
+	cacheRates        map[int64]IntelligenceCacheRate
+	animationMeta     map[int64]*IntelligenceArtifactMeta
+	artifacts         map[int64]*IntelligenceProbeArtifact
+	auditResults      map[int64]*IntelligenceAuditResult
+	auditJobs         map[int64]*IntelligenceAuditJob
+	probeKeys         map[int64]string
+	auditIQs          map[int64][]int
+	insertedResults   []*IntelligenceAuditResult
+	createdJobs       []*IntelligenceAuditJob
+	markedAudit       []time.Time
+	baselineUpdates   map[int64]float64
+	disabledGroups    map[int64]bool
+	nextID            int64
+	failCreate        error
+	insertResultErr   error
+	updateBaselineErr error
+	statusErr         error
 }
 
 func newFakeIntelligenceRepo() *fakeIntelligenceRepo {
@@ -38,11 +44,13 @@ func newFakeIntelligenceRepo() *fakeIntelligenceRepo {
 		dayStats:        map[int64]IntelligenceProbeDayStats{},
 		cacheRates:      map[int64]IntelligenceCacheRate{},
 		animationMeta:   map[int64]*IntelligenceArtifactMeta{},
+		artifacts:       map[int64]*IntelligenceProbeArtifact{},
 		auditResults:    map[int64]*IntelligenceAuditResult{},
 		auditJobs:       map[int64]*IntelligenceAuditJob{},
 		probeKeys:       map[int64]string{},
 		auditIQs:        map[int64][]int{},
 		baselineUpdates: map[int64]float64{},
+		disabledGroups:  map[int64]bool{},
 		nextID:          1,
 	}
 }
@@ -73,14 +81,82 @@ func (r *fakeIntelligenceRepo) CreateIntelligenceTarget(ctx context.Context, tar
 	return nil
 }
 
-func (r *fakeIntelligenceRepo) UpdateIntelligenceTarget(ctx context.Context, target *IntelligenceProbeTarget) error {
+func (r *fakeIntelligenceRepo) UpdateIntelligenceTargetWithSchedule(ctx context.Context, target *IntelligenceProbeTarget, nextProbe, nextAnimation, nextAudit *time.Time, resetHistory bool) error {
 	for i := range r.targets {
 		if r.targets[i].ID == target.ID {
-			r.targets[i] = *target
+			updated := *target
+			// Match the real repository: schedule columns stay unless new values
+			// are supplied explicitly.
+			updated.NextProbeAt = r.targets[i].NextProbeAt
+			updated.NextAnimationAt = r.targets[i].NextAnimationAt
+			updated.NextAuditAt = r.targets[i].NextAuditAt
+			if nextProbe != nil {
+				updated.NextProbeAt = *nextProbe
+			}
+			if nextAnimation != nil {
+				updated.NextAnimationAt = *nextAnimation
+			}
+			if nextAudit != nil {
+				updated.NextAuditAt = *nextAudit
+			}
+			if resetHistory {
+				updated.LastProbeAt = nil
+				updated.LastAnimationAt = nil
+				updated.LastAuditAt = nil
+			} else {
+				updated.LastProbeAt = r.targets[i].LastProbeAt
+				updated.LastAnimationAt = r.targets[i].LastAnimationAt
+				updated.LastAuditAt = r.targets[i].LastAuditAt
+			}
+			r.targets[i] = updated
 			return nil
 		}
 	}
 	return ErrIntelligenceTargetNotFound
+}
+
+func (r *fakeIntelligenceRepo) UpdateIntelligenceTargetSchedule(ctx context.Context, targetID int64, nextProbe, nextAnimation, nextAudit *time.Time) error {
+	for i := range r.targets {
+		if r.targets[i].ID == targetID {
+			if nextProbe != nil {
+				r.targets[i].NextProbeAt = *nextProbe
+			}
+			if nextAnimation != nil {
+				r.targets[i].NextAnimationAt = *nextAnimation
+			}
+			if nextAudit != nil {
+				r.targets[i].NextAuditAt = *nextAudit
+			}
+			return nil
+		}
+	}
+	return ErrIntelligenceTargetNotFound
+}
+
+func (r *fakeIntelligenceRepo) DeleteIntelligenceTargetAndDisableProbeKeys(ctx context.Context, id int64) ([]string, error) {
+	var groupID int64
+	found := false
+	for i := range r.targets {
+		if r.targets[i].ID == id {
+			groupID = r.targets[i].GroupID
+			r.targets = append(r.targets[:i], r.targets[i+1:]...)
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, ErrIntelligenceTargetNotFound
+	}
+	for _, target := range r.targets {
+		if target.GroupID == groupID {
+			return nil, nil
+		}
+	}
+	r.disabledGroups[groupID] = true
+	if key := r.probeKeys[groupID]; key != "" {
+		return []string{key}, nil
+	}
+	return nil, nil
 }
 
 func (r *fakeIntelligenceRepo) DeleteIntelligenceTarget(ctx context.Context, id int64) error {
@@ -93,13 +169,33 @@ func (r *fakeIntelligenceRepo) DeleteIntelligenceTarget(ctx context.Context, id 
 	return ErrIntelligenceTargetNotFound
 }
 
+func (r *fakeIntelligenceRepo) targetModel(targetID int64) string {
+	for _, target := range r.targets {
+		if target.ID == targetID {
+			return target.Model
+		}
+	}
+	return ""
+}
+
+func (r *fakeIntelligenceRepo) runMatchesTargetModel(targetID int64, runModel string) bool {
+	model := r.targetModel(targetID)
+	return model == "" || runModel == "" || runModel == model
+}
+
 func (r *fakeIntelligenceRepo) ListRecentIntelligenceProbeRuns(ctx context.Context, targetID int64, kind string, limit int) ([]IntelligenceProbeRun, error) {
 	runs := make([]IntelligenceProbeRun, 0, len(r.runs[targetID]))
 	for _, run := range r.runs[targetID] {
-		if kind == "" || run.Kind == kind {
+		if (kind == "" || run.Kind == kind) && r.runMatchesTargetModel(targetID, run.Model) {
 			runs = append(runs, run)
 		}
 	}
+	sort.SliceStable(runs, func(i, j int) bool {
+		if runs[i].CreatedAt.Equal(runs[j].CreatedAt) {
+			return runs[i].ID > runs[j].ID
+		}
+		return runs[i].CreatedAt.After(runs[j].CreatedAt)
+	})
 	if len(runs) > limit {
 		runs = runs[:limit]
 	}
@@ -111,21 +207,106 @@ func (r *fakeIntelligenceRepo) CountIntelligenceProbeDayStats(ctx context.Contex
 }
 
 func (r *fakeIntelligenceRepo) GetLatestIntelligenceProbeRun(ctx context.Context, targetID int64, kind string) (*IntelligenceProbeRun, error) {
+	var best *IntelligenceProbeRun
 	for i := range r.runs[targetID] {
-		if r.runs[targetID][i].Kind == kind {
-			run := r.runs[targetID][i]
-			return &run, nil
+		run := r.runs[targetID][i]
+		if run.Kind != kind || !r.runMatchesTargetModel(targetID, run.Model) {
+			continue
+		}
+		if best == nil || run.CreatedAt.After(best.CreatedAt) || (run.CreatedAt.Equal(best.CreatedAt) && run.ID > best.ID) {
+			copy := run
+			best = &copy
 		}
 	}
-	return nil, nil
+	return best, nil
 }
 
 func (r *fakeIntelligenceRepo) GetLatestIntelligenceAnimationArtifact(ctx context.Context, targetID int64) (*IntelligenceArtifactMeta, error) {
 	return r.animationMeta[targetID], nil
 }
 
+func (r *fakeIntelligenceRepo) GetIntelligenceArtifact(ctx context.Context, id int64) (*IntelligenceProbeArtifact, error) {
+	artifact, ok := r.artifacts[id]
+	if !ok || artifact == nil {
+		return nil, ErrIntelligenceArtifactNotFound
+	}
+	copy := *artifact
+	return &copy, nil
+}
+
 func (r *fakeIntelligenceRepo) CacheRatesIntelligence24h(ctx context.Context, groupIDs []int64, since time.Time, excludeUserID int64) (map[int64]IntelligenceCacheRate, error) {
 	return r.cacheRates, nil
+}
+
+func (r *fakeIntelligenceRepo) ListIntelligenceStatusProbeRuns(ctx context.Context, targetIDs []int64, kind string, limit int) (map[int64][]IntelligenceProbeRun, error) {
+	if r.statusErr != nil {
+		return nil, r.statusErr
+	}
+	out := map[int64][]IntelligenceProbeRun{}
+	for _, targetID := range targetIDs {
+		runs, _ := r.ListRecentIntelligenceProbeRuns(ctx, targetID, kind, limit)
+		out[targetID] = runs
+	}
+	return out, nil
+}
+
+func (r *fakeIntelligenceRepo) CountIntelligenceProbeDayStatsBatch(ctx context.Context, targetIDs []int64, kind string, since time.Time) (map[int64]IntelligenceProbeDayStats, error) {
+	out := map[int64]IntelligenceProbeDayStats{}
+	for _, targetID := range targetIDs {
+		out[targetID] = r.dayStats[targetID]
+	}
+	return out, nil
+}
+
+func (r *fakeIntelligenceRepo) GetLatestIntelligenceAnimationArtifacts(ctx context.Context, targetIDs []int64) (map[int64]*IntelligenceArtifactMeta, error) {
+	out := map[int64]*IntelligenceArtifactMeta{}
+	for _, targetID := range targetIDs {
+		if meta := r.animationMeta[targetID]; meta != nil {
+			copy := *meta
+			out[targetID] = &copy
+		}
+	}
+	return out, nil
+}
+
+func (r *fakeIntelligenceRepo) GetLatestIntelligenceProbeRuns(ctx context.Context, targetIDs []int64, kind string) (map[int64]*IntelligenceProbeRun, error) {
+	out := map[int64]*IntelligenceProbeRun{}
+	for _, targetID := range targetIDs {
+		if run, _ := r.GetLatestIntelligenceProbeRun(ctx, targetID, kind); run != nil {
+			out[targetID] = run
+		}
+	}
+	return out, nil
+}
+
+func (r *fakeIntelligenceRepo) GetLatestIntelligenceAuditResults(ctx context.Context, targetIDs []int64) (map[int64]*IntelligenceAuditResult, error) {
+	out := map[int64]*IntelligenceAuditResult{}
+	for _, targetID := range targetIDs {
+		result := r.auditResults[targetID]
+		if result == nil {
+			continue
+		}
+		if model := r.targetModel(targetID); model != "" && result.Model != "" && result.Model != model {
+			continue
+		}
+		out[targetID] = result
+	}
+	return out, nil
+}
+
+func (r *fakeIntelligenceRepo) GetLatestIntelligenceAuditJobs(ctx context.Context, targetIDs []int64) (map[int64]*IntelligenceAuditJob, error) {
+	out := map[int64]*IntelligenceAuditJob{}
+	for _, targetID := range targetIDs {
+		job := r.auditJobs[targetID]
+		if job == nil {
+			continue
+		}
+		if model := r.targetModel(targetID); model != "" && job.Model != "" && job.Model != model {
+			continue
+		}
+		out[targetID] = job
+	}
+	return out, nil
 }
 
 func (r *fakeIntelligenceRepo) FindIntelligenceProbeAPIKey(ctx context.Context, groupID int64) (int64, string, bool, error) {
@@ -181,10 +362,23 @@ func (r *fakeIntelligenceRepo) MarkIntelligenceAuditAttempt(ctx context.Context,
 }
 
 func (r *fakeIntelligenceRepo) InsertIntelligenceAuditResult(ctx context.Context, result *IntelligenceAuditResult) error {
+	return r.SaveIntelligenceAuditResultAndBaseline(ctx, result, nil)
+}
+
+func (r *fakeIntelligenceRepo) SaveIntelligenceAuditResultAndBaseline(ctx context.Context, result *IntelligenceAuditResult, baseline *float64) error {
+	if r.insertResultErr != nil {
+		return r.insertResultErr
+	}
+	if baseline != nil && r.updateBaselineErr != nil {
+		return r.updateBaselineErr
+	}
 	result.ID = int64(len(r.insertedResults) + 1)
 	result.CreatedAt = time.Now()
 	r.insertedResults = append(r.insertedResults, result)
 	r.auditResults[result.TargetID] = result
+	if baseline != nil {
+		r.baselineUpdates[result.TargetID] = *baseline
+	}
 	return nil
 }
 
@@ -200,13 +394,23 @@ func (r *fakeIntelligenceRepo) ListIntelligenceAuditIQScores(ctx context.Context
 	return r.auditIQs[targetID], nil
 }
 
-func (r *fakeIntelligenceRepo) UpdateIntelligenceBaselineIQ(ctx context.Context, targetID int64, baseline float64) error {
-	r.baselineUpdates[targetID] = baseline
-	return nil
-}
-
 func (r *fakeIntelligenceRepo) ListActiveIntelligenceAuditJobs(ctx context.Context) ([]IntelligenceAuditJob, error) {
 	return nil, nil
+}
+
+func (r *fakeIntelligenceRepo) CountRecentIntelligenceAuditFailures(ctx context.Context, targetID int64, since time.Time) (int, error) {
+	count := 0
+	model := r.targetModel(targetID)
+	for _, job := range r.createdJobs {
+		if job.TargetID != targetID || job.Status != IntelligenceAuditStatusError || job.CreatedAt.Before(since) {
+			continue
+		}
+		if model != "" && job.Model != "" && job.Model != model {
+			continue
+		}
+		count++
+	}
+	return count, nil
 }
 
 func (r *fakeIntelligenceRepo) ListDueIntelligenceAuditTargets(ctx context.Context, now time.Time, limit int) ([]IntelligenceProbeTarget, error) {
@@ -227,7 +431,8 @@ func (r *fakeIntelligenceRepo) PruneIntelligenceData(ctx context.Context, before
 
 type fakeIntelligenceGroupRepo struct {
 	GroupRepository
-	group *Group
+	group        *Group
+	activeGroups []Group
 }
 
 func (r *fakeIntelligenceGroupRepo) GetByID(ctx context.Context, id int64) (*Group, error) {
@@ -237,11 +442,49 @@ func (r *fakeIntelligenceGroupRepo) GetByID(ctx context.Context, id int64) (*Gro
 	return r.group, nil
 }
 
+func (r *fakeIntelligenceGroupRepo) ListActive(ctx context.Context) ([]Group, error) {
+	if len(r.activeGroups) > 0 {
+		return append([]Group(nil), r.activeGroups...), nil
+	}
+	if r.group != nil {
+		return []Group{*r.group}, nil
+	}
+	return nil, nil
+}
+
 type fakeIntelligenceUserRepo struct {
 	UserRepository
 	user        *User
+	users       map[int64]*User
 	createdUser *User
 	getErr      error
+}
+
+func (r *fakeIntelligenceUserRepo) GetByID(ctx context.Context, id int64) (*User, error) {
+	if r.users != nil {
+		if user, ok := r.users[id]; ok && user != nil {
+			copy := *user
+			return &copy, nil
+		}
+	}
+	if r.user != nil && r.user.ID == id {
+		copy := *r.user
+		return &copy, nil
+	}
+	return nil, ErrUserNotFound
+}
+
+type fakeIntelligenceUserSubRepo struct {
+	UserSubscriptionRepository
+	subs []UserSubscription
+	err  error
+}
+
+func (r *fakeIntelligenceUserSubRepo) ListActiveByUserID(ctx context.Context, userID int64) ([]UserSubscription, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	return append([]UserSubscription(nil), r.subs...), nil
 }
 
 func (r *fakeIntelligenceUserRepo) GetByEmail(ctx context.Context, email string) (*User, error) {
@@ -355,6 +598,12 @@ func TestIntelligenceTargetUpdateAndScheduleReset(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, updated.BaselineIQScore)
 
+	require.Error(t, svc.ResetTargetSchedule(context.Background(), created.ID, "audit"))
+
+	enabled := true
+	updated, err = svc.UpdateTarget(context.Background(), created.ID, IntelligenceProbeTargetInput{Enabled: &enabled})
+	require.NoError(t, err)
+	require.True(t, updated.Enabled)
 	require.NoError(t, svc.ResetTargetSchedule(context.Background(), created.ID, "audit"))
 	updated, _ = repo.GetIntelligenceTarget(context.Background(), created.ID)
 	require.True(t, updated.NextAuditAt.Equal(svc.clock()))
@@ -646,7 +895,9 @@ func TestIntelligenceRunnerSubmitsAtMostOneAuditPerMinute(t *testing.T) {
 func TestIntelligenceRunQuestionPromptFallback(t *testing.T) {
 	_, question := intelligenceRound(time.Now())
 	require.Equal(t, "小明有 3 个盒子", intelligenceRunQuestionPrompt(IntelligenceProbeRun{QuestionPrompt: "小明有 3 个盒子"}))
-	require.Equal(t, question.Prompt, intelligenceRunQuestionPrompt(IntelligenceProbeRun{QuestionID: "123:" + question.ID}))
+	require.NotEmpty(t, intelligenceRunQuestionPrompt(IntelligenceProbeRun{QuestionPrompt: question.Prompt}))
+	require.NotContains(t, intelligenceRunQuestionPrompt(IntelligenceProbeRun{QuestionPrompt: question.Prompt}), "[URL]")
+	require.Contains(t, intelligenceRunQuestionPrompt(IntelligenceProbeRun{QuestionID: "123:q02"}), "这个数是多少")
 	require.Equal(t, intelligenceAnimationPrompt, intelligenceRunQuestionPrompt(IntelligenceProbeRun{QuestionID: "pelican"}))
 	require.Empty(t, intelligenceRunQuestionPrompt(IntelligenceProbeRun{QuestionID: "unknown"}))
 }

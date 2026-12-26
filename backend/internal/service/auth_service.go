@@ -581,6 +581,9 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (string
 // 为了满足现有数据库约束（需要密码哈希），新用户会生成随机密码并进行哈希保存。
 func (s *AuthService) LoginOrRegisterOAuth(ctx context.Context, email, username string) (string, *User, error) {
 	email = strings.TrimSpace(email)
+	if isIntelligenceProbeEmail(email) {
+		return "", nil, ErrEmailReserved
+	}
 	if email == "" || len(email) > 255 {
 		return "", nil, infraerrors.BadRequest("INVALID_EMAIL", "invalid email")
 	}
@@ -592,6 +595,7 @@ func (s *AuthService) LoginOrRegisterOAuth(ctx context.Context, email, username 
 	if len([]rune(username)) > 100 {
 		username = string([]rune(username)[:100])
 	}
+	username = sanitizeReservedUsername(username)
 
 	user, err := s.userRepo.GetByEmail(ctx, email)
 	if err != nil {
@@ -703,6 +707,9 @@ func (s *AuthService) LoginOrRegisterOAuthWithTokenPairAndPromoCode(ctx context.
 }
 
 func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, email, username, invitationCode, affiliateCode, promoCode, signupSource string) (*TokenPair, *User, error) {
+	if isIntelligenceProbeEmail(email) {
+		return nil, nil, ErrEmailReserved
+	}
 	// 检查 refreshTokenCache 是否可用
 	if s.refreshTokenCache == nil {
 		return nil, nil, errors.New("refresh token cache not configured")
@@ -720,6 +727,7 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 	if len([]rune(username)) > 100 {
 		username = string([]rune(username)[:100])
 	}
+	username = sanitizeReservedUsername(username)
 
 	user, err := s.userRepo.GetByEmail(ctx, email)
 	created := false
@@ -1425,12 +1433,29 @@ func randomHexString(byteLength int) (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
+func isIntelligenceProbeEmail(email string) bool {
+	return strings.EqualFold(strings.TrimSpace(email), IntelligenceProbeUserEmail)
+}
+
 func isReservedEmail(email string) bool {
 	normalized := strings.ToLower(strings.TrimSpace(email))
-	return strings.HasSuffix(normalized, LinuxDoConnectSyntheticEmailDomain) ||
+	return isIntelligenceProbeEmail(normalized) ||
+		strings.HasSuffix(normalized, LinuxDoConnectSyntheticEmailDomain) ||
 		strings.HasSuffix(normalized, OIDCConnectSyntheticEmailDomain) ||
 		strings.HasSuffix(normalized, WeChatConnectSyntheticEmailDomain) ||
 		strings.HasSuffix(normalized, DingTalkConnectSyntheticEmailDomain)
+}
+
+func isReservedUsername(username string) bool {
+	return strings.EqualFold(strings.TrimSpace(username), IntelligenceProbeUsername)
+}
+
+func sanitizeReservedUsername(username string) string {
+	username = strings.TrimSpace(username)
+	if isReservedUsername(username) {
+		return ""
+	}
+	return username
 }
 
 // GenerateToken 生成JWT access token

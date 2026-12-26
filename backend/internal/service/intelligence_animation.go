@@ -1,6 +1,7 @@
 package service
 
 import (
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -35,21 +36,58 @@ func sanitizeIntelligenceAnimationHTML(raw string) (html string, hasSVG, hasAnim
 	if !strings.Contains(lower, "<svg") {
 		return "", false, false, false
 	}
-	hasAnimation = strings.Contains(lower, "<animate") ||
-		strings.Contains(lower, "@keyframes") ||
-		strings.Contains(lower, "requestanimationframe") ||
-		strings.Contains(lower, "setinterval") ||
-		strings.Contains(lower, "settimeout") ||
-		strings.Contains(lower, "animation:") ||
-		strings.Contains(lower, "animation-duration") ||
-		strings.Contains(lower, "<script")
+	clean := intelligenceStripMarkupComments(lower)
+	hasSMIL := strings.Contains(clean, "<animate") ||
+		strings.Contains(clean, "<set ") ||
+		strings.Contains(clean, "<set>")
+	hasCSS := intelligenceHasActiveCSSAnimation(clean)
+	hasJS := intelligenceJSAnimationCallRe.MatchString(clean)
+	hasAnimation = hasSMIL || hasCSS || hasJS
 	return doc, true, hasAnimation, true
+}
+
+var (
+	intelligenceHTMLCommentRe     = regexp.MustCompile(`(?s)<!--.*?-->`)
+	intelligenceCSSCommentRe      = regexp.MustCompile(`(?s)/\*.*?\*/`)
+	intelligenceCSSAnimationRe    = regexp.MustCompile(`(?i)animation(?:-name)?\s*:\s*([^;{}"']+)`)
+	intelligenceJSAnimationCall   = regexp.MustCompile(`(?i)(?:requestanimationframe|setinterval|settimeout)\s*\(|\.animate\s*\(`)
+	intelligenceJSAnimationCallRe = intelligenceJSAnimationCall
+)
+
+func intelligenceStripMarkupComments(s string) string {
+	s = intelligenceHTMLCommentRe.ReplaceAllString(s, " ")
+	return intelligenceCSSCommentRe.ReplaceAllString(s, " ")
+}
+
+func intelligenceHasActiveCSSAnimation(lower string) bool {
+	if !strings.Contains(lower, "@keyframes") {
+		return false
+	}
+	matches := intelligenceCSSAnimationRe.FindAllStringSubmatch(lower, -1)
+	for _, match := range matches {
+		if len(match) < 2 {
+			continue
+		}
+		value := strings.ReplaceAll(match[1], ",", " ")
+		active := false
+		for _, token := range strings.Fields(value) {
+			if token == "none" || strings.HasPrefix(token, "!") {
+				continue
+			}
+			active = true
+			break
+		}
+		if active {
+			return true
+		}
+	}
+	return false
 }
 
 func findIntelligenceHTMLStart(s string) int {
 	lower := strings.ToLower(s)
 	best := -1
-	for _, marker := range []string{"<!doctype html", "<html", "<svg"} {
+	for _, marker := range []string{"<!doctype html", "<html", "<head>", "<head ", "<body", "<style", "<script", "<svg"} {
 		idx := strings.Index(lower, marker)
 		if idx >= 0 && (best < 0 || idx < best) {
 			best = idx
@@ -61,21 +99,13 @@ func findIntelligenceHTMLStart(s string) int {
 // intelligenceAnimationSandboxDocument wraps the model document with a strict
 // CSP meta tag. The iframe additionally uses sandbox="allow-scripts" without
 // allow-same-origin, so model scripts cannot access the admin origin.
+const intelligenceAnimationCSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none';"
+
+// intelligenceAnimationSandboxDocument wraps the model document in a fixed
+// shell. The strict CSP meta tag is always emitted before any model markup so
+// model-controlled content (for example <header>, comments or script strings)
+// can never change where the policy is inserted.
 func intelligenceAnimationSandboxDocument(html string) string {
-	lower := strings.ToLower(strings.TrimSpace(html))
-	// Always prepend our strict CSP: multiple policies intersect, so a CSP
-	// supplied later by the model can never loosen this one.
-	const meta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none';">`
-	if idx := strings.Index(lower, "<head"); idx >= 0 {
-		if end := strings.Index(lower[idx:], ">"); end >= 0 {
-			insertAt := idx + end + 1
-			return html[:insertAt] + meta + html[insertAt:]
-		}
-	}
-	if strings.HasPrefix(lower, "<!doctype html") || strings.HasPrefix(lower, "<html") {
-		if end := strings.Index(lower, ">"); end >= 0 {
-			return html[:end+1] + "<head>" + meta + "</head>" + html[end+1:]
-		}
-	}
-	return "<!DOCTYPE html><html><head>" + meta + "</head><body>" + html + "</body></html>"
+	trimmed := strings.TrimSpace(html)
+	return "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"" + intelligenceAnimationCSP + "\"><style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#fff}svg{display:block;width:100%;height:100%}</style></head><body>" + trimmed + "</body></html>"
 }

@@ -166,7 +166,7 @@
           {{ t('admin.intelligence.card.auditDetail') }}
         </button>
         <button
-          v-if="canManage && item.target.audit_enabled"
+          v-if="canManage && item.target.enabled && item.target.audit_enabled"
           type="button"
           class="rounded-lg border border-gray-200 px-2.5 py-1 text-[11px] font-medium text-gray-600 transition-colors hover:bg-gray-50 disabled:opacity-50 dark:border-dark-600 dark:text-gray-300 dark:hover:bg-dark-700"
           :disabled="running"
@@ -196,13 +196,14 @@ import Icon from '@/components/icons/Icon.vue'
 import ProbeTrendStrip from './ProbeTrendStrip.vue'
 import SpeedTrendSparkline from './SpeedTrendSparkline.vue'
 import AnimationPreview from './AnimationPreview.vue'
+import { formatIntelligenceTime } from '@/utils/intelligenceFormat'
 import type { IntelligenceAuditResult, IntelligenceProbeState, IntelligenceProbeTarget, IntelligenceStatusItem } from '@/api/admin/intelligence'
 
 const props = withDefaults(defineProps<{
   item: IntelligenceStatusItem
   canManage?: boolean
 }>(), {
-  canManage: true
+  canManage: false
 })
 
 const emit = defineEmits<{
@@ -212,7 +213,7 @@ const emit = defineEmits<{
   (e: 'view-runs', target: IntelligenceProbeTarget): void
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const running = ref(false)
 
 async function run(kind: 'probe' | 'animation' | 'audit') {
@@ -261,16 +262,7 @@ function formatPlainNumber(value: number) {
 }
 
 function formatTime(value: string) {
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return '—'
-  return new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  }).format(d)
+  return formatIntelligenceTime(value, locale?.value)
 }
 
 function intervalLabel(seconds: number) {

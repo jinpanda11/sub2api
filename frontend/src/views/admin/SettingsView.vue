@@ -1559,7 +1559,7 @@
                 </div>
                 <Toggle v-model="form.password_reset_enabled" />
               </div>
-              <!-- Site URL: used by email links and server-side callbacks such as intelligence audits -->
+              <!-- Site URL: used by email links (password reset, etc.) -->
               <div
                 class="border-t border-gray-100 pt-4 dark:border-dark-700"
               >

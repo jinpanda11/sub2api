@@ -80,6 +80,9 @@ var definitions = []permissionDefinition{
 	{Permission{"ops.alerts.read", "读取全站告警规则与事件", "监控", "global"}, []string{"GET /ops/alert-rules", "GET /ops/alert-events", "GET /ops/alert-events/:id"}},
 	{Permission{"ops.alerts.write", "修改告警规则、状态与静默", "监控", "global"}, []string{"POST /ops/alert-rules", "PUT /ops/alert-rules/:id", "DELETE /ops/alert-rules/:id", "PUT /ops/alert-events/:id/status", "POST /ops/alert-silences"}},
 	{Permission{"system.read", "读取系统版本与可更新版本", "系统", "global"}, []string{"GET /system/version", "GET /system/check-updates", "GET /system/rollback-versions"}},
+	{Permission{"intelligence.read", "读取智力状态、检测记录与动画产物", "监控", "global"}, []string{"GET /intelligence/status", "GET /intelligence/settings", "GET /intelligence/runs", "GET /intelligence/artifacts/:id"}},
+	{Permission{"intelligence.targets.write", "创建、修改、删除智力检测目标", "监控", "global"}, []string{"POST /intelligence/targets", "PUT /intelligence/targets/:id", "DELETE /intelligence/targets/:id"}},
+	{Permission{"intelligence.run", "手动触发智力检测", "监控", "global"}, []string{"POST /intelligence/targets/:id/run"}},
 }
 
 func PermissionCatalog() []Permission {

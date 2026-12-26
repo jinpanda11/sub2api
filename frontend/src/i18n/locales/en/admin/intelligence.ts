@@ -1,17 +1,28 @@
 export default {
   intelligence: {
       title: 'Intelligence status',
-      updatedAt: 'Updated {time} · Beijing time',
+      updatedAt: 'Updated {time}',
       refresh: 'Refresh',
-      refreshing: 'Updating',
       loadFailed: 'Failed to load intelligence status',
       retry: 'Retry',
       config: 'Detection settings',
       addTarget: 'Add detection target',
       emptyTitle: 'No detection targets yet',
       emptyHint: 'Add a “group + model” target and the system will probe it on the configured interval.',
-      gatewayNotConfigured: 'Site URL is not configured (Settings → Security → Registration → Site URL); standard audits cannot be submitted.',
+      gatewayNotConfigured: 'The standard-audit callback URL is not configured (Detection settings → Standard audit settings, or fall back to Site URL); standard audits cannot be submitted.',
       chanshuiService: 'Standard audit service: {url}',
+      settings: {
+        title: 'Standard audit settings',
+        chanshuiService: 'Audit service: {url}',
+        chanshuiHint: 'Defaults to https://chanshui.cc and can be overridden with the INTELLIGENCE_CHANSHUI_URL environment variable.',
+        auditBaseUrl: 'Audit callback site URL',
+        auditBaseUrlPlaceholder: 'https://your-sub2api.example.com',
+        auditBaseUrlHint: 'HTTPS entry used by chanshui to reach this site for standard audits; it must share the Site URL origin or belong to an origin allowed by deployment config (http://localhost is allowed for local debugging). Leave empty to fall back to Site URL. This does not affect password reset links in emails.',
+        save: 'Save',
+        saved: 'Standard audit settings saved',
+        invalidUrl: 'Enter a valid http(s) URL, or leave empty to use Site URL',
+        loadFailed: 'Failed to load standard audit settings'
+      },
       rules: {
         intro: 'The same reasoning question is sampled periodically. This only reflects performance on this type of question, not the model’s full capability.',
         howTitle: 'How it probes',
@@ -25,12 +36,12 @@ export default {
         stateTitle: 'State',
         stateDesc: 'Uses the lower of the latest 50 and 24h pass rates: 98%+ stable, 90%+ fluctuating, below 90% high risk. Five consecutive request failures show request error; fewer than 10 probes show observing.',
         animationTitle: 'Animation task',
-        animationDesc: 'Periodically asks the model for an SVG animation of a pelican riding a bicycle and runs the generated code directly. Every model gets the same prompt. For visual comparison only; excluded from pass rate and service score.'
+        animationDesc: 'Periodically asks the model for a looping SVG animation of a pelican riding a bicycle. The output must actually move (pedaling, spinning wheels, etc.); a static SVG is rejected. The page runs the generated code directly to display the animation. Every model gets the same prompt. For visual comparison only; excluded from pass rate and service score.'
       },
       card: {
         passRate: 'Pass rate',
         recentPassed: '{passed} of last {total} passed',
-        dayRate: '24h {rate}%',
+        dayRate: '24h {rate}',
         probeTrend: 'Probe trend',
         recentRuns: 'Last {count} probes',
         speedTrend: 'Speed trend',
@@ -46,6 +57,7 @@ export default {
         animationFailed: 'Animation generation failed: {error}',
         animationArtifactMissing: 'Animation was generated but the artifact could not be loaded; retry.',
         animationLoading: 'Loading…',
+        animationLoadFailed: 'Failed to load animation',
         animationOpen: 'Open animation',
         animationDialogTitle: 'Animation · {model}',
         auditTitle: 'Standard audit',
@@ -57,7 +69,6 @@ export default {
         auditFingerprint: 'Fingerprint',
         auditIntegrity: 'Integrity',
         auditIntegrityValue: '{score}% (coverage {coverage}%)',
-        auditDecision: 'Verdict',
         auditTime: 'Audited {time}',
         auditDetail: 'Details',
         auditRun: 'Audit now',
@@ -65,8 +76,7 @@ export default {
         latestQuestion: 'Latest question: {question}',
         probes: 'Section details',
         noAuditYet: 'No standard audit yet',
-        scoreUnit: 'pts',
-        cacheIncluded: '24h cache rate {rate}%',
+        cacheIncluded: '24h cache rate {rate}',
         cacheOmitted: 'No real requests in 24h; cache rate omitted',
         noSpeedData: 'No speed data yet',
         noRuns: 'No probe runs yet'
@@ -128,14 +138,13 @@ export default {
         auditTimeout: 'Audit timeout (s)',
         baselineIQ: 'IQ baseline (optional)',
         baselineHint: 'When empty, the highest of the first 3 complete audits becomes the baseline.',
+        baselineInvalid: 'IQ baseline must be greater than 0 and at most 100',
         clearBaseline: 'Clear current baseline',
         save: 'Save',
         saving: 'Saving…',
         cancel: 'Cancel',
         edit: 'Edit',
         delete: 'Delete',
-        deleteConfirmTitle: 'Delete detection target?',
-        deleteConfirmMessage: 'The target configuration and probe history will be deleted. The group itself is not affected.',
         created: 'Detection target created',
         updated: 'Detection target updated',
         deleted: 'Detection target deleted',
@@ -144,6 +153,9 @@ export default {
         runProbe: 'Probe now',
         runAnimation: 'Generate animation now',
         runAudit: 'Audit now',
+        disabledHint: 'Target is disabled; manual runs are unavailable',
+        animationDisabledHint: 'Animation task is disabled',
+        auditDisabledHint: 'Standard audit is disabled',
         runQueued: 'Queued for execution; results will refresh automatically',
         runFailed: 'Failed to queue detection',
         protocols: {
@@ -159,7 +171,15 @@ export default {
           cache: 'Cache read/write',
           tools: 'Tool calls',
           web: 'Web evidence',
-          thinking: 'Thinking trace'
+          thinking: 'Thinking trace',
+          tokenizer: 'Tokenizer',
+          identity_signals: 'Identity signals',
+          knowledge: 'Knowledge',
+          token_inflation: 'Token inflation',
+          deepseek_official: 'DeepSeek official',
+          kimi_kvv: 'Kimi KVV',
+          gpt_official: 'GPT official',
+          vision: 'Vision'
         }
       }
   }

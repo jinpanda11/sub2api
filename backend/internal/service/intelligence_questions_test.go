@@ -22,15 +22,30 @@ func TestIntelligenceRoundIsStableWithinTenMinutes(t *testing.T) {
 	require.Contains(t, intelligenceReasoningPromptFor(questionA), "最终答案")
 }
 
-func TestIntelligenceQuestionBankHasUniqueIDsAndAnswers(t *testing.T) {
+func TestIntelligenceRoundUsesChanshuiBattery(t *testing.T) {
+	base := time.Date(2026, 12, 26, 4, 0, 0, 0, time.UTC)
 	seen := map[string]bool{}
-	for _, q := range intelligenceQuestions {
+	for i := 0; i < 9; i++ {
+		_, q := intelligenceRound(base.Add(time.Duration(i*10) * time.Minute))
+		require.NotNil(t, q.Chanshui)
 		require.NotEmpty(t, q.ID)
 		require.NotEmpty(t, q.Prompt)
 		require.NotEmpty(t, q.Expected)
-		require.False(t, seen[q.ID], "duplicate question id %s", q.ID)
+		require.Equal(t, q.Chanshui.Prompt, q.Prompt)
+		require.Equal(t, q.Chanshui.Answer, q.Expected)
+		require.Contains(t, q.Prompt, "最终答案")
 		seen[q.ID] = true
 	}
+	require.Len(t, seen, 9, "nine consecutive rounds should cover Q1-Q9")
+}
+
+func TestJudgeIntelligenceProbeAnswerUsesChanshuiJudge(t *testing.T) {
+	_, q := intelligenceRound(time.Date(2026, 12, 26, 4, 0, 0, 0, time.UTC))
+	require.NotNil(t, q.Chanshui)
+	passed, answer := judgeIntelligenceProbeAnswer(q, "思考过程\n最终答案: "+q.Expected)
+	require.True(t, passed, "answer=%q expected=%q", answer, q.Expected)
+	passed, _ = judgeIntelligenceProbeAnswer(q, "最终答案: definitely-wrong")
+	require.False(t, passed)
 }
 
 func TestJudgeIntelligenceAnswer(t *testing.T) {
@@ -80,6 +95,24 @@ func TestJudgeIntelligenceAnswer(t *testing.T) {
 			name:     "weekday abbreviation",
 			question: intelligenceQuestion{Expected: "星期五"},
 			response: "100 天后是周五。最终答案：周五",
+			wantPass: true,
+		},
+		{
+			name:     "answer followed by parenthesized expression takes first number",
+			question: intelligenceQuestion{Expected: "17"},
+			response: "最终答案：17（3×5+2）",
+			wantPass: true,
+		},
+		{
+			name:     "answer with arithmetic expression after equals",
+			question: intelligenceQuestion{Expected: "17"},
+			response: "最终答案：3×5+2=17",
+			wantPass: true,
+		},
+		{
+			name:     "answer on left side of equals",
+			question: intelligenceQuestion{Expected: "17"},
+			response: "最终答案：17 = 3×5+2",
 			wantPass: true,
 		},
 		{

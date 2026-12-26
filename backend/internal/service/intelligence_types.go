@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -109,6 +110,21 @@ type IntelligenceProbeTarget struct {
 	UpdatedAt                time.Time  `json:"updated_at"`
 }
 
+// MarshalJSON omits zero schedule timestamps (used when the status response is
+// sanitized for read-only users) while keeping the normal admin payload intact.
+func (t IntelligenceProbeTarget) MarshalJSON() ([]byte, error) {
+	type alias IntelligenceProbeTarget
+	if t.NextProbeAt.IsZero() && t.NextAnimationAt.IsZero() && t.NextAuditAt.IsZero() {
+		return json.Marshal(struct {
+			alias
+			NextProbeAt     *time.Time `json:"next_probe_at,omitempty"`
+			NextAnimationAt *time.Time `json:"next_animation_at,omitempty"`
+			NextAuditAt     *time.Time `json:"next_audit_at,omitempty"`
+		}{alias: alias(t)})
+	}
+	return json.Marshal(alias(t))
+}
+
 // IntelligenceProbeTargetInput carries admin CRUD input.
 type IntelligenceProbeTargetInput struct {
 	GroupID                  int64     `json:"group_id"`
@@ -181,7 +197,9 @@ type IntelligenceProbeArtifact struct {
 	ID           int64     `json:"id"`
 	RunID        int64     `json:"run_id"`
 	TargetID     int64     `json:"target_id"`
+	Model        string    `json:"-"`
 	HTML         string    `json:"html"`
+	RenderURL    string    `json:"render_url,omitempty"`
 	HTMLBytes    int       `json:"html_bytes"`
 	HasSVG       bool      `json:"has_svg"`
 	HasAnimation bool      `json:"has_animation"`
@@ -267,8 +285,10 @@ type IntelligenceRepository interface {
 	ListIntelligenceTargets(ctx context.Context) ([]IntelligenceProbeTarget, error)
 	GetIntelligenceTarget(ctx context.Context, id int64) (*IntelligenceProbeTarget, error)
 	CreateIntelligenceTarget(ctx context.Context, target *IntelligenceProbeTarget) error
-	UpdateIntelligenceTarget(ctx context.Context, target *IntelligenceProbeTarget) error
+	UpdateIntelligenceTargetWithSchedule(ctx context.Context, target *IntelligenceProbeTarget, nextProbe, nextAnimation, nextAudit *time.Time, resetHistory bool) error
+	UpdateIntelligenceTargetSchedule(ctx context.Context, targetID int64, nextProbe, nextAnimation, nextAudit *time.Time) error
 	DeleteIntelligenceTarget(ctx context.Context, id int64) error
+	DeleteIntelligenceTargetAndDisableProbeKeys(ctx context.Context, id int64) ([]string, error)
 
 	ListDueIntelligenceProbeTargets(ctx context.Context, now time.Time, limit int) ([]IntelligenceProbeTarget, error)
 	ListDueIntelligenceAnimationTargets(ctx context.Context, now time.Time, limit int) ([]IntelligenceProbeTarget, error)
@@ -285,6 +305,12 @@ type IntelligenceRepository interface {
 	GetLatestIntelligenceProbeRun(ctx context.Context, targetID int64, kind string) (*IntelligenceProbeRun, error)
 	CountIntelligenceProbeDayStats(ctx context.Context, targetID int64, kind string, since time.Time) (IntelligenceProbeDayStats, error)
 	GetLatestIntelligenceAnimationArtifact(ctx context.Context, targetID int64) (*IntelligenceArtifactMeta, error)
+	ListIntelligenceStatusProbeRuns(ctx context.Context, targetIDs []int64, kind string, limit int) (map[int64][]IntelligenceProbeRun, error)
+	CountIntelligenceProbeDayStatsBatch(ctx context.Context, targetIDs []int64, kind string, since time.Time) (map[int64]IntelligenceProbeDayStats, error)
+	GetLatestIntelligenceAnimationArtifacts(ctx context.Context, targetIDs []int64) (map[int64]*IntelligenceArtifactMeta, error)
+	GetLatestIntelligenceProbeRuns(ctx context.Context, targetIDs []int64, kind string) (map[int64]*IntelligenceProbeRun, error)
+	GetLatestIntelligenceAuditResults(ctx context.Context, targetIDs []int64) (map[int64]*IntelligenceAuditResult, error)
+	GetLatestIntelligenceAuditJobs(ctx context.Context, targetIDs []int64) (map[int64]*IntelligenceAuditJob, error)
 	CacheRatesIntelligence24h(ctx context.Context, groupIDs []int64, since time.Time, excludeUserID int64) (map[int64]IntelligenceCacheRate, error)
 	PruneIntelligenceData(ctx context.Context, before time.Time) error
 
@@ -295,9 +321,10 @@ type IntelligenceRepository interface {
 	UpdateIntelligenceAuditJobStatus(ctx context.Context, id int64, status, errorMessage string) error
 	FinishIntelligenceAuditJob(ctx context.Context, id int64, status, errorMessage string, completedAt time.Time) error
 	ListActiveIntelligenceAuditJobs(ctx context.Context) ([]IntelligenceAuditJob, error)
+	CountRecentIntelligenceAuditFailures(ctx context.Context, targetID int64, since time.Time) (int, error)
 	GetLatestIntelligenceAuditJob(ctx context.Context, targetID int64) (*IntelligenceAuditJob, error)
 	InsertIntelligenceAuditResult(ctx context.Context, result *IntelligenceAuditResult) error
+	SaveIntelligenceAuditResultAndBaseline(ctx context.Context, result *IntelligenceAuditResult, baseline *float64) error
 	GetLatestIntelligenceAuditResult(ctx context.Context, targetID int64) (*IntelligenceAuditResult, error)
 	ListIntelligenceAuditIQScores(ctx context.Context, targetID int64, limit int) ([]int, error)
-	UpdateIntelligenceBaselineIQ(ctx context.Context, targetID int64, baseline float64) error
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -151,6 +152,41 @@ func (s *SettingService) GetFrontendURL(ctx context.Context) string {
 		return strings.TrimSpace(val)
 	}
 	return s.cfg.Server.FrontendURL
+}
+
+// GetStoredIntelligenceAuditBaseURL returns the explicitly configured audit
+// callback base URL (empty means "fall back to frontend_url").
+func (s *SettingService) GetStoredIntelligenceAuditBaseURL(ctx context.Context) string {
+	if s == nil || s.settingRepo == nil {
+		return ""
+	}
+	val, err := s.settingRepo.GetValue(ctx, SettingKeyIntelligenceAuditBaseURL)
+	if err != nil {
+		if !errors.Is(err, ErrSettingNotFound) {
+			slog.Warn("failed to read intelligence audit base URL setting", "error", err)
+		}
+		return ""
+	}
+	return strings.TrimRight(strings.TrimSpace(val), "/")
+}
+
+// GetIntelligenceAuditBaseURL returns the callback base URL used by chanshui
+// standard audits, falling back to the site URL when no dedicated value is set.
+func (s *SettingService) GetIntelligenceAuditBaseURL(ctx context.Context) string {
+	if stored := s.GetStoredIntelligenceAuditBaseURL(ctx); stored != "" {
+		return stored
+	}
+	if s == nil {
+		return ""
+	}
+	return strings.TrimRight(strings.TrimSpace(s.GetFrontendURL(ctx)), "/")
+}
+
+func (s *SettingService) SetIntelligenceAuditBaseURL(ctx context.Context, value string) error {
+	if s == nil || s.settingRepo == nil {
+		return fmt.Errorf("setting service not configured")
+	}
+	return s.settingRepo.Set(ctx, SettingKeyIntelligenceAuditBaseURL, strings.TrimRight(strings.TrimSpace(value), "/"))
 }
 
 // GetPublicSettings 获取公开设置（无需登录）

@@ -2,30 +2,37 @@ package service
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 )
 
 var (
-	ErrIntelligenceTargetNotFound   = infraerrors.NotFound("INTELLIGENCE_TARGET_NOT_FOUND", "intelligence target not found")
-	ErrIntelligenceTargetExists     = infraerrors.Conflict("INTELLIGENCE_TARGET_EXISTS", "intelligence target already exists for this group and model")
-	ErrIntelligenceArtifactNotFound = infraerrors.NotFound("INTELLIGENCE_ARTIFACT_NOT_FOUND", "intelligence artifact not found")
+	ErrIntelligenceTargetNotFound     = infraerrors.NotFound("INTELLIGENCE_TARGET_NOT_FOUND", "intelligence target not found")
+	ErrIntelligenceTargetExists       = infraerrors.Conflict("INTELLIGENCE_TARGET_EXISTS", "intelligence target already exists for this group and model")
+	ErrIntelligenceArtifactNotFound   = infraerrors.NotFound("INTELLIGENCE_ARTIFACT_NOT_FOUND", "intelligence artifact not found")
+	ErrIntelligenceRenderTokenInvalid = infraerrors.Forbidden("INTELLIGENCE_RENDER_TOKEN_INVALID", "render token is invalid or expired")
 )
 
 const (
-	intelligenceProbeReasoningTimeout = 90 * time.Second
-	intelligenceProbeAnimationTimeout = 240 * time.Second
-	intelligenceProbeReasoningTokens  = 4096
-	intelligenceProbeAnimationTokens  = 16384
+	intelligenceProbeReasoningTimeout  = 120 * time.Second
+	intelligenceProbeAnimationTimeout  = 240 * time.Second
+	intelligenceProbeReasoningTokens   = 8192
+	intelligenceProbeAnimationTokens   = 16384
+	intelligenceProbeKeyTTL            = 24 * time.Hour
+	intelligenceArtifactRenderTokenTTL = 30 * time.Minute
 )
 
 var intelligenceAllowedAuditSections = map[string]bool{
@@ -42,16 +49,20 @@ var intelligenceAllowedProtocols = map[string]bool{
 // IntelligenceService owns target CRUD, status aggregation, probe identity and
 // execution of lightweight + chanshui audit probes.
 type IntelligenceService struct {
-	repo           IntelligenceRepository
-	userRepo       UserRepository
-	apiKeyRepo     APIKeyRepository
-	groupRepo      GroupRepository
-	settingService *SettingService
-	probeClient    *IntelligenceProbeHTTPClient
-	chanshui       *chanshuiAuditClient
-	now            func() time.Time
-	probeUserMu    sync.Mutex
-	probeKeyMu     sync.Mutex
+	repo                   IntelligenceRepository
+	userRepo               UserRepository
+	apiKeyRepo             APIKeyRepository
+	groupRepo              GroupRepository
+	userSubRepo            UserSubscriptionRepository
+	apiKeyCacheInvalidator APIKeyAuthCacheInvalidator
+	settingService         *SettingService
+	probeClient            *IntelligenceProbeHTTPClient
+	chanshui               *chanshuiAuditClient
+	now                    func() time.Time
+	probeUserMu            sync.Mutex
+	probeKeyMu             sync.Mutex
+	renderSecret           []byte
+	allowedAuditOrigins    []string
 	// gatewayBaseURLOverride is used by tests when no SettingService is wired.
 	gatewayBaseURLOverride string
 }
@@ -64,6 +75,10 @@ func NewIntelligenceService(
 	settingService *SettingService,
 	probeBaseURL string,
 ) *IntelligenceService {
+	var renderSecret []byte
+	if secret, err := intelligenceRandomHex(32); err == nil && secret != "" {
+		renderSecret = []byte(secret)
+	}
 	return &IntelligenceService{
 		repo:           repo,
 		userRepo:       userRepo,
@@ -73,6 +88,31 @@ func NewIntelligenceService(
 		probeClient:    NewIntelligenceProbeHTTPClient(probeBaseURL),
 		chanshui:       newChanshuiAuditClient(),
 		now:            time.Now,
+		renderSecret:   renderSecret,
+	}
+}
+
+func (s *IntelligenceService) SetUserSubscriptionRepo(repo UserSubscriptionRepository) {
+	if s != nil {
+		s.userSubRepo = repo
+	}
+}
+
+func (s *IntelligenceService) SetRenderSecret(secret string) {
+	if s != nil && strings.TrimSpace(secret) != "" {
+		s.renderSecret = []byte(strings.TrimSpace(secret))
+	}
+}
+
+func (s *IntelligenceService) SetAPIKeyCacheInvalidator(invalidator APIKeyAuthCacheInvalidator) {
+	if s != nil {
+		s.apiKeyCacheInvalidator = invalidator
+	}
+}
+
+func (s *IntelligenceService) SetAllowedAuditOrigins(origins []string) {
+	if s != nil {
+		s.allowedAuditOrigins = append([]string(nil), origins...)
 	}
 }
 
@@ -175,12 +215,14 @@ func (s *IntelligenceService) EnsureProbeAPIKey(ctx context.Context, groupID int
 		}
 		key := IntelligenceProbeKeyPrefix + randomPart
 		groupIDCopy := groupID
+		expiresAt := s.clock().Add(intelligenceProbeKeyTTL)
 		apiKey := &APIKey{
-			UserID:  userID,
-			Key:     key,
-			Name:    intelligenceProbeKeyName(groupID),
-			GroupID: &groupIDCopy,
-			Status:  StatusActive,
+			UserID:    userID,
+			Key:       key,
+			Name:      intelligenceProbeKeyName(groupID),
+			GroupID:   &groupIDCopy,
+			Status:    StatusActive,
+			ExpiresAt: &expiresAt,
 		}
 		if err := s.apiKeyRepo.Create(ctx, apiKey); err != nil {
 			if errors.Is(err, ErrAPIKeyExists) && attempt == 0 {
@@ -247,8 +289,8 @@ func validateIntelligenceTarget(target *IntelligenceProbeTarget) error {
 	target.AuditSections = sections
 	if target.BaselineIQScore != nil {
 		v := *target.BaselineIQScore
-		if v < 0 || v > 100 {
-			return infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET", "IQ 基线需在 0～100 之间")
+		if v <= 0 || v > 100 {
+			return infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET", "IQ 基线需大于 0 且不超过 100")
 		}
 	}
 	return nil
@@ -356,21 +398,28 @@ func (s *IntelligenceService) UpdateTarget(ctx context.Context, id int64, in Int
 		return nil, err
 	}
 	now := s.clock()
-	if strings.TrimSpace(in.Model) != "" {
-		existing.Model = in.Model
+	var nextProbe, nextAnimation, nextAudit *time.Time
+	modelChanged := false
+	if model := strings.TrimSpace(in.Model); model != "" && model != existing.Model {
+		existing.Model = model
+		modelChanged = true
+		if !in.ClearBaseline && in.BaselineIQScore == nil {
+			existing.BaselineIQScore = nil
+		}
 	}
 	if in.Enabled != nil {
 		wasEnabled := existing.Enabled
 		existing.Enabled = *in.Enabled
 		if !wasEnabled && existing.Enabled {
-			existing.NextProbeAt = now
-			existing.NextAnimationAt = now
-			existing.NextAuditAt = now
+			nextProbe = &now
+			nextAnimation = &now
+			nextAudit = &now
 		}
 	}
 	if in.IntervalSeconds != nil {
 		if *in.IntervalSeconds != existing.IntervalSeconds {
-			existing.NextProbeAt = now.Add(time.Duration(*in.IntervalSeconds) * time.Second)
+			next := now.Add(time.Duration(*in.IntervalSeconds) * time.Second)
+			nextProbe = &next
 		}
 		existing.IntervalSeconds = *in.IntervalSeconds
 	}
@@ -378,12 +427,13 @@ func (s *IntelligenceService) UpdateTarget(ctx context.Context, id int64, in Int
 		wasEnabled := existing.AnimationEnabled
 		existing.AnimationEnabled = *in.AnimationEnabled
 		if !wasEnabled && existing.AnimationEnabled {
-			existing.NextAnimationAt = now
+			nextAnimation = &now
 		}
 	}
 	if in.AnimationIntervalSeconds != nil {
 		if *in.AnimationIntervalSeconds != existing.AnimationIntervalSeconds {
-			existing.NextAnimationAt = now.Add(time.Duration(*in.AnimationIntervalSeconds) * time.Second)
+			next := now.Add(time.Duration(*in.AnimationIntervalSeconds) * time.Second)
+			nextAnimation = &next
 		}
 		existing.AnimationIntervalSeconds = *in.AnimationIntervalSeconds
 	}
@@ -391,12 +441,13 @@ func (s *IntelligenceService) UpdateTarget(ctx context.Context, id int64, in Int
 		wasEnabled := existing.AuditEnabled
 		existing.AuditEnabled = *in.AuditEnabled
 		if !wasEnabled && existing.AuditEnabled {
-			existing.NextAuditAt = now
+			nextAudit = &now
 		}
 	}
 	if in.AuditIntervalSeconds != nil {
 		if *in.AuditIntervalSeconds != existing.AuditIntervalSeconds {
-			existing.NextAuditAt = now.Add(time.Duration(*in.AuditIntervalSeconds) * time.Second)
+			next := now.Add(time.Duration(*in.AuditIntervalSeconds) * time.Second)
+			nextAudit = &next
 		}
 		existing.AuditIntervalSeconds = *in.AuditIntervalSeconds
 	}
@@ -415,17 +466,33 @@ func (s *IntelligenceService) UpdateTarget(ctx context.Context, id int64, in Int
 		v := *in.BaselineIQScore
 		existing.BaselineIQScore = &v
 	}
+	if modelChanged {
+		nextProbe = &now
+		nextAnimation = &now
+		nextAudit = &now
+	}
 	if err := validateIntelligenceTarget(existing); err != nil {
 		return nil, err
 	}
-	if err := s.repo.UpdateIntelligenceTarget(ctx, existing); err != nil {
+	if err := s.repo.UpdateIntelligenceTargetWithSchedule(ctx, existing, nextProbe, nextAnimation, nextAudit, modelChanged); err != nil {
 		return nil, err
 	}
 	return s.repo.GetIntelligenceTarget(ctx, id)
 }
 
 func (s *IntelligenceService) DeleteTarget(ctx context.Context, id int64) error {
-	return s.repo.DeleteIntelligenceTarget(ctx, id)
+	keys, err := s.repo.DeleteIntelligenceTargetAndDisableProbeKeys(ctx, id)
+	if err != nil {
+		return err
+	}
+	if s.apiKeyCacheInvalidator != nil {
+		invalidateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		for _, key := range keys {
+			s.apiKeyCacheInvalidator.InvalidateAuthCacheByKey(invalidateCtx, key)
+		}
+	}
+	return nil
 }
 
 func (s *IntelligenceService) ResetTargetSchedule(ctx context.Context, id int64, kind string) error {
@@ -433,21 +500,28 @@ func (s *IntelligenceService) ResetTargetSchedule(ctx context.Context, id int64,
 	if err != nil {
 		return err
 	}
+	if !target.Enabled {
+		return infraerrors.BadRequest("INTELLIGENCE_TARGET_DISABLED", "检测目标已停用，请先启用")
+	}
 	now := s.clock()
+	var nextProbe, nextAnimation, nextAudit *time.Time
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "probe", "reasoning", "":
-		target.NextProbeAt = now
+		nextProbe = &now
 	case "animation":
 		if !target.AnimationEnabled {
 			return infraerrors.BadRequest("INTELLIGENCE_ANIMATION_DISABLED", "请先启用动画题")
 		}
-		target.NextAnimationAt = now
+		nextAnimation = &now
 	case "audit":
-		target.NextAuditAt = now
+		if !target.AuditEnabled {
+			return infraerrors.BadRequest("INTELLIGENCE_AUDIT_DISABLED", "请先启用标准审计")
+		}
+		nextAudit = &now
 	default:
 		return infraerrors.BadRequest("INTELLIGENCE_INVALID_KIND", "不支持的检测类型")
 	}
-	return s.repo.UpdateIntelligenceTarget(ctx, target)
+	return s.repo.UpdateIntelligenceTargetSchedule(ctx, id, nextProbe, nextAnimation, nextAudit)
 }
 
 // --- Status aggregation ---
@@ -479,32 +553,99 @@ func (s *IntelligenceService) GetStatus(ctx context.Context) (*IntelligenceStatu
 	if err != nil {
 		return nil, err
 	}
+	return s.buildStatus(ctx, targets, true)
+}
+
+// GetStatusForUser returns only targets whose group is accessible to the user
+// and strips internal scheduler/chanshui metadata.
+func (s *IntelligenceService) GetStatusForUser(ctx context.Context, userID int64) (*IntelligenceStatusResponse, error) {
+	if userID <= 0 {
+		return nil, infraerrors.Forbidden("INTELLIGENCE_USER_REQUIRED", "需要登录后查看")
+	}
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if user.IsAdmin() {
+		return s.GetStatus(ctx)
+	}
+	allowed, err := s.accessibleGroupIDsForUser(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	targets, err := s.repo.ListIntelligenceTargets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	filtered := make([]IntelligenceProbeTarget, 0, len(targets))
+	for _, target := range targets {
+		if allowed[target.GroupID] {
+			filtered = append(filtered, target)
+		}
+	}
+	return s.buildStatus(ctx, filtered, false)
+}
+
+func (s *IntelligenceService) buildStatus(ctx context.Context, targets []IntelligenceProbeTarget, admin bool) (*IntelligenceStatusResponse, error) {
 	now := s.clock()
+	resp := &IntelligenceStatusResponse{
+		UpdatedAt: now,
+		Items:     make([]IntelligenceStatusItem, 0, len(targets)),
+	}
+	if admin {
+		gatewayBaseURL := s.gatewayBaseURL(ctx)
+		resp.ChanshuiBaseURL = s.chanshui.serviceURL()
+		resp.GatewayBaseURL = gatewayBaseURL
+		resp.GatewayConfigured = gatewayBaseURL != ""
+	}
+	if len(targets) == 0 {
+		return resp, nil
+	}
+
+	targetIDs := make([]int64, 0, len(targets))
 	groupIDs := make([]int64, 0, len(targets))
 	seenGroups := map[int64]bool{}
 	for _, target := range targets {
+		targetIDs = append(targetIDs, target.ID)
 		if !seenGroups[target.GroupID] {
 			seenGroups[target.GroupID] = true
 			groupIDs = append(groupIDs, target.GroupID)
 		}
 	}
+
 	probeUserID := s.probeUserID(ctx)
-	cacheRates, cacheErr := s.repo.CacheRatesIntelligence24h(ctx, groupIDs, now.Add(-IntelligenceDayWindow), probeUserID)
-	if cacheErr != nil {
-		cacheRates = map[int64]IntelligenceCacheRate{}
+	cacheRates, err := s.repo.CacheRatesIntelligence24h(ctx, groupIDs, now.Add(-IntelligenceDayWindow), probeUserID)
+	if err != nil {
+		return nil, err
+	}
+	runsByTarget, err := s.repo.ListIntelligenceStatusProbeRuns(ctx, targetIDs, IntelligenceProbeKindReasoning, IntelligenceRecentWindow)
+	if err != nil {
+		return nil, err
+	}
+	dayStatsByTarget, err := s.repo.CountIntelligenceProbeDayStatsBatch(ctx, targetIDs, IntelligenceProbeKindReasoning, now.Add(-IntelligenceDayWindow))
+	if err != nil {
+		return nil, err
+	}
+	animationsByTarget, err := s.repo.GetLatestIntelligenceAnimationArtifacts(ctx, targetIDs)
+	if err != nil {
+		return nil, err
+	}
+	animationRunsByTarget, err := s.repo.GetLatestIntelligenceProbeRuns(ctx, targetIDs, IntelligenceProbeKindAnimation)
+	if err != nil {
+		return nil, err
+	}
+	auditsByTarget, err := s.repo.GetLatestIntelligenceAuditResults(ctx, targetIDs)
+	if err != nil {
+		return nil, err
+	}
+	auditJobsByTarget, err := s.repo.GetLatestIntelligenceAuditJobs(ctx, targetIDs)
+	if err != nil {
+		return nil, err
 	}
 
-	items := make([]IntelligenceStatusItem, 0, len(targets))
-	for i := range targets {
-		target := targets[i]
-		runs, runErr := s.repo.ListRecentIntelligenceProbeRuns(ctx, target.ID, IntelligenceProbeKindReasoning, IntelligenceRecentWindow)
-		if runErr != nil {
-			runs = nil
-		}
-		dayStats, statsErr := s.repo.CountIntelligenceProbeDayStats(ctx, target.ID, IntelligenceProbeKindReasoning, now.Add(-IntelligenceDayWindow))
-		if statsErr != nil {
-			dayStats = IntelligenceProbeDayStats{}
-		}
+	for _, target := range targets {
+		runs := runsByTarget[target.ID]
+		dayStats := dayStatsByTarget[target.ID]
 		var cachePtr *IntelligenceCacheRate
 		if rate, ok := cacheRates[target.GroupID]; ok && rate.Requests > 0 {
 			rateCopy := rate
@@ -518,43 +659,171 @@ func (s *IntelligenceService) GetStatus(ctx context.Context) (*IntelligenceStatu
 			Target: target,
 			Probe:  summary,
 		}
-		if meta, animErr := s.repo.GetLatestIntelligenceAnimationArtifact(ctx, target.ID); animErr == nil && meta != nil {
+		if meta := animationsByTarget[target.ID]; meta != nil {
 			item.Animation = meta
 		}
-		if latestAnim, animErr := s.repo.GetLatestIntelligenceProbeRun(ctx, target.ID, IntelligenceProbeKindAnimation); animErr == nil && latestAnim != nil {
+		if latestAnim := animationRunsByTarget[target.ID]; latestAnim != nil {
 			point := intelligenceProbePointForRun(*latestAnim)
 			item.AnimationRun = &point
 		}
-		snapshot := &IntelligenceAuditSnapshot{BaselineIQScore: target.BaselineIQScore}
-		if latest, auditErr := s.repo.GetLatestIntelligenceAuditResult(ctx, target.ID); auditErr == nil && latest != nil {
-			snapshot.Latest = latest
+		item.Audit = &IntelligenceAuditSnapshot{
+			BaselineIQScore: target.BaselineIQScore,
+			Latest:          auditsByTarget[target.ID],
+			Job:             auditJobsByTarget[target.ID],
 		}
-		if job, jobErr := s.repo.GetLatestIntelligenceAuditJob(ctx, target.ID); jobErr == nil && job != nil {
-			snapshot.Job = job
-		}
-		item.Audit = snapshot
-		items = append(items, item)
+		resp.Items = append(resp.Items, item)
 	}
-
-	gatewayBaseURL := s.gatewayBaseURL(ctx)
-	return &IntelligenceStatusResponse{
-		UpdatedAt:         now,
-		ChanshuiBaseURL:   s.chanshui.serviceURL(),
-		GatewayBaseURL:    gatewayBaseURL,
-		GatewayConfigured: gatewayBaseURL != "",
-		Items:             items,
-	}, nil
+	if !admin {
+		sanitizeIntelligenceStatusForUser(resp)
+	}
+	return resp, nil
 }
 
-// ListTargetRuns returns recent probe runs with question/answer details for
-// the read-only 题目与答案 view. It is available to all authenticated users.
+func sanitizeIntelligenceDecisionReason(status string) string {
+	switch status {
+	case IntelligenceDecisionNormal:
+		return "IQ 与基线相比处于正常范围"
+	case IntelligenceDecisionDegraded:
+		return "IQ 明显低于基线"
+	case IntelligenceDecisionObserving:
+		return "标准审计基线建立中"
+	case IntelligenceDecisionWatered:
+		return "模型指纹与期望模型不一致"
+	case IntelligenceDecisionIncomplete:
+		return "IQ 证据不完整"
+	case IntelligenceDecisionError:
+		return "标准审计失败"
+	default:
+		return ""
+	}
+}
+
+func sanitizeIntelligenceStatusForUser(resp *IntelligenceStatusResponse) {
+	if resp == nil {
+		return
+	}
+	resp.ChanshuiBaseURL = ""
+	resp.GatewayBaseURL = ""
+	resp.GatewayConfigured = false
+	for i := range resp.Items {
+		item := &resp.Items[i]
+		item.Target.AuditSections = nil
+		item.Target.AuditProtocol = ""
+		item.Target.AuditTimeoutSeconds = 0
+		item.Target.BaselineIQScore = nil
+		item.Target.NextProbeAt = time.Time{}
+		item.Target.NextAnimationAt = time.Time{}
+		item.Target.NextAuditAt = time.Time{}
+		if item.Audit == nil {
+			continue
+		}
+		item.Audit.BaselineIQScore = nil
+		if item.Audit.Latest != nil {
+			item.Audit.Latest.AuditID = ""
+			item.Audit.Latest.DecisionReason = sanitizeIntelligenceDecisionReason(item.Audit.Latest.DecisionStatus)
+			item.Audit.Latest.ErrorMessage = ""
+			item.Audit.Latest.Probes = []IntelligenceAuditProbe{}
+		}
+		if item.Audit.Job != nil {
+			item.Audit.Job.ID = 0
+			item.Audit.Job.ServiceURL = ""
+			item.Audit.Job.PollURL = ""
+			item.Audit.Job.AuditID = ""
+			item.Audit.Job.ErrorMessage = ""
+			item.Audit.Job.ExpiresAt = 0
+		}
+	}
+}
+
+func (s *IntelligenceService) accessibleGroupIDsForUser(ctx context.Context, user *User) (map[int64]bool, error) {
+	allowed := map[int64]bool{}
+	if user == nil {
+		return allowed, nil
+	}
+	groups, err := s.groupRepo.ListActive(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var subscribed map[int64]bool
+	if s.userSubRepo != nil {
+		subs, err := s.userSubRepo.ListActiveByUserID(ctx, user.ID)
+		if err != nil {
+			return nil, err
+		}
+		subscribed = make(map[int64]bool, len(subs))
+		now := s.clock()
+		for _, sub := range subs {
+			if sub.Status == SubscriptionStatusActive && now.Before(sub.ExpiresAt) {
+				subscribed[sub.GroupID] = true
+			}
+		}
+	}
+	for _, group := range groups {
+		if group.IsSubscriptionType() {
+			if subscribed[group.ID] {
+				allowed[group.ID] = true
+			}
+			continue
+		}
+		if user.CanBindGroup(group.ID, group.IsExclusive) {
+			allowed[group.ID] = true
+		}
+	}
+	return allowed, nil
+}
+
 func (s *IntelligenceService) ListTargetRuns(ctx context.Context, targetID int64, kind string, limit int) ([]IntelligenceProbeRunDetail, error) {
 	if targetID <= 0 {
 		return nil, infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET", "无效的检测目标")
 	}
-	if _, err := s.repo.GetIntelligenceTarget(ctx, targetID); err != nil {
+	target, err := s.repo.GetIntelligenceTarget(ctx, targetID)
+	if err != nil {
 		return nil, err
 	}
+	return s.listTargetRuns(ctx, target, kind, limit)
+}
+
+// ListTargetRunsForUser returns runs only when the target belongs to a group
+// the user can access.
+func (s *IntelligenceService) ListTargetRunsForUser(ctx context.Context, userID, targetID int64, kind string, limit int) ([]IntelligenceProbeRunDetail, error) {
+	if targetID <= 0 {
+		return nil, infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET", "无效的检测目标")
+	}
+	target, err := s.repo.GetIntelligenceTarget(ctx, targetID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureUserCanViewGroup(ctx, userID, target.GroupID, ErrIntelligenceTargetNotFound); err != nil {
+		return nil, err
+	}
+	return s.listTargetRuns(ctx, target, kind, limit)
+}
+
+func (s *IntelligenceService) ensureUserCanViewGroup(ctx context.Context, userID, groupID int64, notFound error) error {
+	if userID <= 0 {
+		return notFound
+	}
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			return notFound
+		}
+		return err
+	}
+	if user.IsAdmin() {
+		return nil
+	}
+	allowed, err := s.accessibleGroupIDsForUser(ctx, user)
+	if err != nil {
+		return err
+	}
+	if !allowed[groupID] {
+		return notFound
+	}
+	return nil
+}
+
+func (s *IntelligenceService) listTargetRuns(ctx context.Context, target *IntelligenceProbeTarget, kind string, limit int) ([]IntelligenceProbeRunDetail, error) {
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	if kind == "" {
 		kind = IntelligenceProbeKindReasoning
@@ -568,7 +837,7 @@ func (s *IntelligenceService) ListTargetRuns(ctx context.Context, targetID int64
 	if limit > 100 {
 		limit = 100
 	}
-	runs, err := s.repo.ListRecentIntelligenceProbeRuns(ctx, targetID, kind, limit)
+	runs, err := s.repo.ListRecentIntelligenceProbeRuns(ctx, target.ID, kind, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -611,17 +880,123 @@ func (s *IntelligenceService) GetArtifact(ctx context.Context, id int64) (*Intel
 	if err != nil {
 		return nil, err
 	}
+	return s.decorateArtifact(artifact), nil
+}
+
+// GetArtifactForUser returns an artifact only when its target group is visible
+// to the user.
+func (s *IntelligenceService) GetArtifactForUser(ctx context.Context, userID, id int64) (*IntelligenceProbeArtifact, error) {
+	artifact, err := s.repo.GetIntelligenceArtifact(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	target, err := s.repo.GetIntelligenceTarget(ctx, artifact.TargetID)
+	if err != nil {
+		if errors.Is(err, ErrIntelligenceTargetNotFound) {
+			return nil, ErrIntelligenceArtifactNotFound
+		}
+		return nil, err
+	}
+	if artifact.Model != "" && target.Model != "" && artifact.Model != target.Model {
+		return nil, ErrIntelligenceArtifactNotFound
+	}
+	if err := s.ensureUserCanViewGroup(ctx, userID, target.GroupID, ErrIntelligenceArtifactNotFound); err != nil {
+		return nil, err
+	}
+	return s.decorateArtifact(artifact), nil
+}
+
+func (s *IntelligenceService) decorateArtifact(artifact *IntelligenceProbeArtifact) *IntelligenceProbeArtifact {
+	if artifact == nil {
+		return nil
+	}
+	artifact.HTML = intelligenceAnimationSandboxDocument(artifact.HTML)
+	artifact.RenderURL = s.artifactRenderURL(artifact.ID)
+	return artifact
+}
+
+func (s *IntelligenceService) artifactRenderURL(id int64) string {
+	if len(s.renderSecret) == 0 {
+		return ""
+	}
+	exp := s.clock().Add(intelligenceArtifactRenderTokenTTL).Unix()
+	mac := hmac.New(sha256.New, s.renderSecret)
+	_, _ = fmt.Fprintf(mac, "%d:%d", id, exp)
+	return fmt.Sprintf("/api/v1/intelligence/artifacts/%d/render?token=%d.%s", id, exp, hex.EncodeToString(mac.Sum(nil)))
+}
+
+// ResolveArtifactRender validates a short-lived render token and returns the
+// sandbox-wrapped document for the same-origin render endpoint.
+func (s *IntelligenceService) ResolveArtifactRender(ctx context.Context, id int64, token string) (*IntelligenceProbeArtifact, error) {
+	if id <= 0 {
+		return nil, ErrIntelligenceArtifactNotFound
+	}
+	if len(s.renderSecret) == 0 {
+		return nil, ErrIntelligenceRenderTokenInvalid
+	}
+	expPart, sigPart, ok := strings.Cut(strings.TrimSpace(token), ".")
+	if !ok || expPart == "" || sigPart == "" {
+		return nil, ErrIntelligenceRenderTokenInvalid
+	}
+	exp, err := strconv.ParseInt(expPart, 10, 64)
+	if err != nil || s.clock().Unix() >= exp {
+		return nil, ErrIntelligenceRenderTokenInvalid
+	}
+	mac := hmac.New(sha256.New, s.renderSecret)
+	_, _ = fmt.Fprintf(mac, "%d:%d", id, exp)
+	provided, err := hex.DecodeString(sigPart)
+	if err != nil || !hmac.Equal(mac.Sum(nil), provided) {
+		return nil, ErrIntelligenceRenderTokenInvalid
+	}
+	artifact, err := s.repo.GetIntelligenceArtifact(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 	artifact.HTML = intelligenceAnimationSandboxDocument(artifact.HTML)
 	return artifact, nil
 }
 
-// --- Probe execution ---
+func intelligenceWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+}
+
+func (s *IntelligenceService) insertProbeRun(ctx context.Context, run *IntelligenceProbeRun) (int64, error) {
+	writeCtx, cancel := intelligenceWriteContext(ctx)
+	defer cancel()
+	id, err := s.repo.InsertIntelligenceProbeRun(writeCtx, run)
+	if err != nil {
+		logger.LegacyPrintf("service.intelligence", "[Intelligence] insert probe run target=%d kind=%s error: %v", run.TargetID, run.Kind, err)
+	}
+	return id, err
+}
+
+func (s *IntelligenceService) markProbeRun(ctx context.Context, targetID int64, started, next time.Time, animation bool) {
+	writeCtx, cancel := intelligenceWriteContext(ctx)
+	defer cancel()
+	var err error
+	if animation {
+		err = s.repo.MarkIntelligenceAnimationRun(writeCtx, targetID, started, next)
+	} else {
+		err = s.repo.MarkIntelligenceProbeRun(writeCtx, targetID, started, next)
+	}
+	if err != nil {
+		logger.LegacyPrintf("service.intelligence", "[Intelligence] mark probe run target=%d animation=%v error: %v", targetID, animation, err)
+	}
+}
+
+func (s *IntelligenceService) insertProbeArtifact(ctx context.Context, artifact *IntelligenceProbeArtifact) {
+	writeCtx, cancel := intelligenceWriteContext(ctx)
+	defer cancel()
+	if err := s.repo.InsertIntelligenceProbeArtifact(writeCtx, artifact); err != nil {
+		logger.LegacyPrintf("service.intelligence", "[Intelligence] insert artifact target=%d run=%d error: %v", artifact.TargetID, artifact.RunID, err)
+	}
+}
 
 func (s *IntelligenceService) RunLightProbe(ctx context.Context, target IntelligenceProbeTarget) {
 	started := s.clock()
 	next := started.Add(time.Duration(target.IntervalSeconds) * time.Second)
 	defer func() {
-		_ = s.repo.MarkIntelligenceProbeRun(context.WithoutCancel(ctx), target.ID, started, next)
+		s.markProbeRun(ctx, target.ID, started, next, false)
 	}()
 
 	run := &IntelligenceProbeRun{
@@ -635,7 +1010,7 @@ func (s *IntelligenceService) RunLightProbe(ctx context.Context, target Intellig
 		run.Outcome = IntelligenceOutcomeError
 		run.ErrorKind = "probe_key"
 		run.ErrorMessage = "无法创建内部探测凭证"
-		_, _ = s.repo.InsertIntelligenceProbeRun(ctx, run)
+		_, _ = s.insertProbeRun(ctx, run)
 		return
 	}
 	roundID, question := intelligenceRound(started)
@@ -652,24 +1027,24 @@ func (s *IntelligenceService) RunLightProbe(ctx context.Context, target Intellig
 		run.Outcome = IntelligenceOutcomeError
 		run.ErrorKind = result.ErrorKind
 		run.ErrorMessage = result.ErrorMessage
-		_, _ = s.repo.InsertIntelligenceProbeRun(ctx, run)
+		_, _ = s.insertProbeRun(ctx, run)
 		return
 	}
-	passed, answer := judgeIntelligenceAnswer(question, result.Text)
+	passed, answer := judgeIntelligenceProbeAnswer(question, result.Text)
 	run.AnswerText = answer
 	if passed {
 		run.Outcome = IntelligenceOutcomePass
 	} else {
 		run.Outcome = IntelligenceOutcomeWrong
 	}
-	_, _ = s.repo.InsertIntelligenceProbeRun(ctx, run)
+	_, _ = s.insertProbeRun(ctx, run)
 }
 
 func (s *IntelligenceService) RunAnimationProbe(ctx context.Context, target IntelligenceProbeTarget) {
 	started := s.clock()
 	next := started.Add(time.Duration(target.AnimationIntervalSeconds) * time.Second)
 	defer func() {
-		_ = s.repo.MarkIntelligenceAnimationRun(context.WithoutCancel(ctx), target.ID, started, next)
+		s.markProbeRun(ctx, target.ID, started, next, true)
 	}()
 
 	run := &IntelligenceProbeRun{
@@ -685,7 +1060,7 @@ func (s *IntelligenceService) RunAnimationProbe(ctx context.Context, target Inte
 		run.Outcome = IntelligenceOutcomeError
 		run.ErrorKind = "probe_key"
 		run.ErrorMessage = "无法创建内部探测凭证"
-		_, _ = s.repo.InsertIntelligenceProbeRun(ctx, run)
+		_, _ = s.insertProbeRun(ctx, run)
 		return
 	}
 	result := s.probeClient.RunProbe(ctx, apiKey, target.Model, target.GroupPlatform, intelligenceAnimationPrompt,
@@ -697,20 +1072,24 @@ func (s *IntelligenceService) RunAnimationProbe(ctx context.Context, target Inte
 		run.Outcome = IntelligenceOutcomeError
 		run.ErrorKind = result.ErrorKind
 		run.ErrorMessage = result.ErrorMessage
-		_, _ = s.repo.InsertIntelligenceProbeRun(ctx, run)
+		_, _ = s.insertProbeRun(ctx, run)
 		return
 	}
 	html, hasSVG, hasAnimation, ok := sanitizeIntelligenceAnimationHTML(result.Text)
-	if !ok {
+	if !ok || !hasAnimation {
 		run.Outcome = IntelligenceOutcomeError
 		run.ErrorKind = "invalid_artifact"
-		run.ErrorMessage = "模型未返回有效的 HTML/SVG 动画"
-		_, _ = s.repo.InsertIntelligenceProbeRun(ctx, run)
+		if ok {
+			run.ErrorMessage = "模型只返回了静态 SVG，未包含可播放的动画"
+		} else {
+			run.ErrorMessage = "模型未返回有效的 HTML/SVG 动画"
+		}
+		_, _ = s.insertProbeRun(ctx, run)
 		return
 	}
 	run.Outcome = IntelligenceOutcomePass
 	run.AnswerText = "SVG"
-	runID, insertErr := s.repo.InsertIntelligenceProbeRun(ctx, run)
+	runID, insertErr := s.insertProbeRun(ctx, run)
 	if insertErr != nil {
 		return
 	}
@@ -722,7 +1101,7 @@ func (s *IntelligenceService) RunAnimationProbe(ctx context.Context, target Inte
 		HasSVG:       hasSVG,
 		HasAnimation: hasAnimation,
 	}
-	_ = s.repo.InsertIntelligenceProbeArtifact(ctx, artifact)
+	s.insertProbeArtifact(ctx, artifact)
 }
 
 func (s *IntelligenceService) gatewayBaseURL(ctx context.Context) string {
@@ -730,11 +1109,202 @@ func (s *IntelligenceService) gatewayBaseURL(ctx context.Context) string {
 		return override
 	}
 	if s.settingService != nil {
-		if url := strings.TrimRight(strings.TrimSpace(s.settingService.GetFrontendURL(ctx)), "/"); url != "" {
-			return url
+		if stored := s.settingService.GetStoredIntelligenceAuditBaseURL(ctx); stored != "" {
+			if validateIntelligenceAuditBaseURL(stored) == nil && s.isAllowedAuditOrigin(ctx, stored) {
+				return stored
+			}
+			logger.LegacyPrintf("service.intelligence", "[Intelligence] stored audit base URL is not allowed; falling back to site URL")
+		}
+		if fallback := strings.TrimRight(strings.TrimSpace(s.settingService.GetFrontendURL(ctx)), "/"); fallback != "" {
+			if validateIntelligenceAuditBaseURL(fallback) == nil {
+				return fallback
+			}
+			logger.LegacyPrintf("service.intelligence", "[Intelligence] configured site URL is not a valid audit callback; ignoring")
 		}
 	}
 	return ""
+}
+
+// SiteURL returns the configured site base URL without reading unrelated
+// intelligence settings (used by the render endpoint for frame-ancestors).
+func (s *IntelligenceService) SiteURL(ctx context.Context) string {
+	if s == nil || s.settingService == nil {
+		return ""
+	}
+	return strings.TrimRight(strings.TrimSpace(s.settingService.GetFrontendURL(ctx)), "/")
+}
+
+func urlOrigin(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "*" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return ""
+	}
+	port := u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		return scheme + "://" + host + ":" + port
+	}
+	return scheme + "://" + host
+}
+
+func isDisallowedAuditIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return false
+	}
+	if ip.IsPrivate() || ip.IsUnspecified() || ip.IsMulticast() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		// CGNAT 100.64.0.0/10
+		if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+			return true
+		}
+		// Documentation, benchmarking, and reserved IPv4 ranges.
+		if v4[0] == 192 && v4[1] == 0 && v4[2] == 2 {
+			return true
+		}
+		if v4[0] == 198 && v4[1] == 51 && v4[2] == 100 {
+			return true
+		}
+		if v4[0] == 203 && v4[1] == 0 && v4[2] == 113 {
+			return true
+		}
+		if v4[0] == 198 && (v4[1] == 18 || v4[1] == 19) {
+			return true
+		}
+		if v4[0] == 192 && v4[1] == 0 && v4[2] == 0 {
+			return true
+		}
+		if v4[0] >= 240 {
+			return true
+		}
+		return false
+	}
+	if v6 := ip.To16(); v6 != nil {
+		// Unique local fc00::/7 and documentation 2001:db8::/32.
+		if v6[0]&0xfe == 0xfc {
+			return true
+		}
+		if v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x0d && v6[3] == 0xb8 {
+			return true
+		}
+	}
+	return false
+}
+
+func validateIntelligenceAuditBaseURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || u.Host == "" {
+		return errors.New("审计回调地址需为完整的 http(s) URL")
+	}
+	if u.User != nil {
+		return errors.New("审计回调地址不能包含用户信息")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("审计回调地址不能包含查询参数或片段")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return errors.New("审计回调地址仅支持 http(s)")
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return errors.New("审计回调地址缺少主机名")
+	}
+	if strings.Contains(host, "%") {
+		return errors.New("审计回调地址不能包含 IPv6 zone")
+	}
+	isLoopbackHost := host == "localhost" || strings.HasSuffix(host, ".localhost")
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() {
+			isLoopbackHost = true
+		} else if isDisallowedAuditIP(ip) {
+			return errors.New("审计回调地址不能使用内网或保留地址")
+		}
+	}
+	if scheme != "https" && !isLoopbackHost {
+		return errors.New("审计回调地址需使用 HTTPS（仅本地调试允许 http://localhost）")
+	}
+	return nil
+}
+
+func (s *IntelligenceService) isAllowedAuditOrigin(ctx context.Context, raw string) bool {
+	target := urlOrigin(raw)
+	if target == "" {
+		return false
+	}
+	candidates := append([]string(nil), s.allowedAuditOrigins...)
+	if s.settingService != nil {
+		candidates = append(candidates, s.settingService.GetFrontendURL(ctx))
+	}
+	for _, candidate := range candidates {
+		if urlOrigin(candidate) == target {
+			return true
+		}
+	}
+	return false
+}
+
+// IntelligenceSettings is the admin-editable configuration for standard audits.
+type IntelligenceSettings struct {
+	AuditBaseURL          string `json:"audit_base_url"`
+	EffectiveAuditBaseURL string `json:"effective_audit_base_url"`
+	SiteURL               string `json:"site_url"`
+	ChanshuiBaseURL       string `json:"chanshui_base_url"`
+}
+
+func (s *IntelligenceService) GetSettings(ctx context.Context) *IntelligenceSettings {
+	settings := &IntelligenceSettings{
+		EffectiveAuditBaseURL: s.gatewayBaseURL(ctx),
+		ChanshuiBaseURL:       s.chanshui.serviceURL(),
+	}
+	if s.settingService != nil {
+		settings.AuditBaseURL = s.settingService.GetStoredIntelligenceAuditBaseURL(ctx)
+		settings.SiteURL = strings.TrimRight(strings.TrimSpace(s.settingService.GetFrontendURL(ctx)), "/")
+	}
+	return settings
+}
+
+func (s *IntelligenceService) UpdateSettings(ctx context.Context, auditBaseURL string) (*IntelligenceSettings, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(auditBaseURL), "/")
+	if trimmed != "" {
+		if err := validateIntelligenceAuditBaseURL(trimmed); err != nil {
+			return nil, infraerrors.BadRequest("INTELLIGENCE_INVALID_SETTINGS", err.Error())
+		}
+		if !s.isAllowedAuditOrigin(ctx, trimmed) {
+			return nil, infraerrors.BadRequest("INTELLIGENCE_INVALID_SETTINGS", "审计回调地址需与站点地址同源，或属于部署配置中允许的站点来源")
+		}
+	}
+	if s.settingService == nil {
+		return nil, errors.New("setting service not configured")
+	}
+	oldValue := s.settingService.GetStoredIntelligenceAuditBaseURL(ctx)
+	if err := s.settingService.SetIntelligenceAuditBaseURL(ctx, trimmed); err != nil {
+		return nil, err
+	}
+	logger.LegacyPrintf("service.intelligence", "[Intelligence] audit base URL updated old=%q new=%q", oldValue, trimmed)
+	return s.GetSettings(ctx), nil
 }
 
 func sha256Hex(value string) string {
@@ -752,9 +1322,35 @@ func intelligenceRandomHex(n int) (string, error) {
 
 // --- Chanshui audit lifecycle helpers ---
 
+func isTransientIntelligenceAuditHTTPStatus(status int) bool {
+	return status == 0 || status == 408 || status == 429 || status == 503 || status >= 500
+}
+
+func intelligenceAuditTransientBackoff(recentErrors int) time.Duration {
+	switch {
+	case recentErrors <= 0:
+		return time.Minute
+	case recentErrors == 1:
+		return 5 * time.Minute
+	default:
+		return 15 * time.Minute
+	}
+}
+
+func (s *IntelligenceService) markAuditAttempt(ctx context.Context, targetID int64, runAt, nextAt time.Time) {
+	writeCtx, cancel := intelligenceWriteContext(ctx)
+	defer cancel()
+	if err := s.repo.MarkIntelligenceAuditAttempt(writeCtx, targetID, runAt, nextAt); err != nil {
+		logger.LegacyPrintf("service.intelligence", "[Intelligence] mark audit attempt target=%d error: %v", targetID, err)
+	}
+}
+
 // SubmitAudit creates a job and submits it to chanshui. It returns the created
 // job and a cooldown when chanshui asked us to wait (429/503).
 func (s *IntelligenceService) SubmitAudit(ctx context.Context, target IntelligenceProbeTarget) (*IntelligenceAuditJob, time.Duration, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
 	started := s.clock()
 	next := started.Add(time.Duration(target.AuditIntervalSeconds) * time.Second)
 
@@ -765,14 +1361,21 @@ func (s *IntelligenceService) SubmitAudit(ctx context.Context, target Intelligen
 		ServiceURL: s.chanshui.serviceURL(),
 		Status:     IntelligenceAuditStatusSubmitting,
 	}
-	if err := s.repo.CreateIntelligenceAuditJob(ctx, job); err != nil {
+	createCtx, cancelCreate := intelligenceWriteContext(ctx)
+	err := s.repo.CreateIntelligenceAuditJob(createCtx, job)
+	cancelCreate()
+	if err != nil {
 		return nil, 0, err
 	}
-	_ = s.repo.MarkIntelligenceAuditAttempt(ctx, target.ID, started, next)
+	s.markAuditAttempt(ctx, target.ID, started, next)
 
 	failJob := func(status, message string, recordErrorResult bool) (*IntelligenceAuditJob, time.Duration, error) {
 		now := s.clock()
-		_ = s.repo.FinishIntelligenceAuditJob(context.WithoutCancel(ctx), job.ID, status, message, now)
+		writeCtx, cancel := intelligenceWriteContext(ctx)
+		if err := s.repo.FinishIntelligenceAuditJob(writeCtx, job.ID, status, message, now); err != nil {
+			logger.LegacyPrintf("service.intelligence", "[Intelligence] finish audit job=%d status=%s error: %v", job.ID, status, err)
+		}
+		cancel()
 		job.Status = status
 		job.ErrorMessage = message
 		job.CompletedAt = &now
@@ -805,18 +1408,32 @@ func (s *IntelligenceService) SubmitAudit(ctx context.Context, target Intelligen
 	resp, err := s.chanshui.Submit(ctx, submitReq)
 	if err != nil {
 		var httpErr *chanshuiHTTPError
-		if errors.As(err, &httpErr) && (httpErr.Status == 429 || httpErr.Status == 503) {
-			cooldown := httpErr.RetryAfter
-			if cooldown <= 0 {
-				cooldown = intelligenceChanshuiPollInterval
+		if errors.As(err, &httpErr) && isTransientIntelligenceAuditHTTPStatus(httpErr.Status) {
+			now := s.clock()
+			recent, countErr := s.repo.CountRecentIntelligenceAuditFailures(ctx, target.ID, now.Add(-time.Hour))
+			if countErr != nil || recent < 0 {
+				recent = 0
 			}
-			if httpErr.Status == 429 {
-				// Rate-limited submissions are retried soon rather than waiting a full day.
-				next = s.clock().Add(cooldown)
-				_ = s.repo.MarkIntelligenceAuditAttempt(ctx, target.ID, started, next)
+			backoff := intelligenceAuditTransientBackoff(recent)
+			record := recent >= 2
+			message := "提交标准审计失败：" + err.Error()
+			if httpErr.Status == 429 || httpErr.Status == 503 {
+				cooldown := httpErr.RetryAfter
+				if cooldown <= 0 {
+					cooldown = backoff
+				}
+				if httpErr.Status == 429 {
+					message = "审计服务限流：" + err.Error()
+				}
+				next = now.Add(cooldown)
+				s.markAuditAttempt(ctx, target.ID, started, next)
+				_, _, _ = failJob(IntelligenceAuditStatusError, message, record)
+				return job, cooldown, nil
 			}
-			_, _, _ = failJob(IntelligenceAuditStatusError, "审计服务限流："+httpErr.Error(), false)
-			return job, cooldown, nil
+			next = now.Add(backoff)
+			s.markAuditAttempt(ctx, target.ID, started, next)
+			_, _, _ = failJob(IntelligenceAuditStatusError, message, record)
+			return job, 0, nil
 		}
 		_, _, _ = failJob(IntelligenceAuditStatusError, "提交标准审计失败："+err.Error(), true)
 		return job, 0, nil
@@ -833,29 +1450,49 @@ func (s *IntelligenceService) SubmitAudit(ctx context.Context, target Intelligen
 	if expiresAt <= s.clock().Unix() {
 		expiresAt = s.clock().Add(24 * time.Hour).Unix()
 	}
-	if err := s.repo.UpdateIntelligenceAuditJobSubmitted(ctx, job.ID, resp.ID, resp.PollURL, status, expiresAt, sha256Hex(apiKey)); err != nil {
+	savedStatus := status
+	if savedStatus == IntelligenceAuditStatusDone || savedStatus == IntelligenceAuditStatusPartial {
+		// Store as queued so the runner's active-job poller always picks it up
+		// even if the immediate poll below fails transiently.
+		savedStatus = IntelligenceAuditStatusQueued
+	}
+	writeCtx, cancelWrite := intelligenceWriteContext(ctx)
+	err = s.repo.UpdateIntelligenceAuditJobSubmitted(writeCtx, job.ID, resp.ID, resp.PollURL, savedStatus, expiresAt, sha256Hex(apiKey))
+	cancelWrite()
+	if err != nil {
 		_, _, _ = failJob(IntelligenceAuditStatusUnknown, "审计已提交，但本地保存轮询状态失败；未重复提交", false)
 		return job, 0, nil
 	}
 	job.AuditID = resp.ID
 	job.PollURL = resp.PollURL
-	job.Status = status
+	job.Status = savedStatus
 	job.ExpiresAt = expiresAt
 	job.KeyFingerprint = sha256Hex(apiKey)
+	if status == IntelligenceAuditStatusDone || status == IntelligenceAuditStatusPartial {
+		if pollErr := s.PollAuditJob(ctx, *job); pollErr != nil {
+			logger.LegacyPrintf("service.intelligence", "[Intelligence] immediate poll audit job=%d error: %v", job.ID, pollErr)
+		}
+		if latest, getErr := s.repo.GetLatestIntelligenceAuditJob(ctx, target.ID); getErr == nil && latest != nil {
+			job = latest
+		}
+	}
 	return job, 0, nil
 }
 
-// PollAuditJob polls one active job and persists terminal results.
 func (s *IntelligenceService) PollAuditJob(ctx context.Context, job IntelligenceAuditJob) error {
-	if job.Status == IntelligenceAuditStatusSubmitting {
-		if strings.TrimSpace(job.AuditID) == "" {
-			if s.clock().Sub(job.CreatedAt) >= 2*time.Minute {
-				now := s.clock()
-				msg := "上次提交在保存检测编号前中断，结果不确定；本轮不重复创建"
-				_ = s.repo.FinishIntelligenceAuditJob(context.WithoutCancel(ctx), job.ID, IntelligenceAuditStatusUnknown, msg, now)
-				if target, err := s.repo.GetIntelligenceTarget(ctx, job.TargetID); err == nil && target != nil {
-					s.recordAuditError(ctx, *target, "job-"+strconv.FormatInt(job.ID, 10), msg)
-				}
+	target, targetErr := s.repo.GetIntelligenceTarget(ctx, job.TargetID)
+	if targetErr == nil && target != nil && strings.TrimSpace(job.Model) != "" && job.Model != target.Model {
+		return s.finishAuditUnknown(ctx, job, "检测目标模型已变更，忽略旧审计任务")
+	}
+	if job.Status == IntelligenceAuditStatusSubmitting && strings.TrimSpace(job.AuditID) == "" {
+		if s.clock().Sub(job.CreatedAt) >= 2*time.Minute {
+			now := s.clock()
+			msg := "上次提交在保存检测编号前中断，结果不确定；本轮不重复创建"
+			writeCtx, cancel := intelligenceWriteContext(ctx)
+			_ = s.repo.FinishIntelligenceAuditJob(writeCtx, job.ID, IntelligenceAuditStatusUnknown, msg, now)
+			cancel()
+			if targetErr == nil && target != nil {
+				s.recordAuditError(ctx, *target, "job-"+strconv.FormatInt(job.ID, 10), msg)
 			}
 		}
 		return nil
@@ -872,7 +1509,7 @@ func (s *IntelligenceService) PollAuditJob(ctx context.Context, job Intelligence
 		var httpErr *chanshuiHTTPError
 		if errors.As(err, &httpErr) {
 			switch {
-			case httpErr.Status == 429 || httpErr.Status == 503 || httpErr.Status == 0 || httpErr.Status >= 500:
+			case httpErr.Status == 429 || httpErr.Status == 503 || httpErr.Status == 408 || httpErr.Status == 0 || httpErr.Status >= 500:
 				return nil // transient: retry next tick
 			case httpErr.Status == 404 || httpErr.Status == 410:
 				return s.finishAuditUnknown(ctx, job, "标准审计不存在或已过期")
@@ -888,30 +1525,43 @@ func (s *IntelligenceService) PollAuditJob(ctx context.Context, job Intelligence
 		return s.finishAuditUnknown(ctx, job, "标准审计返回了无法识别的任务状态")
 	}
 	if chanshuiAuditPollPending(status) {
-		_ = s.repo.UpdateIntelligenceAuditJobStatus(ctx, job.ID, status, "")
+		writeCtx, cancel := intelligenceWriteContext(ctx)
+		if err := s.repo.UpdateIntelligenceAuditJobStatus(writeCtx, job.ID, status, ""); err != nil {
+			logger.LegacyPrintf("service.intelligence", "[Intelligence] update audit job=%d status error: %v", job.ID, err)
+		}
+		cancel()
 		return nil
 	}
 	if status != IntelligenceAuditStatusDone && status != IntelligenceAuditStatusPartial {
 		return s.finishAuditUnknown(ctx, job, "标准审计未完成："+status)
 	}
-	target, targetErr := s.repo.GetIntelligenceTarget(ctx, job.TargetID)
 	if targetErr != nil || target == nil {
 		return s.finishAuditUnknown(ctx, job, "无法读取检测目标")
 	}
 	result := buildIntelligenceAuditResult(target, report, target.BaselineIQScore)
-	s.applyBaselineAndDecision(ctx, target, result)
-	if err := s.repo.InsertIntelligenceAuditResult(ctx, result); err != nil {
+	pendingBaseline := s.applyBaselineAndDecision(ctx, target, result)
+	writeCtx, cancel := intelligenceWriteContext(ctx)
+	err = s.repo.SaveIntelligenceAuditResultAndBaseline(writeCtx, result, pendingBaseline)
+	cancel()
+	if err != nil {
 		return err
 	}
 	now := s.clock()
-	_ = s.repo.FinishIntelligenceAuditJob(ctx, job.ID, status, "", now)
-	return nil
+	writeCtx, cancel = intelligenceWriteContext(ctx)
+	err = s.repo.FinishIntelligenceAuditJob(writeCtx, job.ID, status, "", now)
+	cancel()
+	return err
 }
 
 func (s *IntelligenceService) finishAuditUnknown(ctx context.Context, job IntelligenceAuditJob, message string) error {
 	now := s.clock()
-	_ = s.repo.FinishIntelligenceAuditJob(ctx, job.ID, IntelligenceAuditStatusUnknown, message, now)
-	if target, err := s.repo.GetIntelligenceTarget(ctx, job.TargetID); err == nil && target != nil {
+	writeCtx, cancel := intelligenceWriteContext(ctx)
+	if err := s.repo.FinishIntelligenceAuditJob(writeCtx, job.ID, IntelligenceAuditStatusUnknown, message, now); err != nil {
+		logger.LegacyPrintf("service.intelligence", "[Intelligence] finish unknown audit job=%d error: %v", job.ID, err)
+	}
+	cancel()
+	target, err := s.repo.GetIntelligenceTarget(ctx, job.TargetID)
+	if err == nil && target != nil && (strings.TrimSpace(job.Model) == "" || job.Model == target.Model) {
 		s.recordAuditError(ctx, *target, "job-"+strconv.FormatInt(job.ID, 10), message)
 	}
 	return nil
@@ -930,13 +1580,21 @@ func (s *IntelligenceService) recordAuditError(ctx context.Context, target Intel
 		ErrorMessage:     message,
 		Probes:           []IntelligenceAuditProbe{},
 	}
-	_ = s.repo.InsertIntelligenceAuditResult(ctx, result)
+	writeCtx, cancel := intelligenceWriteContext(ctx)
+	defer cancel()
+	if err := s.repo.InsertIntelligenceAuditResult(writeCtx, result); err != nil {
+		logger.LegacyPrintf("service.intelligence", "[Intelligence] record audit error target=%d error: %v", target.ID, err)
+	}
 }
 
-func (s *IntelligenceService) applyBaselineAndDecision(ctx context.Context, target *IntelligenceProbeTarget, result *IntelligenceAuditResult) {
+func (s *IntelligenceService) applyBaselineAndDecision(ctx context.Context, target *IntelligenceProbeTarget, result *IntelligenceAuditResult) *float64 {
 	baseline := target.BaselineIQScore
+	var pendingBaseline *float64
 	if baseline == nil && result.IQComplete && result.IQScore != nil {
 		scores, err := s.repo.ListIntelligenceAuditIQScores(ctx, target.ID, IntelligenceBaselineSamples)
+		if err != nil {
+			logger.LegacyPrintf("service.intelligence", "[Intelligence] list audit IQ scores target=%d error: %v", target.ID, err)
+		}
 		if err == nil {
 			samples := make([]int, 0, IntelligenceBaselineSamples)
 			samples = append(samples, *result.IQScore)
@@ -954,12 +1612,11 @@ func (s *IntelligenceService) applyBaselineAndDecision(ctx context.Context, targ
 					}
 				}
 				value := float64(maxScore)
-				if err := s.repo.UpdateIntelligenceBaselineIQ(ctx, target.ID, value); err == nil {
-					baseline = &value
-					target.BaselineIQScore = &value
-				}
+				baseline = &value
+				pendingBaseline = &value
 			}
 		}
 	}
 	result.DecisionStatus, result.DecisionReason = decideIntelligenceAudit(result, baseline)
+	return pendingBaseline
 }

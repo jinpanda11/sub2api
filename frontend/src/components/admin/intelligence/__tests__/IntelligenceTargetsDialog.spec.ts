@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   deleteTarget: vi.fn(),
   runTarget: vi.fn(),
   groupsList: vi.fn(),
+  getSettings: vi.fn(),
+  updateSettings: vi.fn(),
   showSuccess: vi.fn(),
   showError: vi.fn(),
 }))
@@ -20,6 +22,8 @@ vi.mock('@/api/admin/intelligence', async (importOriginal) => ({
     updateTarget: mocks.updateTarget,
     deleteTarget: mocks.deleteTarget,
     runTarget: mocks.runTarget,
+    getSettings: mocks.getSettings,
+    updateSettings: mocks.updateSettings,
   },
 }))
 
@@ -87,11 +91,24 @@ beforeEach(() => {
   mocks.groupsList.mockResolvedValue([
     { id: 5, name: 'Codex - 0.08', platform: 'openai', status: 'active' },
     { id: 6, name: 'Claude Group', platform: 'anthropic', status: 'active' },
+    { id: 7, name: 'Inactive Group', platform: 'openai', status: 'inactive' },
   ])
   mocks.createTarget.mockResolvedValue({ ...target, id: 2 })
   mocks.updateTarget.mockResolvedValue(target)
   mocks.deleteTarget.mockResolvedValue(undefined)
   mocks.runTarget.mockResolvedValue(undefined)
+  mocks.getSettings.mockResolvedValue({
+    audit_base_url: '',
+    effective_audit_base_url: 'https://site.example.com',
+    site_url: 'https://site.example.com',
+    chanshui_base_url: 'https://chanshui.cc',
+  })
+  mocks.updateSettings.mockImplementation(async (payload: { audit_base_url: string }) => ({
+    audit_base_url: payload.audit_base_url.replace(/\/+$/, ''),
+    effective_audit_base_url: payload.audit_base_url || 'https://site.example.com',
+    site_url: 'https://site.example.com',
+    chanshui_base_url: 'https://chanshui.cc',
+  }))
 })
 
 describe('IntelligenceTargetsDialog', () => {
@@ -143,6 +160,118 @@ describe('IntelligenceTargetsDialog', () => {
     expect(view.emitted('refresh')).toBeTruthy()
   })
 
+  it('clears the old baseline when the model changes', async () => {
+    const view = mountDialog()
+    await flushPromises()
+    const editButton = view.findAll('button').find((b) => b.text() === 'admin.intelligence.form.edit')!
+    await editButton.trigger('click')
+    await flushPromises()
+    await view.get('[data-testid="intelligence-form-model"]').setValue('claude-opus-4-6')
+    await view.get('[data-testid="intelligence-target-form"]').trigger('submit')
+    await flushPromises()
+    const payload = mocks.updateTarget.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(payload.model).toBe('claude-opus-4-6')
+    expect(payload.clear_baseline).toBe(true)
+    expect(payload).not.toHaveProperty('baseline_iq_score')
+  })
+
+  it('loads and saves the dedicated audit callback URL without touching the site URL', async () => {
+    const view = mountDialog()
+    await flushPromises()
+    expect(mocks.getSettings).toHaveBeenCalledTimes(1)
+    expect(view.get('[data-testid="intelligence-audit-settings"]').text()).toContain('admin.intelligence.settings.chanshuiService')
+    const input = view.get('[data-testid="intelligence-settings-audit-base-url"]')
+    expect(input.attributes('placeholder')).toBe('https://site.example.com')
+    await input.setValue('https://audit.example.com/')
+    await view.get('[data-testid="intelligence-settings-save"]').trigger('click')
+    await flushPromises()
+    expect(mocks.updateSettings).toHaveBeenCalledWith({ audit_base_url: 'https://audit.example.com/' })
+    expect(mocks.showSuccess).toHaveBeenCalledWith('admin.intelligence.settings.saved')
+    expect(view.emitted('refresh')).toBeTruthy()
+  })
+
+  it('clears the audit callback URL when emptied', async () => {
+    mocks.getSettings.mockResolvedValueOnce({
+      audit_base_url: 'https://site.example.com',
+      effective_audit_base_url: 'https://site.example.com',
+      site_url: 'https://site.example.com',
+      chanshui_base_url: 'https://chanshui.cc',
+    })
+    const view = mountDialog()
+    await flushPromises()
+    await view.get('[data-testid="intelligence-settings-audit-base-url"]').setValue('')
+    await view.get('[data-testid="intelligence-settings-save"]').trigger('click')
+    await flushPromises()
+    expect(mocks.updateSettings).toHaveBeenCalledWith({ audit_base_url: '' })
+  })
+
+  it('does not overwrite user input when settings finish loading later', async () => {
+    let resolveSettings!: (value: Record<string, unknown>) => void
+    mocks.getSettings.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveSettings = resolve
+    }))
+    const view = mountDialog()
+    await Promise.resolve()
+    await view.get('[data-testid="intelligence-settings-audit-base-url"]').setValue('https://site.example.com/audit')
+    resolveSettings({
+      audit_base_url: 'https://site.example.com',
+      effective_audit_base_url: 'https://site.example.com',
+      site_url: 'https://site.example.com',
+      chanshui_base_url: 'https://chanshui.cc',
+    })
+    await flushPromises()
+    expect((view.get('[data-testid="intelligence-settings-audit-base-url"]').element as HTMLInputElement).value).toBe('https://site.example.com/audit')
+  })
+
+  it('does not let a stale settings load overwrite a successful save', async () => {
+    let resolveSettings!: (value: Record<string, unknown>) => void
+    mocks.getSettings.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveSettings = resolve
+    }))
+    const view = mountDialog()
+    await Promise.resolve()
+    await view.get('[data-testid="intelligence-settings-audit-base-url"]').setValue('https://site.example.com/audit')
+    await view.get('[data-testid="intelligence-settings-save"]').trigger('click')
+    await flushPromises()
+    expect(mocks.updateSettings).toHaveBeenCalledWith({ audit_base_url: 'https://site.example.com/audit' })
+    resolveSettings({
+      audit_base_url: '',
+      effective_audit_base_url: 'https://site.example.com',
+      site_url: 'https://site.example.com',
+      chanshui_base_url: 'https://chanshui.cc',
+    })
+    await flushPromises()
+    expect((view.get('[data-testid="intelligence-settings-audit-base-url"]').element as HTMLInputElement).value).toBe('https://site.example.com/audit')
+  })
+
+  it('allows setting a new baseline explicitly while changing the model', async () => {
+    const view = mountDialog()
+    await flushPromises()
+    const editButton = view.findAll('button').find((b) => b.text() === 'admin.intelligence.form.edit')!
+    await editButton.trigger('click')
+    await flushPromises()
+    await view.get('[data-testid="intelligence-form-model"]').setValue('claude-opus-4-6')
+    await flushPromises()
+    expect((view.get('[data-testid="intelligence-form-baseline"]').element as HTMLInputElement).value).toBe('')
+    await view.get('[data-testid="intelligence-form-baseline"]').setValue('85')
+    await view.get('[data-testid="intelligence-target-form"]').trigger('submit')
+    await flushPromises()
+    const payload = mocks.updateTarget.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(payload.model).toBe('claude-opus-4-6')
+    expect(payload.baseline_iq_score).toBe(85)
+    expect(payload.clear_baseline).toBeUndefined()
+  })
+
+  it('rejects an invalid audit callback URL before saving', async () => {
+    const view = mountDialog()
+    await flushPromises()
+    await view.get('[data-testid="intelligence-settings-audit-base-url"]').setValue('ftp://bad.example')
+    await view.get('[data-testid="intelligence-settings-save"]').trigger('click')
+    await flushPromises()
+    expect(mocks.updateSettings).not.toHaveBeenCalled()
+    expect(mocks.showError).toHaveBeenCalledWith('admin.intelligence.settings.invalidUrl')
+  })
+
   it('queues manual probe, animation and audit runs', async () => {
     const view = mountDialog()
     await flushPromises()
@@ -170,5 +299,109 @@ describe('IntelligenceTargetsDialog', () => {
     await flushPromises()
     expect(mocks.deleteTarget).toHaveBeenCalledWith(1)
     expect(view.emitted('refresh')).toBeTruthy()
+  })
+
+  it('only offers active groups when creating a target', async () => {
+    const view = mountDialog()
+    await flushPromises()
+    await view.get('[data-testid="intelligence-add-target"]').trigger('click')
+    const options = view.findAll('[data-testid="intelligence-form-group"] option')
+    expect(options.map((option) => option.attributes('value'))).toEqual(['0', '5', '6'])
+    expect(view.text()).not.toContain('Inactive Group')
+  })
+
+  it('keeps an inactive current group visible when editing without allowing new inactive selections', async () => {
+    const inactiveTarget: IntelligenceProbeTarget = {
+      ...target,
+      id: 2,
+      group_id: 7,
+      group_name: 'Inactive Group',
+    }
+    const view = mountDialog({ targets: [inactiveTarget] })
+    await flushPromises()
+    const editButton = view.findAll('button').find((b) => b.text() === 'admin.intelligence.form.edit')!
+    await editButton.trigger('click')
+    await flushPromises()
+    const select = view.get('[data-testid="intelligence-form-group"]')
+    expect(select.attributes('disabled')).toBeDefined()
+    const options = view.findAll('[data-testid="intelligence-form-group"] option')
+    expect(options.map((option) => option.attributes('value'))).toEqual(['0', '5', '6', '7'])
+    const current = options.find((option) => option.attributes('value') === '7')!
+    expect(current.text()).toContain('Inactive Group')
+    expect(current.text()).toContain('common.disabled')
+    expect(current.attributes('disabled')).toBeDefined()
+  })
+
+  it('lists every audit section supported by the backend', async () => {
+    const view = mountDialog()
+    await flushPromises()
+    await view.get('[data-testid="intelligence-add-target"]').trigger('click')
+    const expected = [
+      'iq', 'fingerprint', 'injection', 'cache', 'tools', 'web', 'thinking',
+      'tokenizer', 'identity_signals', 'knowledge', 'token_inflation',
+      'deepseek_official', 'kimi_kvv', 'gpt_official', 'vision'
+    ]
+    const text = view.text()
+    for (const section of expected) {
+      expect(text).toContain(`admin.intelligence.form.sections.${section}`)
+    }
+    const sectionLabels = view.findAll('label').filter((label) => label.text().startsWith('admin.intelligence.form.sections.'))
+    expect(sectionLabels).toHaveLength(expected.length)
+  })
+
+  it('disables manual run buttons according to target switches', async () => {
+    const view = mountDialog({ targets: [{ ...target, enabled: false }] })
+    await flushPromises()
+    for (const key of [
+      'admin.intelligence.form.runProbe',
+      'admin.intelligence.form.runAnimation',
+      'admin.intelligence.form.runAudit'
+    ]) {
+      const button = view.findAll('button').find((b) => b.text() === key)!
+      expect(button.attributes('disabled')).toBeDefined()
+      expect(button.attributes('title')).toBe('admin.intelligence.form.disabledHint')
+    }
+    await view.findAll('button').find((b) => b.text() === 'admin.intelligence.form.runProbe')!.trigger('click')
+    await flushPromises()
+    expect(mocks.runTarget).not.toHaveBeenCalled()
+
+    const animationOff = mountDialog({ targets: [{ ...target, animation_enabled: false }] })
+    await flushPromises()
+    const animationButton = animationOff.findAll('button').find((b) => b.text() === 'admin.intelligence.form.runAnimation')!
+    expect(animationButton.attributes('disabled')).toBeDefined()
+    expect(animationButton.attributes('title')).toBe('admin.intelligence.form.animationDisabledHint')
+    expect(animationOff.findAll('button').find((b) => b.text() === 'admin.intelligence.form.runProbe')!.attributes('disabled')).toBeUndefined()
+    expect(animationOff.findAll('button').find((b) => b.text() === 'admin.intelligence.form.runAudit')!.attributes('disabled')).toBeUndefined()
+
+    const auditOff = mountDialog({ targets: [{ ...target, audit_enabled: false }] })
+    await flushPromises()
+    const auditButton = auditOff.findAll('button').find((b) => b.text() === 'admin.intelligence.form.runAudit')!
+    expect(auditButton.attributes('disabled')).toBeDefined()
+    expect(auditButton.attributes('title')).toBe('admin.intelligence.form.auditDisabledHint')
+    expect(auditOff.findAll('button').find((b) => b.text() === 'admin.intelligence.form.runProbe')!.attributes('disabled')).toBeUndefined()
+  })
+
+  it('validates the optional baseline IQ before submitting', async () => {
+    const view = mountDialog()
+    await flushPromises()
+    await view.get('[data-testid="intelligence-add-target"]').trigger('click')
+    const baselineInput = view.get('[data-testid="intelligence-form-baseline"]')
+    expect(baselineInput.attributes('min')).toBe('0.1')
+    await view.get('[data-testid="intelligence-form-group"]').setValue('6')
+    await view.get('[data-testid="intelligence-form-model"]').setValue('claude-opus-4-6')
+
+    for (const invalid of ['0', '100.1', '-1']) {
+      mocks.showError.mockClear()
+      await baselineInput.setValue(invalid)
+      await view.get('[data-testid="intelligence-target-form"]').trigger('submit')
+      await flushPromises()
+      expect(mocks.createTarget).not.toHaveBeenCalled()
+      expect(mocks.showError).toHaveBeenCalledWith('admin.intelligence.form.baselineInvalid')
+    }
+
+    await baselineInput.setValue('0.1')
+    await view.get('[data-testid="intelligence-target-form"]').trigger('submit')
+    await flushPromises()
+    expect(mocks.createTarget).toHaveBeenCalledWith(expect.objectContaining({ baseline_iq_score: 0.1 }))
   })
 })

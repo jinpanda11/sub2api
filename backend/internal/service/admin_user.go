@@ -118,6 +118,12 @@ func normalizeUserRole(role, fallback string) (string, error) {
 }
 
 func (s *adminServiceImpl) CreateUser(ctx context.Context, input *CreateUserInput) (*User, error) {
+	if isReservedEmail(input.Email) {
+		return nil, ErrEmailReserved
+	}
+	if isReservedUsername(input.Username) {
+		return nil, ErrUsernameReserved
+	}
 	balance := 0.0
 	if input.Balance != nil {
 		balance = *input.Balance
@@ -240,6 +246,9 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 	var fields UserUpdateFields
 
 	if input.Email != "" {
+		if isReservedEmail(input.Email) {
+			return nil, ErrEmailReserved
+		}
 		user.Email = input.Email
 		fields.Email = true
 	}
@@ -251,6 +260,9 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 	}
 
 	if input.Username != nil {
+		if isReservedUsername(*input.Username) {
+			return nil, ErrUsernameReserved
+		}
 		user.Username = *input.Username
 		fields.Username = true
 	}

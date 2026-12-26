@@ -71,6 +71,7 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { intelligenceAPI, type IntelligenceProbeRunDetail, type IntelligenceProbeTarget } from '@/api/admin/intelligence'
 import { extractApiErrorMessage } from '@/utils/apiError'
+import { formatIntelligenceTime } from '@/utils/intelligenceFormat'
 
 const props = defineProps<{
   show: boolean
@@ -81,7 +82,7 @@ const emit = defineEmits<{
   (e: 'close'): void
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const runs = ref<IntelligenceProbeRunDetail[]>([])
 const loading = ref(false)
 const error = ref('')
@@ -137,17 +138,6 @@ function secondsLabel(ms: number) {
 }
 
 function formatTime(value: string) {
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return '—'
-  return new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false
-  }).format(d)
+  return formatIntelligenceTime(value, locale?.value, { year: 'numeric', second: '2-digit' })
 }
 </script>

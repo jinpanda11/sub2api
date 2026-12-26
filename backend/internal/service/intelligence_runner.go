@@ -13,7 +13,8 @@ import (
 
 const (
 	intelligenceRunnerLockKey      = "intelligence:runner"
-	intelligenceRunnerLockTTL      = 7 * time.Minute
+	intelligenceRunnerLockTTL      = 15 * time.Minute
+	intelligenceRunnerCycleTimeout = 12 * time.Minute
 	intelligenceRunnerTickInterval = 20 * time.Second
 	intelligenceRunnerWorkers      = 8
 	intelligenceRunnerProbeBatch   = 8
@@ -32,10 +33,12 @@ type IntelligenceRunnerService struct {
 	db         *sql.DB
 	instanceID string
 
-	startOnce sync.Once
-	stopOnce  sync.Once
-	stopCh    chan struct{}
-	doneCh    chan struct{}
+	startOnce  sync.Once
+	stopOnce   sync.Once
+	stopCh     chan struct{}
+	doneCh     chan struct{}
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
 
 	mu                 sync.Mutex
 	lastAuditSubmitAt  time.Time
@@ -45,11 +48,14 @@ type IntelligenceRunnerService struct {
 }
 
 func NewIntelligenceRunnerService(svc *IntelligenceService) *IntelligenceRunnerService {
+	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &IntelligenceRunnerService{
 		svc:        svc,
 		instanceID: uuid.NewString(),
 		stopCh:     make(chan struct{}),
 		doneCh:     make(chan struct{}),
+		baseCtx:    baseCtx,
+		baseCancel: baseCancel,
 		now:        time.Now,
 	}
 }
@@ -85,6 +91,9 @@ func (r *IntelligenceRunnerService) Stop() {
 	}
 	r.stopOnce.Do(func() {
 		close(r.stopCh)
+		if r.baseCancel != nil {
+			r.baseCancel()
+		}
 		select {
 		case <-r.doneCh:
 		case <-time.After(5 * time.Second):
@@ -109,7 +118,11 @@ func (r *IntelligenceRunnerService) loop() {
 }
 
 func (r *IntelligenceRunnerService) runCycle() {
-	lockCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	base := r.baseCtx
+	if base == nil {
+		base = context.Background()
+	}
+	lockCtx, cancel := context.WithTimeout(base, 2*time.Second)
 	release, ok := tryAcquireSingletonLeaderLock(lockCtx, r.lockCache, r.db, intelligenceRunnerLockKey, r.instanceID, intelligenceRunnerLockTTL)
 	cancel()
 	if !ok {
@@ -117,7 +130,7 @@ func (r *IntelligenceRunnerService) runCycle() {
 	}
 	defer release()
 
-	ctx, cancel := context.WithTimeout(context.Background(), intelligenceRunnerLockTTL-time.Minute)
+	ctx, cancel := context.WithTimeout(base, intelligenceRunnerCycleTimeout)
 	defer cancel()
 	r.RunOnce(ctx)
 }
@@ -235,7 +248,9 @@ func (r *IntelligenceRunnerService) maybePrune(ctx context.Context) {
 	}
 	r.lastPruneAt = now
 	r.mu.Unlock()
-	if err := r.svc.repo.PruneIntelligenceData(context.WithoutCancel(ctx), now.Add(-intelligenceRetention)); err != nil && !errors.Is(err, context.Canceled) {
+	pruneCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := r.svc.repo.PruneIntelligenceData(pruneCtx, now.Add(-intelligenceRetention)); err != nil && !errors.Is(err, context.Canceled) {
 		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] prune error: %v", err)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -191,10 +192,22 @@ func chanshuiErrorFromResponse(status int, retryAfterHeader string, raw []byte) 
 	}
 	var payload map[string]any
 	if json.Unmarshal(raw, &payload) == nil {
-		if msg := intelligenceString(payload["error"]); msg != "" {
-			err.Message = msg
-		} else if msg := intelligenceString(payload["message"]); msg != "" {
-			err.Message = msg
+		if errVal, ok := payload["error"]; ok && errVal != nil {
+			switch v := errVal.(type) {
+			case string:
+				err.Message = strings.TrimSpace(v)
+			case map[string]any:
+				if msg := intelligenceString(v["message"]); msg != "" {
+					err.Message = msg
+				} else if msg := intelligenceString(v["type"]); msg != "" {
+					err.Message = msg
+				}
+			}
+		}
+		if err.Message == "" {
+			if msg := intelligenceString(payload["message"]); msg != "" {
+				err.Message = msg
+			}
 		}
 	}
 	if err.Message == "" {
@@ -232,7 +245,7 @@ func parseRetryAfter(value string) time.Duration {
 
 // chanshuiAuditPollPending reports whether a chanshui status is non-terminal.
 func chanshuiAuditPollPending(status string) bool {
-	return status == IntelligenceAuditStatusQueued || status == IntelligenceAuditStatusRunning
+	return status == IntelligenceAuditStatusSubmitting || status == IntelligenceAuditStatusQueued || status == IntelligenceAuditStatusRunning
 }
 
 func chanshuiAuditStatusKnown(status string) bool {
@@ -355,11 +368,14 @@ func classifyIntelligenceFingerprint(expectedModel, topModel string, fingerprint
 	return IntelligenceFingerprintMismatch
 }
 
+var intelligenceModelVersionSuffixRe = regexp.MustCompile(`-(?:\d{4}-\d{2}-\d{2}|\d{8})$`)
+
 func normalizeIntelligenceModel(model string) string {
 	m := strings.ToLower(strings.TrimSpace(model))
 	if idx := strings.LastIndex(m, "/"); idx >= 0 {
 		m = m[idx+1:]
 	}
+	m = intelligenceModelVersionSuffixRe.ReplaceAllString(m, "")
 	if strings.HasPrefix(m, "claude-") {
 		m = strings.ReplaceAll(m, ".", "-")
 	}

@@ -3,6 +3,40 @@
     <div class="space-y-4">
       <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.intelligence.form.hint') }}</p>
 
+      <div class="rounded-2xl border border-gray-200 bg-gray-50/60 p-4 dark:border-dark-600 dark:bg-dark-700/40" data-testid="intelligence-audit-settings">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h4 class="text-xs font-semibold text-gray-900 dark:text-white">{{ t('admin.intelligence.settings.title') }}</h4>
+          <span v-if="auditSettings" class="font-mono text-[11px] text-gray-500 dark:text-gray-400">
+            {{ t('admin.intelligence.settings.chanshuiService', { url: auditSettings.chanshui_base_url }) }}
+          </span>
+        </div>
+        <p class="mt-1 text-[11px] text-gray-500 dark:text-gray-400">{{ t('admin.intelligence.settings.chanshuiHint') }}</p>
+        <div class="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end">
+          <label class="intel-field flex-1">
+            <span>{{ t('admin.intelligence.settings.auditBaseUrl') }}</span>
+            <input
+              v-model="auditBaseURL"
+              type="url"
+              class="intel-input"
+              :placeholder="auditBasePlaceholder"
+              data-testid="intelligence-settings-audit-base-url"
+              @input="settingsDirty = true"
+            />
+          </label>
+          <button
+            type="button"
+            class="rounded-lg bg-primary-600 px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-primary-700 disabled:opacity-60"
+            :disabled="settingsSaving"
+            data-testid="intelligence-settings-save"
+            @click="saveSettings"
+          >
+            {{ settingsSaving ? t('admin.intelligence.form.saving') : t('admin.intelligence.settings.save') }}
+          </button>
+        </div>
+        <p class="mt-1.5 text-[11px] text-gray-500 dark:text-gray-400">{{ t('admin.intelligence.settings.auditBaseUrlHint') }}</p>
+        <p v-if="settingsError" class="mt-1.5 text-[11px] text-rose-600 dark:text-rose-400">{{ settingsError }}</p>
+      </div>
+
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="text-xs text-gray-500 dark:text-gray-400">
           {{ t('admin.intelligence.card.auditTitle') }} · {{ t('admin.intelligence.title') }}
@@ -44,13 +78,31 @@
               </p>
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
-              <button type="button" class="intel-action-btn" :disabled="busyId === target.id" @click="runTarget(target, 'probe')">
+              <button
+                type="button"
+                class="intel-action-btn"
+                :disabled="busyId === target.id || !canRun(target, 'probe')"
+                :title="runDisabledReason(target, 'probe')"
+                @click="runTarget(target, 'probe')"
+              >
                 {{ t('admin.intelligence.form.runProbe') }}
               </button>
-              <button type="button" class="intel-action-btn" :disabled="busyId === target.id" @click="runTarget(target, 'animation')">
+              <button
+                type="button"
+                class="intel-action-btn"
+                :disabled="busyId === target.id || !canRun(target, 'animation')"
+                :title="runDisabledReason(target, 'animation')"
+                @click="runTarget(target, 'animation')"
+              >
                 {{ t('admin.intelligence.form.runAnimation') }}
               </button>
-              <button type="button" class="intel-action-btn" :disabled="busyId === target.id" @click="runTarget(target, 'audit')">
+              <button
+                type="button"
+                class="intel-action-btn"
+                :disabled="busyId === target.id || !canRun(target, 'audit')"
+                :title="runDisabledReason(target, 'audit')"
+                @click="runTarget(target, 'audit')"
+              >
                 {{ t('admin.intelligence.form.runAudit') }}
               </button>
               <button type="button" class="intel-action-btn" @click="startEdit(target)">
@@ -95,8 +147,8 @@
             <span>{{ t('admin.intelligence.form.group') }}</span>
             <select v-model.number="form.group_id" class="intel-input" :disabled="Boolean(editingId)" data-testid="intelligence-form-group">
               <option :value="0">{{ t('admin.intelligence.form.selectGroup') }}</option>
-              <option v-for="group in groups" :key="group.id" :value="group.id">
-                {{ group.name }} ({{ group.platform }})
+              <option v-for="group in groupOptions" :key="group.id" :value="group.id" :disabled="group.inactive">
+                {{ group.name }} ({{ group.platform }}){{ group.inactive ? ` · ${t('common.disabled')}` : '' }}
               </option>
             </select>
           </label>
@@ -192,7 +244,7 @@
             <input
               v-model="form.baseline"
               type="number"
-              min="0"
+              min="0.1"
               max="100"
               step="0.1"
               class="intel-input"
@@ -240,7 +292,12 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores/app'
 import { groupsAPI } from '@/api/admin/groups'
-import { intelligenceAPI, type IntelligenceProbeTarget, type IntelligenceTargetInput } from '@/api/admin/intelligence'
+import {
+  intelligenceAPI,
+  type IntelligenceProbeTarget,
+  type IntelligenceSettings,
+  type IntelligenceTargetInput
+} from '@/api/admin/intelligence'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import type { AdminGroup } from '@/types'
 
@@ -262,12 +319,23 @@ const groups = ref<AdminGroup[]>([])
 const groupsError = ref('')
 const formOpen = ref(false)
 const editingId = ref<number | null>(null)
+const editingModel = ref('')
 const editingBaseline = ref<number | null>(null)
 const saving = ref(false)
 const busyId = ref<number | null>(null)
 const confirmDeleteId = ref<number | null>(null)
+const auditSettings = ref<IntelligenceSettings | null>(null)
+const auditBaseURL = ref('')
+const settingsSaving = ref(false)
+const settingsError = ref('')
+const settingsDirty = ref(false)
+let settingsLoadSeq = 0
 
-const auditSectionOptions = ['iq', 'fingerprint', 'injection', 'cache', 'tools', 'web', 'thinking']
+const auditSectionOptions = [
+  'iq', 'fingerprint', 'injection', 'cache', 'tools', 'web', 'thinking',
+  'tokenizer', 'identity_signals', 'knowledge', 'token_inflation',
+  'deepseek_official', 'kimi_kvv', 'gpt_official', 'vision'
+]
 const probeIntervalBase = [300, 600, 900, 1800, 3600]
 const animationIntervalBase = [900, 1800, 3600, 10800, 21600]
 const auditIntervalBase = [3600, 21600, 43200, 86400, 604800]
@@ -288,6 +356,48 @@ const form = reactive({
   clear_baseline: false
 })
 
+interface GroupOption {
+  id: number
+  name: string
+  platform: string
+  inactive: boolean
+}
+
+const groupOptions = computed<GroupOption[]>(() => {
+  const active = groups.value
+    .filter((group) => group.status === 'active')
+    .map((group) => ({ id: group.id, name: group.name, platform: group.platform, inactive: false }))
+  if (!editingId.value || form.group_id <= 0) return active
+  if (active.some((group) => group.id === form.group_id)) return active
+  const current = groups.value.find((group) => group.id === form.group_id)
+  if (current) {
+    return [...active, { id: current.id, name: current.name, platform: current.platform, inactive: true }]
+  }
+  const target = props.targets.find((item) => item.id === editingId.value)
+  if (!target) return active
+  return [...active, {
+    id: form.group_id,
+    name: target.group_name || `#${form.group_id}`,
+    platform: target.group_platform || '',
+    inactive: false
+  }]
+})
+
+const modelChanged = computed(() => Boolean(editingId.value) && form.model.trim() !== editingModel.value)
+const auditBasePlaceholder = computed(() => auditSettings.value?.site_url || t('admin.intelligence.settings.auditBaseUrlPlaceholder'))
+
+watch(
+  () => form.model,
+  (model) => {
+    if (!editingId.value) return
+    if (model.trim() !== editingModel.value) {
+      form.baseline = ''
+    } else {
+      form.baseline = editingBaseline.value === null ? '' : String(editingBaseline.value)
+    }
+  }
+)
+
 const probeIntervalOptions = computed(() => withCurrent(probeIntervalBase, form.interval_seconds))
 const animationIntervalOptions = computed(() => withCurrent(animationIntervalBase, form.animation_interval_seconds))
 const auditIntervalOptions = computed(() => withCurrent(auditIntervalBase, form.audit_interval_seconds))
@@ -297,6 +407,49 @@ function withCurrent(options: number[], current: number) {
     return [...options, current].sort((a, b) => a - b)
   }
   return options
+}
+
+async function loadSettings() {
+  const seq = ++settingsLoadSeq
+  settingsError.value = ''
+  try {
+    const data = await intelligenceAPI.getSettings()
+    if (seq !== settingsLoadSeq || settingsDirty.value) return
+    auditSettings.value = data
+    auditBaseURL.value = data.audit_base_url || ''
+  } catch (error) {
+    if (seq !== settingsLoadSeq || settingsDirty.value) return
+    settingsError.value = extractApiErrorMessage(error, t('admin.intelligence.settings.loadFailed'))
+  }
+}
+
+async function saveSettings() {
+  if (settingsSaving.value) return
+  const raw = auditBaseURL.value.trim()
+  if (raw) {
+    try {
+      const parsed = new URL(raw)
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('invalid protocol')
+    } catch {
+      appStore.showError(t('admin.intelligence.settings.invalidUrl'))
+      return
+    }
+  }
+  settingsSaving.value = true
+  settingsError.value = ''
+  settingsLoadSeq += 1
+  try {
+    const data = await intelligenceAPI.updateSettings({ audit_base_url: raw })
+    auditSettings.value = data
+    auditBaseURL.value = data.audit_base_url || ''
+    settingsDirty.value = false
+    appStore.showSuccess(t('admin.intelligence.settings.saved'))
+    emit('refresh')
+  } catch (error) {
+    settingsError.value = extractApiErrorMessage(error, t('admin.intelligence.form.saveFailed'))
+  } finally {
+    settingsSaving.value = false
+  }
 }
 
 async function loadGroups() {
@@ -324,11 +477,19 @@ watch(
         const target = props.targets.find((item) => item.id === props.initialEditId)
         if (target) startEdit(target)
       }
+      settingsDirty.value = false
       void loadGroups()
+      void loadSettings()
     } else {
       formOpen.value = false
       editingId.value = null
+      editingModel.value = ''
       editingBaseline.value = null
+      settingsLoadSeq += 1
+      settingsDirty.value = false
+      auditSettings.value = null
+      auditBaseURL.value = ''
+      settingsError.value = ''
     }
   },
   { immediate: true }
@@ -355,6 +516,7 @@ function resetForm() {
 function startCreate() {
   resetForm()
   editingId.value = null
+  editingModel.value = ''
   editingBaseline.value = null
   formOpen.value = true
 }
@@ -362,6 +524,7 @@ function startCreate() {
 function startEdit(target: IntelligenceProbeTarget) {
   resetForm()
   editingId.value = target.id
+  editingModel.value = target.model
   editingBaseline.value = target.baseline_iq_score
   Object.assign(form, {
     group_id: target.group_id,
@@ -403,19 +566,25 @@ function intervalText(seconds: number) {
   return `${seconds}s`
 }
 
-function baselineValue(): number | null {
+function baselineValue(): { valid: boolean; value: number | null } {
   const raw = String(form.baseline ?? '').trim()
-  if (raw === '') return null
+  if (raw === '') return { valid: true, value: null }
   const value = Number(raw)
-  return Number.isFinite(value) ? value : null
+  if (!Number.isFinite(value) || value <= 0 || value > 100) return { valid: false, value: null }
+  return { valid: true, value }
 }
 
 async function saveTarget() {
   if (saving.value) return
   if (form.group_id <= 0 || !form.model.trim()) return
+  const baselineResult = baselineValue()
+  if (!baselineResult.valid) {
+    appStore.showError(t('admin.intelligence.form.baselineInvalid'))
+    return
+  }
   saving.value = true
   try {
-    const baseline = baselineValue()
+    const baseline = baselineResult.value
     const payload: IntelligenceTargetInput = {
       group_id: form.group_id,
       model: form.model.trim(),
@@ -429,7 +598,7 @@ async function saveTarget() {
       audit_protocol: form.audit_protocol,
       audit_timeout_seconds: form.audit_timeout_seconds,
       ...(baseline !== null ? { baseline_iq_score: baseline } : {}),
-      ...(form.clear_baseline || (editingBaseline.value !== null && baseline === null) ? { clear_baseline: true } : {})
+      ...(form.clear_baseline || (baseline === null && (modelChanged.value || editingBaseline.value !== null)) ? { clear_baseline: true } : {})
     }
     if (editingId.value) {
       await intelligenceAPI.updateTarget(editingId.value, payload)
@@ -440,6 +609,7 @@ async function saveTarget() {
     }
     formOpen.value = false
     editingId.value = null
+    editingModel.value = ''
     editingBaseline.value = null
     emit('refresh')
   } catch (error) {
@@ -468,8 +638,22 @@ async function deleteTarget(target: IntelligenceProbeTarget) {
   }
 }
 
+function canRun(target: IntelligenceProbeTarget, kind: 'probe' | 'animation' | 'audit') {
+  if (!target.enabled) return false
+  if (kind === 'animation' && !target.animation_enabled) return false
+  if (kind === 'audit' && !target.audit_enabled) return false
+  return true
+}
+
+function runDisabledReason(target: IntelligenceProbeTarget, kind: 'probe' | 'animation' | 'audit') {
+  if (!target.enabled) return t('admin.intelligence.form.disabledHint')
+  if (kind === 'animation' && !target.animation_enabled) return t('admin.intelligence.form.animationDisabledHint')
+  if (kind === 'audit' && !target.audit_enabled) return t('admin.intelligence.form.auditDisabledHint')
+  return undefined
+}
+
 async function runTarget(target: IntelligenceProbeTarget, kind: 'probe' | 'animation' | 'audit') {
-  if (busyId.value === target.id) return
+  if (busyId.value === target.id || !canRun(target, kind)) return
   busyId.value = target.id
   try {
     await intelligenceAPI.runTarget(target.id, kind)

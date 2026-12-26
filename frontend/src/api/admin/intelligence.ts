@@ -169,6 +169,17 @@ export interface IntelligenceTargetInput {
   clear_baseline?: boolean
 }
 
+export interface IntelligenceSettings {
+  audit_base_url: string
+  effective_audit_base_url: string
+  site_url: string
+  chanshui_base_url: string
+}
+
+export interface IntelligenceSettingsInput {
+  audit_base_url: string
+}
+
 export interface IntelligenceArtifact {
   id: number
   run_id: number
@@ -178,6 +189,7 @@ export interface IntelligenceArtifact {
   has_svg: boolean
   has_animation: boolean
   created_at: string
+  render_url?: string
 }
 
 export const intelligenceAPI = {
@@ -207,6 +219,14 @@ export const intelligenceAPI = {
   },
   async artifact(id: number): Promise<IntelligenceArtifact> {
     const { data } = await apiClient.get<IntelligenceArtifact>(`/intelligence/artifacts/${id}`)
+    return data
+  },
+  async getSettings(): Promise<IntelligenceSettings> {
+    const { data } = await apiClient.get<IntelligenceSettings>('/admin/intelligence/settings')
+    return data
+  },
+  async updateSettings(payload: IntelligenceSettingsInput): Promise<IntelligenceSettings> {
+    const { data } = await apiClient.put<IntelligenceSettings>('/admin/intelligence/settings', payload)
     return data
   }
 }

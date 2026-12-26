@@ -222,7 +222,7 @@ export default {
         passwordResetHint: 'Allow users to reset their password via email',
         frontendUrl: 'Site URL (public URL)',
         frontendUrlPlaceholder: 'https://example.com',
-        frontendUrlHint: 'Public HTTPS base URL used for password reset links and server-side callbacks such as intelligence standard audits. Example: https://example.com',
+        frontendUrlHint: 'Public HTTPS base URL used for password reset and other site links. Example: https://example.com. The intelligence standard-audit callback URL is configured separately under Intelligence status → Detection settings.',
         totp: 'Two-Factor Authentication (2FA)',
         totpHint: 'Allow users to use authenticator apps like Google Authenticator',
         totpKeyNotConfigured:

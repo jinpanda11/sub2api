@@ -1,17 +1,28 @@
 export default {
   intelligence: {
       title: '智力状态',
-      updatedAt: '更新于 {time} · 北京时间',
+      updatedAt: '更新于 {time}',
       refresh: '刷新',
-      refreshing: '更新中',
       loadFailed: '智力状态加载失败',
       retry: '重试',
       config: '检测配置',
       addTarget: '添加检测目标',
       emptyTitle: '还没有检测目标',
       emptyHint: '添加一个“分组 + 模型”目标后，系统会按设定间隔自动检测。',
-      gatewayNotConfigured: '未配置站点地址（系统设置 → 安全与认证 → 注册设置 → 站点地址），标准审计暂无法提交。',
+      gatewayNotConfigured: '未配置标准审计回调站点地址（在“检测配置 → 标准审计设置”中填写，或配置站点地址作为回退），标准审计暂无法提交。',
       chanshuiService: '标准审计服务：{url}',
+      settings: {
+        title: '标准审计设置',
+        chanshuiService: '审计服务：{url}',
+        chanshuiHint: '默认使用 https://chanshui.cc，可由环境变量 INTELLIGENCE_CHANSHUI_URL 覆盖。',
+        auditBaseUrl: '审计回调站点地址',
+        auditBaseUrlPlaceholder: 'https://your-sub2api.example.com',
+        auditBaseUrlHint: 'chanshui 执行标准审计时访问本站的入口，需使用 HTTPS 且与站点地址同源或属于部署配置允许的站点来源（本地调试可用 http://localhost）；留空则沿用系统设置中的站点地址。此项不影响邮件中的密码重置链接。',
+        save: '保存',
+        saved: '标准审计设置已保存',
+        invalidUrl: '请输入有效的 http(s) 地址，或留空沿用站点地址',
+        loadFailed: '标准审计设置加载失败'
+      },
       rules: {
         intro: '用同一道推理题定时抽检，只反映这类题的表现，不代表模型的完整能力。',
         howTitle: '怎么检测',
@@ -25,12 +36,12 @@ export default {
         stateTitle: '状态',
         stateDesc: '取最近 50 次与近 24 小时中较低的通过率：98% 起为近期稳定，90% 起为近期波动，低于 90% 为近期高风险。连续 5 次请求失败显示请求异常，不足 10 次显示观察中。',
         animationTitle: '动画题',
-        animationDesc: '定时让模型用 SVG 写一段鹈鹕骑自行车的动画，直接运行它写出的代码。所有模型的要求完全相同。只做直观对比，不计入通过率和服务分。'
+        animationDesc: '定时让模型用 SVG 写一段鹈鹕骑自行车的循环动画，并要求画面必须真正动起来（踩踏、车轮旋转等），静态 SVG 会判为失败；页面会直接运行它写出的代码展示动画。所有模型的要求完全相同。只做直观对比，不计入通过率和服务分。'
       },
       card: {
         passRate: '检测通过率',
         recentPassed: '最近 {total} 次答对 {passed} 次',
-        dayRate: '近 24 小时 {rate}%',
+        dayRate: '近 24 小时 {rate}',
         probeTrend: '探针趋势',
         recentRuns: '最近 {count} 次',
         speedTrend: '速度趋势',
@@ -46,6 +57,7 @@ export default {
         animationFailed: '动画题生成失败：{error}',
         animationArtifactMissing: '动画已生成，但未能读取产物，请重试',
         animationLoading: '加载中…',
+        animationLoadFailed: '动画加载失败',
         animationOpen: '查看动画',
         animationDialogTitle: '动画题 · {model}',
         auditTitle: '标准审计',
@@ -57,7 +69,6 @@ export default {
         auditFingerprint: '指纹',
         auditIntegrity: '完整性',
         auditIntegrityValue: '{score}%（覆盖 {coverage}%）',
-        auditDecision: '结论',
         auditTime: '审计于 {time}',
         auditDetail: '查看详情',
         auditRun: '立即审计',
@@ -65,8 +76,7 @@ export default {
         latestQuestion: '最近题目：{question}',
         probes: '板块详情',
         noAuditYet: '暂无标准审计结果',
-        scoreUnit: '分',
-        cacheIncluded: '24h 缓存率 {rate}%',
+        cacheIncluded: '24h 缓存率 {rate}',
         cacheOmitted: '24h 无真实请求，缓存率不计入',
         noSpeedData: '暂无速度数据',
         noRuns: '暂无探测记录'
@@ -128,14 +138,13 @@ export default {
         auditTimeout: '审计超时（秒）',
         baselineIQ: 'IQ 基线（选填）',
         baselineHint: '留空时，前 3 次完整审计的最高分自动成为基线。',
+        baselineInvalid: 'IQ 基线需大于 0 且不超过 100',
         clearBaseline: '清除当前基线',
         save: '保存',
         saving: '保存中…',
         cancel: '取消',
         edit: '编辑',
         delete: '删除',
-        deleteConfirmTitle: '删除检测目标？',
-        deleteConfirmMessage: '将删除该目标的检测配置及历史探测数据，不会影响分组本身。',
         created: '检测目标已创建',
         updated: '检测目标已更新',
         deleted: '检测目标已删除',
@@ -144,6 +153,9 @@ export default {
         runProbe: '立即探测',
         runAnimation: '立即生成动画',
         runAudit: '立即审计',
+        disabledHint: '目标已停用，无法手动触发',
+        animationDisabledHint: '未启用动画题',
+        auditDisabledHint: '未启用标准审计',
         runQueued: '已加入执行队列，结果会自动刷新',
         runFailed: '触发检测失败',
         protocols: {
@@ -159,7 +171,15 @@ export default {
           cache: '缓存读写',
           tools: '工具调用',
           web: '联网证据',
-          thinking: '思维链'
+          thinking: '思维链',
+          tokenizer: '分词器',
+          identity_signals: '身份信号',
+          knowledge: '知识问答',
+          token_inflation: 'Token 虚增',
+          deepseek_official: 'DeepSeek 官方特征',
+          kimi_kvv: 'Kimi KVV',
+          gpt_official: 'GPT 官方特征',
+          vision: '视觉能力'
         }
       }
   }
