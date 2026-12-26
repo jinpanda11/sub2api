@@ -216,7 +216,7 @@ func (c *IntelligenceProbeHTTPClient) consumeSSE(
 		}
 		if raw.Len() < intelligenceProbeRawResponseLimit*2 {
 			if raw.Len() > 0 {
-				raw.WriteByte('\n')
+				_ = raw.WriteByte('\n')
 			}
 			_, _ = raw.WriteString(truncateRunes(line, intelligenceProbeRawResponseLimit))
 		}
