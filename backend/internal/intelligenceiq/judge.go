@@ -128,15 +128,15 @@ func stripSingleVarAssigns(s string) string {
 				continue
 			}
 		}
-		b.WriteString(s[last:loc[0]])
-		b.WriteByte(';')
+		_, _ = b.WriteString(s[last:loc[0]])
+		_ = b.WriteByte(';')
 		last = loc[1]
 		strippedAny = true
 	}
 	if !strippedAny {
 		return s
 	}
-	b.WriteString(s[last:])
+	_, _ = b.WriteString(s[last:])
 	cand := b.String()
 	if hasNumericToken(cand) {
 		return cand
@@ -299,7 +299,7 @@ func cnPhraseValue(rs []rune) (int, bool) {
 		return 0, false
 	}
 	if len(rs) == 1 {
-		if v, ok := cnDigits[rs[0]]; ok && !(v == 0 && string(rs) != "零") {
+		if v, ok := cnDigits[rs[0]]; ok && (v != 0 || string(rs) == "零") {
 			return v, true
 		}
 		if rs[0] == '十' {

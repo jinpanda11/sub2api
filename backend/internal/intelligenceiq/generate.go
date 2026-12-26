@@ -836,7 +836,7 @@ func GenCandyClassic(r *rand.Rand, modes ...Encoding) Question {
 		Prompt:   FormatEncodedPrompt(candySetup, candyCoreASCII(circ, star), mode, answerTail),
 		MaxScore: 12,
 		LimitSec: 120,
-		Answer:   "21",
+		Answer:   strconv.Itoa(ans),
 		Tags:     []string{"最坏情况保证", EncodingTag(mode)},
 	}
 }

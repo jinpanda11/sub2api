@@ -62,7 +62,7 @@ func EncodeURL(ascii string) string {
 	for i := 0; i < len(ascii); i++ {
 		c := ascii[i]
 		if c == '\n' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
-			b.WriteByte(c)
+			_ = b.WriteByte(c)
 			continue
 		}
 		fmt.Fprintf(&b, "%%%02X", c)
@@ -144,39 +144,39 @@ func FormatEncodedPrompt(setupASCII, coreASCII string, mode Encoding, tail strin
 	switch mode {
 	case EncodingHex:
 		if setupASCII != "" {
-			b.WriteString("以下题面背景为 URL 编码（ASCII），关键条件为十六进制 ASCII 编码（每行空格分隔字节）。请勿使用工具，直接心算解码后作答：\n")
-			b.WriteString("[URL]\n")
-			b.WriteString(EncodeURL(setupASCII))
-			b.WriteString("\n[/URL]\n")
+			_, _ = b.WriteString("以下题面背景为 URL 编码（ASCII），关键条件为十六进制 ASCII 编码（每行空格分隔字节）。请勿使用工具，直接心算解码后作答：\n")
+			_, _ = b.WriteString("[URL]\n")
+			_, _ = b.WriteString(EncodeURL(setupASCII))
+			_, _ = b.WriteString("\n[/URL]\n")
 		} else {
-			b.WriteString("以下题面为十六进制 ASCII 编码（每行独立，空格分隔字节）。请勿使用工具，直接心算解码后作答：\n")
+			_, _ = b.WriteString("以下题面为十六进制 ASCII 编码（每行独立，空格分隔字节）。请勿使用工具，直接心算解码后作答：\n")
 		}
-		b.WriteString("[HEX]\n")
-		b.WriteString(EncodeHexLines(coreASCII))
-		b.WriteString("\n[/HEX]\n")
+		_, _ = b.WriteString("[HEX]\n")
+		_, _ = b.WriteString(EncodeHexLines(coreASCII))
+		_, _ = b.WriteString("\n[/HEX]\n")
 	case EncodingBase64:
 		if setupASCII != "" {
-			b.WriteString("以下题面背景为 URL 编码（ASCII），关键条件每行为独立短 ASCII Base64 编码。请勿使用工具，直接心算解码后作答：\n")
-			b.WriteString("[URL]\n")
-			b.WriteString(EncodeURL(setupASCII))
-			b.WriteString("\n[/URL]\n")
+			_, _ = b.WriteString("以下题面背景为 URL 编码（ASCII），关键条件每行为独立短 ASCII Base64 编码。请勿使用工具，直接心算解码后作答：\n")
+			_, _ = b.WriteString("[URL]\n")
+			_, _ = b.WriteString(EncodeURL(setupASCII))
+			_, _ = b.WriteString("\n[/URL]\n")
 		} else {
-			b.WriteString("以下题面每行为独立短 ASCII Base64 编码。请勿使用工具，直接心算逐行解码后作答：\n")
+			_, _ = b.WriteString("以下题面每行为独立短 ASCII Base64 编码。请勿使用工具，直接心算逐行解码后作答：\n")
 		}
-		b.WriteString("[BASE64]\n")
-		b.WriteString(EncodeBase64Lines(coreASCII))
-		b.WriteString("\n[/BASE64]\n")
+		_, _ = b.WriteString("[BASE64]\n")
+		_, _ = b.WriteString(EncodeBase64Lines(coreASCII))
+		_, _ = b.WriteString("\n[/BASE64]\n")
 	default: // EncodingURL
 		combined := coreASCII
 		if setupASCII != "" {
 			combined = setupASCII + "\n" + coreASCII
 		}
-		b.WriteString("以下题面采用 URL 编码（ASCII）。请勿使用工具，直接心算解码后作答：\n")
-		b.WriteString("[URL]\n")
-		b.WriteString(EncodeURL(combined))
-		b.WriteString("\n[/URL]\n")
+		_, _ = b.WriteString("以下题面采用 URL 编码（ASCII）。请勿使用工具，直接心算解码后作答：\n")
+		_, _ = b.WriteString("[URL]\n")
+		_, _ = b.WriteString(EncodeURL(combined))
+		_, _ = b.WriteString("\n[/URL]\n")
 	}
-	b.WriteString(tail)
+	_, _ = b.WriteString(tail)
 	return b.String()
 }
 
