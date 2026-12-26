@@ -2,6 +2,12 @@
 
 这里记录本 fork 相对 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 的改动。上游版本见[原版发布记录](https://github.com/Wei-Shaw/sub2api/releases)。当前已发布版本见下文。
 
+## 未发布
+
+### 修复
+
+- 无限画布同源内置产物更新：移除空白的「默认渠道」占位，Sub2API 配置成功时只保留自动创建的 `Sub2API` 渠道并清除旧的 `default` 占位渠道，避免误导用户去配置无效渠道。
+
 ## [v1.1.0](https://github.com/jinpanda11/sub2api/releases/tag/v1.1.0) — 2026-12-26
 
 ### 智能路由（持久化、选组与健康语义对齐 kiss-kedaya）
