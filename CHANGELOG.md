@@ -2,6 +2,12 @@
 
 这里记录本 fork 相对 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 的改动。上游版本见[原版发布记录](https://github.com/Wei-Shaw/sub2api/releases)。当前已发布版本见下文。
 
+## 未发布
+
+### 修复
+
+- 修复无限画布打开/同步配置时拉取 `/v1/models` 失败：模型发现请求改为仅鉴权、跳过余额/订阅/配额计费门槛（对齐 kiss-kedaya）；画布自动创建的 `Infinite Canvas` Key 优先把有效订阅分组排在主路由，并在复用旧 Key 时自动修复路由分组顺序与智能路由状态。
+
 ## [v1.1.0](https://github.com/jinpanda11/sub2api/releases/tag/v1.1.0) — 2026-12-26
 
 ### 智能路由（持久化、选组与健康语义对齐 kiss-kedaya）

@@ -2,15 +2,28 @@ import type { ApiKey, Group } from '@/types'
 
 export const INFINITE_CANVAS_KEY_NAME = 'Infinite Canvas'
 
-export function selectSmartRoutingGroupIds(groups: Array<Pick<Group, 'id'>>): number[] {
+/**
+ * Select and order smart-routing candidate groups for the auto-managed canvas key.
+ * Subscription groups returned by /groups/available already have an active
+ * subscription, so they are placed first: the backend auth middleware checks
+ * the primary group's subscription/balance before smart-route selection.
+ */
+export function selectSmartRoutingGroupIds(
+  groups: Array<Pick<Group, 'id'> & { subscription_type?: Group['subscription_type'] }>
+): number[] {
   const seen = new Set<number>()
-  const ids: number[] = []
+  const subscriptionIds: number[] = []
+  const standardIds: number[] = []
   for (const group of groups) {
     if (!Number.isInteger(group.id) || group.id <= 0 || seen.has(group.id)) continue
     seen.add(group.id)
-    ids.push(group.id)
+    if (group.subscription_type === 'subscription') {
+      subscriptionIds.push(group.id)
+    } else {
+      standardIds.push(group.id)
+    }
   }
-  return ids
+  return [...subscriptionIds, ...standardIds]
 }
 
 export function resolveCanvasBaseUrl(rawCanvasUrl: string, pageOrigin: string): string {
