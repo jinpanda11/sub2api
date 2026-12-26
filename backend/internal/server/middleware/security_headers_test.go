@@ -440,7 +440,7 @@ func TestAllowSameOriginCanvasEmbedHeaders(t *testing.T) {
 	t.Run("relaxes_frame_ancestors_and_allows_unsafe_eval_for_script_src", func(t *testing.T) {
 		header := http.Header{}
 		header.Set("X-Frame-Options", "DENY")
-		header.Set("Content-Security-Policy", "script-src 'self' __CSP_NONCE__; frame-ancestors 'none'")
+		header.Set("Content-Security-Policy", "default-src 'self' https:; script-src 'self' __CSP_NONCE__; frame-ancestors 'none'")
 
 		AllowSameOriginCanvasEmbedHeaders(header)
 
@@ -451,6 +451,42 @@ func TestAllowSameOriginCanvasEmbedHeaders(t *testing.T) {
 		assert.Contains(t, csp, "__CSP_NONCE__")
 		assert.Equal(t, 1, countDirectiveValue(csp, "frame-ancestors", "'self'"))
 		assert.Equal(t, 0, countDirectiveValue(csp, "frame-ancestors", "'none'"))
+		// Canvas 生图结果以 data: URL 转 Blob，并通过 blob: 预览/下载。
+		assert.Equal(t, 1, countDirectiveValue(csp, "connect-src", "data:"))
+		assert.Equal(t, 1, countDirectiveValue(csp, "connect-src", "blob:"))
+		assert.Equal(t, 1, countDirectiveValue(csp, "img-src", "data:"))
+		assert.Equal(t, 1, countDirectiveValue(csp, "img-src", "blob:"))
+	})
+
+	t.Run("inherits_default_src_when_directive_missing", func(t *testing.T) {
+		header := http.Header{}
+		header.Set("Content-Security-Policy", "default-src 'self' https:; img-src 'self'; frame-ancestors 'none'")
+
+		AllowSameOriginCanvasEmbedHeaders(header)
+
+		csp := header.Get("Content-Security-Policy")
+		assert.Equal(t, 1, countDirectiveValue(csp, "connect-src", "'self'"))
+		assert.Equal(t, 1, countDirectiveValue(csp, "connect-src", "https:"))
+		assert.Equal(t, 1, countDirectiveValue(csp, "connect-src", "data:"))
+		assert.Equal(t, 1, countDirectiveValue(csp, "connect-src", "blob:"))
+		assert.Equal(t, 1, countDirectiveValue(csp, "img-src", "'self'"))
+		assert.Equal(t, 1, countDirectiveValue(csp, "img-src", "data:"))
+		assert.Equal(t, 1, countDirectiveValue(csp, "img-src", "blob:"))
+	})
+
+	t.Run("matches_directives_case_insensitively", func(t *testing.T) {
+		header := http.Header{}
+		header.Set("Content-Security-Policy", "default-src 'self' https:; Connect-Src 'self'; Img-Src 'self'; frame-ancestors 'none'")
+
+		AllowSameOriginCanvasEmbedHeaders(header)
+
+		csp := header.Get("Content-Security-Policy")
+		assert.Equal(t, 1, strings.Count(strings.ToLower(csp), "connect-src"))
+		assert.Equal(t, 1, strings.Count(strings.ToLower(csp), "img-src"))
+		assert.Equal(t, 1, countDirectiveValue(csp, "connect-src", "data:"))
+		assert.Equal(t, 1, countDirectiveValue(csp, "connect-src", "blob:"))
+		assert.Equal(t, 1, countDirectiveValue(csp, "img-src", "data:"))
+		assert.Equal(t, 1, countDirectiveValue(csp, "img-src", "blob:"))
 	})
 
 	t.Run("does_not_duplicate_unsafe_eval_when_already_present", func(t *testing.T) {
@@ -487,7 +523,7 @@ func TestSecurityHeadersDoesNotAllowUnsafeEvalByDefault(t *testing.T) {
 func countDirectiveValue(policy, directive, value string) int {
 	for _, rawDirective := range strings.Split(policy, ";") {
 		fields := strings.Fields(strings.TrimSpace(rawDirective))
-		if len(fields) == 0 || fields[0] != directive {
+		if len(fields) == 0 || !strings.EqualFold(fields[0], directive) {
 			continue
 		}
 		count := 0
