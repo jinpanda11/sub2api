@@ -2,6 +2,12 @@
 
 这里记录本 fork 相对 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 的改动。上游版本见[原版发布记录](https://github.com/Wei-Shaw/sub2api/releases)。当前已发布版本见下文。
 
+## 未发布
+
+### 修复
+
+- 修复同源内置无限画布调用模型时报 `EvalError`：`/canvas/` 响应的 CSP 在原有 `frame-ancestors 'self'` 放宽基础上增加 `script-src 'unsafe-eval'`，允许画布用 `new Function()` 执行 provider 协议脚本；该放宽仅作用于 `/canvas` 路由，主站其余页面 CSP 不变。
+
 ## [v1.1.0](https://github.com/jinpanda11/sub2api/releases/tag/v1.1.0) — 2026-12-26
 
 ### 智能路由（持久化、选组与健康语义对齐 kiss-kedaya）
