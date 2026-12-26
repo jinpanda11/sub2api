@@ -270,6 +270,11 @@ const (
 	SettingKeySMTPFromName = "smtp_from_name" // 发件人名称
 	SettingKeySMTPUseTLS   = "smtp_use_tls"   // 是否使用TLS
 
+	// 工单设置
+	SettingKeyTicketAdminEmail = "ticket_admin_email" // 工单通知管理员邮箱（空则回退首个管理员）
+	SettingKeyTicketMinBalance = "ticket_min_balance" // 新建工单最低余额门槛（0 关闭）
+	SettingKeyTicketDailyLimit = "ticket_daily_limit" // 每用户每日新建工单上限（0 不限）
+
 	// Cloudflare Turnstile 设置
 	SettingKeyTurnstileEnabled   = "turnstile_enabled"    // 是否启用 Turnstile 验证
 	SettingKeyTurnstileSiteKey   = "turnstile_site_key"   // Turnstile Site Key

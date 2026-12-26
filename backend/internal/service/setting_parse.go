@@ -16,6 +16,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 )
 
 // InitializeDefaultSettings 初始化默认设置
@@ -344,6 +345,9 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		SMTPFromName:                           settings[SettingKeySMTPFromName],
 		SMTPUseTLS:                             settings[SettingKeySMTPUseTLS] == "true",
 		SMTPPasswordConfigured:                 settings[SettingKeySMTPPassword] != "",
+		TicketAdminEmail:                       strings.TrimSpace(settings[SettingKeyTicketAdminEmail]),
+		TicketMinBalance:                       ticket.ParseTicketMinBalance(settings[SettingKeyTicketMinBalance]),
+		TicketDailyLimit:                       ticket.ParseTicketDailyLimit(settings[SettingKeyTicketDailyLimit]),
 		TurnstileEnabled:                       settings[SettingKeyTurnstileEnabled] == "true",
 		TurnstileSiteKey:                       settings[SettingKeyTurnstileSiteKey],
 		TurnstileSecretKeyConfigured:           settings[SettingKeyTurnstileSecretKey] != "",

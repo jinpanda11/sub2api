@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/mail"
 	"reflect"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -49,6 +51,11 @@ type UpdateSettingsRequest struct {
 	SMTPFrom     string `json:"smtp_from_email"`
 	SMTPFromName string `json:"smtp_from_name"`
 	SMTPUseTLS   bool   `json:"smtp_use_tls"`
+
+	// 工单设置
+	TicketAdminEmail string   `json:"ticket_admin_email"`
+	TicketMinBalance *float64 `json:"ticket_min_balance"`
+	TicketDailyLimit *int     `json:"ticket_daily_limit"`
 
 	// Cloudflare Turnstile 设置
 	TurnstileEnabled   bool   `json:"turnstile_enabled"`
@@ -516,6 +523,53 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+
+	// 工单设置：ticket_admin_email 是值类型（省略已由 omitted 保持）；
+	// ticket_min_balance/ticket_daily_limit 是指针，省略时显式加入 omitted 保持旧值。
+	ticketAdminEmail := previousSettings.TicketAdminEmail
+	if _, sent := sentFields["ticket_admin_email"]; sent {
+		ticketAdminEmail = strings.TrimSpace(req.TicketAdminEmail)
+		if ticketAdminEmail != "" {
+			if strings.ContainsAny(ticketAdminEmail, "\r\n") {
+				response.BadRequest(c, "ticket_admin_email must be a plain email address")
+				return
+			}
+			address, err := mail.ParseAddress(ticketAdminEmail)
+			if err != nil || address.Name != "" || !strings.EqualFold(strings.TrimSpace(address.Address), ticketAdminEmail) {
+				response.BadRequest(c, "ticket_admin_email must be a plain email address")
+				return
+			}
+		}
+	}
+	req.TicketAdminEmail = ticketAdminEmail
+	ticketMinBalance := previousSettings.TicketMinBalance
+	if req.TicketMinBalance == nil {
+		if _, sent := sentFields["ticket_min_balance"]; sent {
+			response.BadRequest(c, "ticket_min_balance must be a valid number")
+			return
+		}
+		omitted[service.SettingKeyTicketMinBalance] = struct{}{}
+	} else {
+		if err := ticket.ValidateTicketMinBalance(*req.TicketMinBalance); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		ticketMinBalance = *req.TicketMinBalance
+	}
+	ticketDailyLimit := previousSettings.TicketDailyLimit
+	if req.TicketDailyLimit == nil {
+		if _, sent := sentFields["ticket_daily_limit"]; sent {
+			response.BadRequest(c, "ticket_daily_limit must be an integer")
+			return
+		}
+		omitted[service.SettingKeyTicketDailyLimit] = struct{}{}
+	} else {
+		if err := ticket.ValidateTicketDailyLimit(*req.TicketDailyLimit); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		ticketDailyLimit = *req.TicketDailyLimit
 	}
 
 	// totp_enabled 是值类型。省略时持久化层会跳过该键，审计也应使用原值，
@@ -1559,6 +1613,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		SMTPFrom:                            req.SMTPFrom,
 		SMTPFromName:                        req.SMTPFromName,
 		SMTPUseTLS:                          req.SMTPUseTLS,
+		TicketAdminEmail:                    ticketAdminEmail,
+		TicketMinBalance:                    ticketMinBalance,
+		TicketDailyLimit:                    ticketDailyLimit,
 		TurnstileEnabled:                    req.TurnstileEnabled,
 		TurnstileSiteKey:                    req.TurnstileSiteKey,
 		TurnstileSecretKey:                  req.TurnstileSecretKey,
@@ -2234,6 +2291,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		SMTPFrom:                                               updatedSettings.SMTPFrom,
 		SMTPFromName:                                           updatedSettings.SMTPFromName,
 		SMTPUseTLS:                                             updatedSettings.SMTPUseTLS,
+		TicketAdminEmail:                                       updatedSettings.TicketAdminEmail,
+		TicketMinBalance:                                       updatedSettings.TicketMinBalance,
+		TicketDailyLimit:                                       updatedSettings.TicketDailyLimit,
 		TurnstileEnabled:                                       updatedSettings.TurnstileEnabled,
 		TurnstileSiteKey:                                       updatedSettings.TurnstileSiteKey,
 		TurnstileSecretKeyConfigured:                           updatedSettings.TurnstileSecretKeyConfigured,

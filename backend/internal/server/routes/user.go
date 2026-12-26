@@ -161,5 +161,10 @@ func RegisterUserRoutes(
 			monitorV2.GET("/errors", h.ChannelMonitorV2.Errors)
 			monitorV2.GET("/users", h.ChannelMonitorV2.Users)
 		}
+
+		// 工单（用户）
+		if h.Ticket != nil {
+			registerTicketRoutes(authenticated, h.Ticket)
+		}
 	}
 }

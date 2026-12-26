@@ -39,6 +39,11 @@ type SystemSettings struct {
 	SMTPFromName           string
 	SMTPUseTLS             bool
 
+	// 工单设置
+	TicketAdminEmail string
+	TicketMinBalance float64
+	TicketDailyLimit int
+
 	TurnstileEnabled                       bool
 	TurnstileSiteKey                       string
 	TurnstileSecretKey                     string

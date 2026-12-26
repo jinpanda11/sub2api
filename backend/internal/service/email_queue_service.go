@@ -136,6 +136,23 @@ func (s *EmailQueueService) EnqueuePasswordReset(email, siteName, resetURL strin
 	}
 }
 
+// WaitGroup exposes the worker lifecycle wait group so attached background
+// workers (e.g. ticket email outbox) are waited for on shutdown.
+func (s *EmailQueueService) WaitGroup() *sync.WaitGroup {
+	if s == nil {
+		return nil
+	}
+	return &s.wg
+}
+
+// StopChan exposes the shutdown signal channel for attached background workers.
+func (s *EmailQueueService) StopChan() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.stopChan
+}
+
 // Stop 停止队列服务
 func (s *EmailQueueService) Stop() {
 	close(s.stopChan)

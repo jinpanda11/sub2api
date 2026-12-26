@@ -2,6 +2,16 @@
 
 这里记录本 fork 相对 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 的改动。上游版本见[原版发布记录](https://github.com/Wei-Shaw/sub2api/releases)。当前已发布版本见下文。
 
+## 未发布
+
+### 工单系统（后端）
+
+- 移植 kiss-kedaya 工单系统后端：用户/管理员工单接口、状态机、幂等、最低余额门槛（默认 20 元，`0` 关闭）与每日新建上限（默认 1 条，`0` 不限）、已读水位、图片附件（5 MiB/张、每消息 4 张、PNG/JPEG/WebP/GIF）、管理员撤回消息与管理员主动建单。
+- 新增迁移 `255_support_tickets.sql`、`256_support_ticket_attachments.sql`、`257_ticket_email_outbox.sql`，使用独立 `ticket_email_outbox` 表存储工单通知邮件任务，支持 5 秒轮询/唤醒、60 秒租约、指数退避（最长 1 小时）与 `last_error` 记录。
+- 通知邮件新增 `ticket.reply`、`ticket.admin_notify` 事件与官方中英文模板；修复上游用户新建/回复消息被 `EmailConversation` 边界校验拒绝、导致管理员通知邮件不发送的问题。
+- 后台设置新增 `ticket_admin_email`、`ticket_min_balance`、`ticket_daily_limit` 字段与校验、审计；工单写接口请求体不再写入操作审计日志。
+- 按单租户裁剪分站逻辑：不建分站表/列，管理员 `scope` 仅接受空或 `main`。
+
 ## [v1.0.1](https://github.com/jinpanda11/sub2api/releases/tag/v1.0.1) — 2026-12-25
 
 ### 无限画布

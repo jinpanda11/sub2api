@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 )
 
 const (
@@ -33,6 +35,8 @@ const (
 	NotificationEmailEventCyberPolicyNotice           = "content_moderation.cyber_policy_notice"
 	NotificationEmailEventOpsAlert                    = "ops.alert"
 	NotificationEmailEventOpsScheduledReport          = "ops.scheduled_report"
+	NotificationEmailEventTicketReply                 = ticket.EmailEventTicketReply
+	NotificationEmailEventTicketAdminNotify           = ticket.EmailEventTicketAdminNotify
 
 	notificationEmailTemplateKeyPrefix    = "notification_email_template:"
 	notificationEmailPreferenceKeyPrefix  = "notification_email_preference:"
@@ -369,7 +373,13 @@ func (s *NotificationEmailService) PreviewTemplate(ctx context.Context, input No
 	for key, value := range input.Variables {
 		variables[key] = value
 	}
-	return renderNotificationEmail(normalizedEvent, subject, htmlBody, variables, nil)
+	var rawHTML map[string]string
+	if normalizedEvent == NotificationEmailEventTicketReply || normalizedEvent == NotificationEmailEventTicketAdminNotify {
+		if _, ok := input.Variables["conversation_html"]; !ok {
+			rawHTML = map[string]string{"conversation_html": ticket.EmailPreviewConversation(normalizedLocale == notificationEmailLocaleChinese)}
+		}
+	}
+	return renderNotificationEmail(normalizedEvent, subject, htmlBody, variables, rawHTML)
 }
 
 func (s *NotificationEmailService) Send(ctx context.Context, input NotificationEmailSendInput) error {
@@ -554,6 +564,25 @@ func (s *NotificationEmailService) runtimeVariables(ctx context.Context, event, 
 				variables["report_summary_display"] = "block"
 			} else {
 				variables["report_summary_display"] = "none"
+			}
+		}
+	}
+	if event == NotificationEmailEventTicketReply || event == NotificationEmailEventTicketAdminNotify {
+		// Never let preview sample values (example.com links, sample subject, etc.)
+		// leak into live emails when a variable is omitted.
+		for _, key := range []string{"ticket_id", "ticket_subject", "ticket_url", "conversation_html"} {
+			if _, ok := input.Variables[key]; !ok {
+				variables[key] = ""
+			}
+		}
+		if _, ok := input.Variables["ticket_link_display"]; !ok {
+			variables["ticket_link_display"] = "none"
+		}
+		if event == NotificationEmailEventTicketAdminNotify {
+			for _, key := range []string{"requester_name", "requester_email"} {
+				if _, ok := input.Variables[key]; !ok {
+					variables[key] = ""
+				}
 			}
 		}
 	}
@@ -764,7 +793,10 @@ func renderNotificationEmailString(event, raw string, variables map[string]strin
 }
 
 func notificationEmailRawHTMLAllowed(event, placeholder string) bool {
-	return event == NotificationEmailEventOpsScheduledReport && placeholder == "report_html"
+	if event == NotificationEmailEventOpsScheduledReport && placeholder == "report_html" {
+		return true
+	}
+	return (event == NotificationEmailEventTicketReply || event == NotificationEmailEventTicketAdminNotify) && placeholder == "conversation_html"
 }
 
 func notificationEmailAllowedPlaceholderSet(event string) map[string]struct{} {
@@ -941,6 +973,13 @@ func notificationEmailSampleVariables(locale string) map[string]string {
 			"report_start_time":   "2026-07-18T01:00:26Z",
 			"report_end_time":     "2026-07-19T01:00:26Z",
 			"report_html":         "<h2>日报</h2><p>请求量：2,374</p>",
+			"ticket_id":           "1024",
+			"ticket_subject":      "API 请求问题",
+			"ticket_url":          "https://example.com/tickets/1024",
+			"ticket_link_display": "table",
+			"conversation_html":   "<p>对话记录预览</p>",
+			"requester_name":      "张三",
+			"requester_email":     "user@example.com",
 		}
 		addNotificationEmailOpsSummarySampleVariables(variables)
 		return variables
@@ -989,6 +1028,13 @@ func notificationEmailSampleVariables(locale string) map[string]string {
 		"report_start_time":   "2026-07-18T01:00:26Z",
 		"report_end_time":     "2026-07-19T01:00:26Z",
 		"report_html":         "<h2>Daily summary</h2><p>Requests: 2,374</p>",
+		"ticket_id":           "1024",
+		"ticket_subject":      "Help with an API request",
+		"ticket_url":          "https://example.com/tickets/1024",
+		"ticket_link_display": "table",
+		"conversation_html":   "<p>Conversation preview</p>",
+		"requester_name":      "Alex",
+		"requester_email":     "user@example.com",
 	}
 	addNotificationEmailOpsSummarySampleVariables(variables)
 	return variables
@@ -1034,6 +1080,8 @@ var notificationEmailEventOrder = []string{
 	NotificationEmailEventCyberPolicyNotice,
 	NotificationEmailEventOpsAlert,
 	NotificationEmailEventOpsScheduledReport,
+	NotificationEmailEventTicketReply,
+	NotificationEmailEventTicketAdminNotify,
 }
 
 var notificationEmailEventDefinitions = map[string]NotificationEmailEventInfo{
@@ -1151,6 +1199,24 @@ var notificationEmailEventDefinitions = map[string]NotificationEmailEventInfo{
 			),
 			append(append([]string{}, notificationEmailOpsSummaryPlaceholders...), "report_detail_display", "report_html")...,
 		),
+	},
+	NotificationEmailEventTicketReply: {
+		Event:       NotificationEmailEventTicketReply,
+		Label:       "Ticket reply notification",
+		Description: "Sent to the ticket owner after support replies, including the full conversation up to that reply.",
+		Category:    "support",
+		Optional:    false,
+		Placeholders: append(append([]string{}, notificationEmailCommonPlaceholders...),
+			"ticket_id", "ticket_subject", "ticket_url", "ticket_link_display", "conversation_html"),
+	},
+	NotificationEmailEventTicketAdminNotify: {
+		Event:       NotificationEmailEventTicketAdminNotify,
+		Label:       "Ticket admin notification",
+		Description: "Sent to the support inbox when a user creates a ticket or replies, including the conversation up to that message.",
+		Category:    "support",
+		Optional:    false,
+		Placeholders: append(append([]string{}, notificationEmailCommonPlaceholders...),
+			"ticket_id", "ticket_subject", "ticket_url", "ticket_link_display", "conversation_html", "requester_name", "requester_email"),
 	},
 }
 
@@ -1434,6 +1500,26 @@ var notificationEmailOfficialTemplates = map[string]map[string]notificationEmail
 		notificationEmailLocaleChinese: {
 			Subject: "[运维报表] {{report_name}}",
 			HTML:    notificationEmailOpsScheduledReportTemplate(notificationEmailLocaleChinese),
+		},
+	},
+	NotificationEmailEventTicketReply: {
+		notificationEmailDefaultLocale: {
+			Subject: "[{{site_name}}] New reply to ticket #{{ticket_id}} · {{ticket_subject}}",
+			HTML:    ticket.ReplyEmailTemplate(false),
+		},
+		notificationEmailLocaleChinese: {
+			Subject: "[{{site_name}}] 您的工单已有新的回复 · #{{ticket_id}} {{ticket_subject}}",
+			HTML:    ticket.ReplyEmailTemplate(true),
+		},
+	},
+	NotificationEmailEventTicketAdminNotify: {
+		notificationEmailDefaultLocale: {
+			Subject: "[{{site_name}}] Ticket #{{ticket_id}} has a new message · {{ticket_subject}}",
+			HTML:    ticket.AdminNotifyEmailTemplate(false),
+		},
+		notificationEmailLocaleChinese: {
+			Subject: "[{{site_name}}] 工单有新消息 · #{{ticket_id}} {{ticket_subject}}",
+			HTML:    ticket.AdminNotifyEmailTemplate(true),
 		},
 	},
 }
