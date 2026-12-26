@@ -35,12 +35,14 @@ export interface InfiniteCanvasSession {
 export interface InfiniteCanvasKeyClient {
   list: typeof keysAPI.list
   create: typeof keysAPI.create
+  update?: typeof keysAPI.update
   getAvailableGroups: typeof userGroupsAPI.getAvailable
 }
 
 const defaultClient: InfiniteCanvasKeyClient = {
   list: keysAPI.list,
   create: keysAPI.create,
+  update: keysAPI.update,
   getAvailableGroups: userGroupsAPI.getAvailable
 }
 
@@ -86,6 +88,51 @@ function listCanvasKeys(client: InfiniteCanvasKeyClient) {
   return client.list(1, 100, { search: INFINITE_CANVAS_KEY_NAME, sort_by: 'created_at', sort_order: 'desc' })
 }
 
+function sameGroupIdOrder(left: number[], right: number[]): boolean {
+  return left.length === right.length && left.every((id, index) => id === right[index])
+}
+
+/**
+ * Keep the auto-managed canvas key aligned with the user's current bindable
+ * groups. Older keys may be single-group, point at a disabled/removed group,
+ * or have a standard group as primary while a subscription group is also
+ * available. Updating the route order repairs those keys without creating
+ * duplicates; failures fall back to the existing key.
+ */
+async function syncReusableCanvasKey(
+  client: InfiniteCanvasKeyClient,
+  key: ApiKey,
+  userScope: string | null
+): Promise<ApiKey> {
+  if (typeof client.update !== 'function') return key
+  let availableGroups: Awaited<ReturnType<typeof client.getAvailableGroups>>
+  try {
+    availableGroups = await client.getAvailableGroups()
+    assertUserScope(userScope)
+  } catch (error) {
+    if (error instanceof InfiniteCanvasSetupError) throw error
+    return key
+  }
+  const desiredGroupIds = selectSmartRoutingGroupIds(Array.isArray(availableGroups) ? availableGroups : [])
+  if (desiredGroupIds.length === 0) return key
+  const currentGroupIds = canvasKeyGroupIds(key)
+  const wantSmart = desiredGroupIds.length >= 2
+  const isSmart = Boolean(key.smart_routing_enabled) && currentGroupIds.length >= 2
+  if (wantSmart === isSmart && sameGroupIdOrder(currentGroupIds, desiredGroupIds)) return key
+  try {
+    const updated = await client.update(key.id, {
+      group_id: desiredGroupIds[0],
+      smart_routing_enabled: wantSmart,
+      ...(wantSmart ? { route_group_ids: desiredGroupIds } : {})
+    })
+    assertUserScope(userScope)
+    if (!updated) return key
+    return updated.key ? updated : { ...updated, key: key.key }
+  } catch {
+    return key
+  }
+}
+
 async function prepareInfiniteCanvasApiKey(
   client: InfiniteCanvasKeyClient,
   createIfMissing: boolean,
@@ -99,7 +146,9 @@ async function prepareInfiniteCanvasApiKey(
       if (!isUsableCanvasKey(existing)) {
         throw new InfiniteCanvasSetupError('key-unavailable', 'Canvas key is disabled, expired or exhausted')
       }
-      return sessionFromKey(existing, false)
+      const synced = await syncReusableCanvasKey(client, existing, userScope)
+      assertUserScope(userScope)
+      return sessionFromKey(synced, false)
     }
     if (!createIfMissing) {
       throw new InfiniteCanvasSetupError('not-configured', 'No canvas key configured')

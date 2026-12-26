@@ -235,6 +235,7 @@
 .ticket-composer textarea:focus-visible { outline-offset: 3px; border-radius: 3px; }
 .ticket-composer-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; }
 .ticket-composer-tools { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ticket-composer-actions-end { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .ticket-attach-button { border: 1px solid var(--signal-line); }
 .ticket-character-count { font-size: 10px; color: var(--signal-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ticket-modal-attachments { display: flex; flex-direction: column; gap: 8px; }
@@ -414,7 +415,8 @@
   .ticket-markdown ul, .ticket-markdown ol { padding-left: 1.25em; }
   .ticket-new-message-bar { bottom: 124px; }
   .ticket-composer { padding: 10px 12px max(12px, env(safe-area-inset-bottom)); }
-  .ticket-composer-actions { padding-top: 6px; }
+  .ticket-composer-actions { flex-wrap: wrap; padding-top: 6px; }
+  .ticket-composer-actions-end { margin-left: auto; }
   .ticket-composer-actions .ticket-button { padding-inline: 12px; font-size: 13px; }
   .ticket-composer textarea { min-height: 40px; max-height: 104px; padding: 2px 0; }
   .ticket-closed-bar { padding: 12px 12px max(12px, env(safe-area-inset-bottom)); }

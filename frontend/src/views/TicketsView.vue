@@ -138,7 +138,6 @@
                   </div>
                   <h2>{{ detail.ticket.subject }}</h2>
                 </div>
-                <button v-if="detail.ticket.status !== 'closed' && !mutationsLocked" type="button" class="ticket-icon-button" :disabled="mutating" :title="t('tickets.close')" :aria-label="t('tickets.close')" @click="closeDialogOpen = true"><Icon name="xCircle" size="md" /></button>
               </div>
               <div class="ticket-detail-meta"><span>{{ t(`tickets.categories.${detail.ticket.category}`) }}</span><time :datetime="detail.ticket.created_at">{{ formatDate(detail.ticket.created_at) }}</time></div>
               <template v-if="admin && detail.requester">
@@ -236,7 +235,10 @@
                   </button>
                   <span class="ticket-character-count" aria-live="off">{{ draft.length ? draft.length + ' / 10000' : '' }}</span>
                 </div>
-                <button type="submit" class="ticket-button ticket-button-primary" :disabled="!canSend"><Icon :name="mutating || uploadingImages ? 'refresh' : 'arrowUp'" size="sm" :class="{ 'animate-spin motion-reduce:animate-none': mutating || uploadingImages }" />{{ t('tickets.send') }}</button>
+                <div class="ticket-composer-actions-end">
+                  <button v-if="!mutationsLocked" type="button" class="ticket-button" data-testid="ticket-close-button" :disabled="mutating" :title="t('tickets.close')" :aria-label="t('tickets.close')" @click="closeDialogOpen = true"><Icon name="xCircle" size="sm" />{{ t('tickets.close') }}</button>
+                  <button type="submit" class="ticket-button ticket-button-primary" :disabled="!canSend"><Icon :name="mutating || uploadingImages ? 'refresh' : 'arrowUp'" size="sm" :class="{ 'animate-spin motion-reduce:animate-none': mutating || uploadingImages }" />{{ t('tickets.send') }}</button>
+                </div>
               </div>
             </form>
           </template>

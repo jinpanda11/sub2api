@@ -1,15 +1,97 @@
 name: CI
 
+# Fork-friendly triggers:
+# - main pushes run the full gate (unit + integration + lint + frontend + release helpers).
+# - PRs run only the lightweight checks (unit tests, frontend, shell, release helpers when relevant).
+# - workflow_dispatch runs everything manually.
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  shell:
+  changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      shell: ${{ steps.filter.outputs.shell }}
+      release_helpers: ${{ steps.filter.outputs.release_helpers }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Detect changed areas
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -u
+          backend=false
+          frontend=false
+          shell=false
+          release_helpers=false
+          run_all=false
+          base="${PR_BASE_SHA:-}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            run_all=true
+          elif [ "$EVENT_NAME" = "push" ]; then
+            base="${PUSH_BEFORE_SHA:-}"
+            if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+              run_all=true
+            fi
+          fi
+          if [ "$run_all" = "true" ]; then
+            backend=true
+            frontend=true
+            shell=true
+            release_helpers=true
+          elif changed="$(git diff --name-only "$base" "$GITHUB_SHA" 2>/dev/null)"; then
+            while IFS= read -r file; do
+              [ -z "$file" ] && continue
+              case "$file" in
+                backend/*|Makefile|.github/workflows/*) backend=true ;;
+              esac
+              case "$file" in
+                frontend/*|Makefile|.github/workflows/*) frontend=true ;;
+              esac
+              case "$file" in
+                deploy/*|Makefile|.github/workflows/*) shell=true ;;
+              esac
+              case "$file" in
+                .github/release-tools/*|.github/workflows/*) release_helpers=true ;;
+              esac
+            done <<< "$changed"
+          else
+            # If the diff base is unavailable, stay conservative and run everything.
+            backend=true
+            frontend=true
+            shell=true
+            release_helpers=true
+          fi
+          echo "backend=$backend" >> "$GITHUB_OUTPUT"
+          echo "frontend=$frontend" >> "$GITHUB_OUTPUT"
+          echo "shell=$shell" >> "$GITHUB_OUTPUT"
+          echo "release_helpers=$release_helpers" >> "$GITHUB_OUTPUT"
+
+  shell:
+    needs: changes
+    if: needs.changes.outputs.shell == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
       - name: Check deployment scripts
@@ -21,8 +103,11 @@ jobs:
           /bin/sh deploy/tests/docker-runtime-resources-test.sh
           /bin/sh deploy/test-caddyfile-cache.sh
 
-  test:
+  test-unit:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
       - name: Check Docker Compose simple mode environment
@@ -39,12 +124,32 @@ jobs:
       - name: Unit tests
         working-directory: backend
         run: make test-unit
+
+  test-integration:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: backend/go.sum
+      - name: Verify Go version
+        run: |
+          go version | grep -q 'go1.27.5'
       - name: Integration tests
         working-directory: backend
         run: make test-integration
 
   frontend:
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - name: Setup pnpm
@@ -64,7 +169,10 @@ jobs:
         run: make test-frontend
 
   golangci-lint:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
@@ -84,7 +192,10 @@ jobs:
           working-directory: backend
 
   release-helpers:
+    needs: changes
+    if: needs.changes.outputs.release_helpers == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6

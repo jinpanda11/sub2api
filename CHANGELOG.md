@@ -13,6 +13,13 @@
 - 新增迁移 `258_intelligence_probes.sql`，创建 `intelligence_probe_targets`、`intelligence_probe_runs`、`intelligence_probe_artifacts`、`intelligence_audit_jobs`、`intelligence_audit_results` 五张独立表。
 - 新增内部探测身份：隐藏系统用户持有每分组探测 Key（`sk-intel-` 保留前缀），认证中间件对探测凭证跳过余额/订阅/扣费门槛并保留分组可用性校验；探测流量从真实请求缓存率统计中排除。
 
+### 修复
+
+- 修复无限画布打开/同步配置时拉取 `/v1/models` 失败：模型发现请求改为仅鉴权、跳过余额/订阅/配额计费门槛（对齐 kiss-kedaya）；画布自动创建的 `Infinite Canvas` Key 优先把有效订阅分组排在主路由，并在复用旧 Key 时自动修复路由分组顺序与智能路由状态。
+- 修复同源内置无限画布调用模型时报 `EvalError`：`/canvas/` 响应的 CSP 在原有 `frame-ancestors 'self'` 放宽基础上增加 `script-src 'unsafe-eval'`，允许画布用 `new Function()` 执行 provider 协议脚本；该放宽仅作用于 `/canvas` 路由，主站其余页面 CSP 不变。
+- 工单详情将不显眼的纯图标关闭按钮改为回复发送栏旁带文字的「关闭工单」按钮（用户端与管理端 `/admin/tickets` 共用），避免管理员找不到关闭工单入口；已关闭工单仍通过底部栏的「重新打开」恢复。
+- 无限画布同源内置产物更新：移除空白的「默认渠道」占位，Sub2API 配置成功时只保留自动创建的 `Sub2API` 渠道并清除旧的 `default` 占位渠道，避免误导用户去配置无效渠道。
+
 ### 升级影响
 
 - 需要在后台「系统设置 → 前台地址」配置公网 HTTPS 地址，chanshui 标准审计才能通过 Sub2API 网关入口审计目标分组；未配置时页面提示且审计记录失败。

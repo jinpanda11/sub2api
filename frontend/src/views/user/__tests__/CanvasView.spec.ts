@@ -6,6 +6,7 @@ import type { ApiKey, Group } from '@/types'
 const {
   listKeys,
   createKey,
+  updateKey,
   getAvailableGroups,
   showSuccess,
   fetchPublicSettings,
@@ -14,6 +15,7 @@ const {
 } = vi.hoisted(() => ({
   listKeys: vi.fn(),
   createKey: vi.fn(),
+  updateKey: vi.fn(),
   getAvailableGroups: vi.fn(),
   showSuccess: vi.fn(),
   fetchPublicSettings: vi.fn(),
@@ -27,7 +29,7 @@ const {
 }))
 
 vi.mock('@/api/keys', () => ({
-  keysAPI: { list: listKeys, create: createKey }
+  keysAPI: { list: listKeys, create: createKey, update: updateKey }
 }))
 
 vi.mock('@/api/groups', () => ({
@@ -111,6 +113,7 @@ describe('CanvasView', () => {
   beforeEach(() => {
     listKeys.mockReset()
     createKey.mockReset()
+    updateKey.mockReset()
     getAvailableGroups.mockReset()
     showSuccess.mockReset()
     fetchPublicSettings.mockReset()
@@ -127,6 +130,10 @@ describe('CanvasView', () => {
   it('reuses an existing Infinite Canvas key and configures the iframe automatically', async () => {
     fetchMock.mockResolvedValue(response(200))
     listKeys.mockResolvedValue({ items: [canvasKey()], total: 1 })
+    getAvailableGroups.mockResolvedValue([
+      { id: 1, subscription_type: 'standard' },
+      { id: 2, subscription_type: 'standard' }
+    ] as Group[])
 
     const wrapper = mountView()
     await flushPromises()
@@ -161,12 +168,18 @@ describe('CanvasView', () => {
       window.location.origin
     )
     expect(createKey).not.toHaveBeenCalled()
+    expect(updateKey).not.toHaveBeenCalled()
   })
 
-  it('asks for confirmation and creates a smart-routing key for all available groups', async () => {
+  it('asks for confirmation and creates a smart-routing key with subscription groups first', async () => {
     fetchMock.mockResolvedValue(response(200))
     listKeys.mockResolvedValue({ items: [], total: 0 })
-    const groups = [{ id: 2 }, { id: 1 }, { id: 1 }, { id: 0 }] as Group[]
+    const groups = [
+      { id: 2, subscription_type: 'standard' },
+      { id: 1, subscription_type: 'subscription' },
+      { id: 1, subscription_type: 'subscription' },
+      { id: 0, subscription_type: 'standard' }
+    ] as Group[]
     getAvailableGroups.mockResolvedValue(groups)
     createKey.mockResolvedValue(canvasKey({ id: 9, key: 'sk-new', status: 'active' }))
 
@@ -180,9 +193,40 @@ describe('CanvasView', () => {
     expect(createKey).toHaveBeenCalledTimes(1)
     const args = createKey.mock.calls[0]!
     expect(args[0]).toBe('Infinite Canvas')
-    expect(args[1]).toBe(2)
-    expect(args[8]).toEqual({ smart_routing_enabled: true, route_group_ids: [2, 1] })
+    expect(args[1]).toBe(1)
+    expect(args[8]).toEqual({ smart_routing_enabled: true, route_group_ids: [1, 2] })
     expect(showSuccess).toHaveBeenCalledWith('canvas.keyCreated')
+    expect(wrapper.get('iframe').attributes('src')).toBe(`${window.location.origin}/canvas/`)
+  })
+
+  it('repairs a stale Infinite Canvas key route order before configuring the canvas', async () => {
+    fetchMock.mockResolvedValue(response(200))
+    listKeys.mockResolvedValue({
+      items: [canvasKey({ id: 7, group_id: 1, smart_routing_enabled: false, route_group_ids: [] })],
+      total: 1
+    })
+    getAvailableGroups.mockResolvedValue([
+      { id: 1, subscription_type: 'standard' },
+      { id: 2, subscription_type: 'subscription' },
+      { id: 3, subscription_type: 'standard' }
+    ] as Group[])
+    updateKey.mockResolvedValue(canvasKey({
+      id: 7,
+      key: 'sk-smart',
+      group_id: 2,
+      smart_routing_enabled: true,
+      route_group_ids: [2, 1, 3]
+    }))
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(updateKey).toHaveBeenCalledWith(7, {
+      group_id: 2,
+      smart_routing_enabled: true,
+      route_group_ids: [2, 1, 3]
+    })
+    expect(createKey).not.toHaveBeenCalled()
     expect(wrapper.get('iframe').attributes('src')).toBe(`${window.location.origin}/canvas/`)
   })
 
