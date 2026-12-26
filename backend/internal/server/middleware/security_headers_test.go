@@ -436,6 +436,54 @@ func TestEnhanceCSPPolicy(t *testing.T) {
 	})
 }
 
+func TestAllowSameOriginCanvasEmbedHeaders(t *testing.T) {
+	t.Run("relaxes_frame_ancestors_and_allows_unsafe_eval_for_script_src", func(t *testing.T) {
+		header := http.Header{}
+		header.Set("X-Frame-Options", "DENY")
+		header.Set("Content-Security-Policy", "script-src 'self' __CSP_NONCE__; frame-ancestors 'none'")
+
+		AllowSameOriginCanvasEmbedHeaders(header)
+
+		assert.Equal(t, "SAMEORIGIN", header.Get("X-Frame-Options"))
+		csp := header.Get("Content-Security-Policy")
+		assert.Equal(t, 1, countDirectiveValue(csp, "script-src", "'unsafe-eval'"))
+		assert.Equal(t, 1, countDirectiveValue(csp, "script-src", "'self'"))
+		assert.Contains(t, csp, "__CSP_NONCE__")
+		assert.Equal(t, 1, countDirectiveValue(csp, "frame-ancestors", "'self'"))
+		assert.Equal(t, 0, countDirectiveValue(csp, "frame-ancestors", "'none'"))
+	})
+
+	t.Run("does_not_duplicate_unsafe_eval_when_already_present", func(t *testing.T) {
+		header := http.Header{}
+		header.Set("Content-Security-Policy", "script-src 'self' 'unsafe-eval' __CSP_NONCE__; frame-ancestors 'none'")
+
+		AllowSameOriginCanvasEmbedHeaders(header)
+
+		csp := header.Get("Content-Security-Policy")
+		assert.Equal(t, 1, countDirectiveValue(csp, "script-src", "'unsafe-eval'"))
+		assert.Equal(t, 1, countDirectiveValue(csp, "frame-ancestors", "'self'"))
+	})
+}
+
+func TestSecurityHeadersDoesNotAllowUnsafeEvalByDefault(t *testing.T) {
+	cfg := config.CSPConfig{
+		Enabled: true,
+		Policy:  config.DefaultCSPPolicy,
+	}
+	middleware := SecurityHeaders(cfg, nil)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+
+	middleware(c)
+
+	csp := w.Header().Get("Content-Security-Policy")
+	require.NotEmpty(t, csp)
+	assert.NotContains(t, csp, "'unsafe-eval'")
+	assert.Equal(t, 0, countDirectiveValue(csp, "script-src", "'unsafe-eval'"))
+}
+
 func countDirectiveValue(policy, directive, value string) int {
 	for _, rawDirective := range strings.Split(policy, ";") {
 		fields := strings.Fields(strings.TrimSpace(rawDirective))

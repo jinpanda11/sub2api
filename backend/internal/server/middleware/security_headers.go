@@ -166,7 +166,13 @@ func AllowSameOriginCanvasEmbedHeaders(header http.Header) {
 	}
 	header.Del("Content-Security-Policy")
 	for _, value := range values {
-		header.Add("Content-Security-Policy", allowSameOriginFrameAncestors(value))
+		relaxed := allowSameOriginFrameAncestors(value)
+		// Infinite Canvas 在页面内用 new Function() 执行 provider 协议脚本，
+		// 需要 'unsafe-eval'；该函数只在 /canvas 路由上调用，不影响主站其他页面。
+		if !directiveHasValue(relaxed, "script-src", "'unsafe-eval'") {
+			relaxed = addToDirective(relaxed, "script-src", "'unsafe-eval'")
+		}
+		header.Add("Content-Security-Policy", relaxed)
 	}
 }
 

@@ -60,6 +60,9 @@ func TestInfiniteCanvasHandlerServesEmbeddedAppSameOrigin(t *testing.T) {
 		if !strings.Contains(csp, "frame-ancestors 'self'") || strings.Contains(csp, "frame-ancestors 'none'") {
 			t.Fatalf("unexpected CSP frame-ancestors: %s", csp)
 		}
+		if !strings.Contains(csp, "'unsafe-eval'") {
+			t.Fatalf("canvas CSP must allow 'unsafe-eval' for provider scripts: %s", csp)
+		}
 	})
 
 	t.Run("serves built static files", func(t *testing.T) {
