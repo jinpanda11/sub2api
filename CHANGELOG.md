@@ -2,7 +2,7 @@
 
 这里记录本 fork 相对 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 的改动。上游版本见[原版发布记录](https://github.com/Wei-Shaw/sub2api/releases)。当前已发布版本见下文。
 
-## 未发布
+## [v1.1.1](https://github.com/jinpanda11/sub2api/releases/tag/v1.1.1) — 2026-12-26
 
 ### 新增
 
@@ -12,6 +12,10 @@
 - 检测目标配置弹窗支持增删改、启停、探测/动画/审计间隔、审计板块与协议、超时与 IQ 基线，以及立即探测、立即生成动画、立即审计排队。
 - 新增迁移 `258_intelligence_probes.sql`，创建 `intelligence_probe_targets`、`intelligence_probe_runs`、`intelligence_probe_artifacts`、`intelligence_audit_jobs`、`intelligence_audit_results` 五张独立表。
 - 新增内部探测身份：隐藏系统用户持有每分组探测 Key（`sk-intel-` 保留前缀），认证中间件对探测凭证跳过余额/订阅/扣费门槛并保留分组可用性校验；探测流量从真实请求缓存率统计中排除。
+
+### 改进
+
+- GitHub Actions 工作流收敛：CI 收敛为 `main` push、目标 `main` 的 PR 和手动触发，按改动路径过滤后端/前端/shell/release helpers；PR 自动取消旧运行并跳过集成测试与 lint，`main` 保留完整门禁。Security Scan 仅在 `main` push、每周定时与手动触发；移除在 fork 永不执行的 CLA 工作流。
 
 ### 修复
 
