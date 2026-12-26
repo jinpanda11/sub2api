@@ -153,7 +153,15 @@ export default {
         },
       },
       emailTabDisabledTitle: 'Email Verification Not Enabled',
-      emailTabDisabledHint: 'Enable email verification in the Security tab to configure SMTP settings.',
+      emailTabDisabledHint: 'Email verification is disabled in the Security tab, so verification codes and password reset emails are not sent. You can still configure SMTP below for ticket and other notification emails.',
+      tickets: {
+        title: 'Support Ticket Limits',
+        description: 'Control the minimum balance and daily new ticket limit for regular users.',
+        minBalance: 'Minimum Balance for New Tickets (¥)',
+        minBalanceHint: 'Users with a balance below this threshold cannot open new tickets (default 20; set 0 to disable, 0–100000)',
+        dailyLimit: 'Daily New Tickets per User',
+        dailyLimitHint: 'Counted per UTC+8 calendar day including closed tickets (default 1; set 0 for unlimited daily cap while keeping the per-minute rate limit, 0–100)',
+      },
       registration: {
         title: 'Registration Settings',
         description: 'Control user registration and verification',
@@ -1002,7 +1010,7 @@ export default {
       },
       smtp: {
         title: 'SMTP Settings',
-        description: 'Configure email sending for verification codes',
+        description: 'Configure email sending for verification codes and notifications',
         testConnection: 'Test Connection',
         testing: 'Testing...',
         host: 'SMTP Host',
@@ -1020,6 +1028,9 @@ export default {
         fromEmailPlaceholder: "noreply{'@'}example.com",
         fromName: 'From Name',
         fromNamePlaceholder: 'Sub2API',
+        ticketAdminEmailLabel: 'Ticket notification inbox',
+        ticketAdminEmailPlaceholder: "support{'@'}example.com",
+        ticketAdminEmailHint: 'New tickets and user replies are emailed here. Leave blank to use the first admin account email.',
         useTls: 'Use TLS',
         useTlsHint: 'Enable TLS encryption for SMTP connection'
       },

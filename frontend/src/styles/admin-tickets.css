@@ -1,0 +1,111 @@
+/* Admin-only support ticket styles (proactive contact dialog).
+ * Loaded strictly by AdminTicketsView (/admin/tickets*) so end-user /tickets chunks stay zero-trace.
+ * Shared ticket classes (.ticket-create-form, .ticket-modal-attachments, .ticket-composer-drop-hint,
+ * .ticket-character-count, .ticket-button, ...) and the --signal-* tokens are provided by
+ * styles/tickets.css (imported by TicketsView); do not redefine them here. */
+
+.admin-tickets-proactive-hint {
+  margin: 0 0 16px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--signal-muted);
+}
+
+.admin-tickets-user-list {
+  max-height: 14rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--signal-line);
+  border-radius: 10px;
+  background: var(--signal-surface);
+  box-shadow: var(--signal-shadow, 0 12px 32px rgba(15, 23, 42, 0.12));
+}
+
+.admin-tickets-user-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--signal-line);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color 140ms;
+}
+
+.admin-tickets-user-option:last-child {
+  border-bottom: 0;
+}
+
+.admin-tickets-user-option:focus-visible {
+  outline: 2px solid var(--signal-accent);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .admin-tickets-user-option:hover {
+    background: var(--signal-hover);
+  }
+}
+
+.admin-tickets-user-option:active {
+  background: var(--signal-hover);
+}
+
+.admin-tickets-user-option-main {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.admin-tickets-user-option-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--signal-text);
+}
+
+.admin-tickets-user-option-email {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--signal-muted);
+}
+
+.admin-tickets-user-option-id {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--signal-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-tickets-user-status {
+  margin: 0;
+  padding: 8px 12px;
+  font-size: 12.5px;
+  color: var(--signal-muted);
+}
+
+.admin-tickets-selected {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--signal-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-tickets-user-option {
+    transition-duration: 120ms;
+  }
+}

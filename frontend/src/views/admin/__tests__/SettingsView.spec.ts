@@ -2251,3 +2251,219 @@ describe("admin SettingsView platform quota matrix", () => {
     expect(quotas["anthropic"]?.["daily"]).toBe(null);
   });
 });
+
+describe("admin SettingsView support ticket settings", () => {
+  beforeEach(() => {
+    getSettings.mockReset();
+    updateSettings.mockReset();
+    getWebSearchEmulationConfig.mockReset();
+    updateWebSearchEmulationConfig.mockReset();
+    getAdminApiKey.mockReset();
+    getOverloadCooldownSettings.mockReset();
+    getRateLimit429CooldownSettings.mockReset();
+    updateRateLimit429CooldownSettings.mockReset();
+    getStreamTimeoutSettings.mockReset();
+    getRectifierSettings.mockReset();
+    getBetaPolicySettings.mockReset();
+    getUpstreamBillingProbeSettings.mockReset();
+    updateUpstreamBillingProbeSettings.mockReset();
+    getOllamaCloudUsageSettings.mockReset();
+    updateOllamaCloudUsageSettings.mockReset();
+    getGroups.mockReset();
+    listProxies.mockReset();
+    getProviders.mockReset();
+    updateProvider.mockReset();
+    createProvider.mockReset();
+    deleteProvider.mockReset();
+    fetchPublicSettings.mockReset();
+    adminSettingsFetch.mockReset();
+    showError.mockReset();
+    showSuccess.mockReset();
+    localeRef.value = "zh-CN";
+
+    getSettings.mockResolvedValue({ ...baseSettingsResponse });
+    updateSettings.mockImplementation(async (payload) => ({
+      ...baseSettingsResponse,
+      ...payload,
+    }));
+    getWebSearchEmulationConfig.mockResolvedValue({
+      enabled: false,
+      providers: [],
+    });
+    updateWebSearchEmulationConfig.mockResolvedValue({
+      enabled: false,
+      providers: [],
+    });
+    getAdminApiKey.mockResolvedValue({
+      exists: false,
+      masked_key: "",
+    });
+    getOverloadCooldownSettings.mockResolvedValue({
+      enabled: true,
+      cooldown_minutes: 10,
+    });
+    getRateLimit429CooldownSettings.mockResolvedValue({
+      enabled: true,
+      cooldown_seconds: 5,
+    });
+    updateRateLimit429CooldownSettings.mockImplementation(async (payload) => payload);
+    getStreamTimeoutSettings.mockResolvedValue({
+      enabled: true,
+      action: "temp_unsched",
+      temp_unsched_minutes: 5,
+      threshold_count: 3,
+      threshold_window_minutes: 10,
+    });
+    getRectifierSettings.mockResolvedValue({
+      enabled: true,
+      thinking_signature_enabled: true,
+      thinking_budget_enabled: true,
+      apikey_signature_enabled: false,
+      apikey_signature_patterns: [],
+    });
+    getBetaPolicySettings.mockResolvedValue({
+      rules: [],
+    });
+    getUpstreamBillingProbeSettings.mockResolvedValue({
+      enabled: true,
+      interval_minutes: 30,
+    });
+    updateUpstreamBillingProbeSettings.mockImplementation(async (payload) => payload);
+    getOllamaCloudUsageSettings.mockResolvedValue({
+      enabled: false,
+      interval_minutes: 60,
+      debounce_minutes: 1,
+    });
+    updateOllamaCloudUsageSettings.mockImplementation(async (payload) => payload);
+    getGroups.mockResolvedValue([]);
+    listProxies.mockResolvedValue({
+      items: [],
+    });
+    getProviders.mockResolvedValue({
+      data: [],
+    });
+    fetchPublicSettings.mockResolvedValue(undefined);
+    adminSettingsFetch.mockResolvedValue(undefined);
+  });
+
+  async function openEmailTab(wrapper: ReturnType<typeof mountView>) {
+    const emailTabButton = wrapper
+      .findAll("button")
+      .find((node) => node.text().includes("admin.settings.tabs.email"));
+    expect(emailTabButton).toBeDefined();
+    await emailTabButton?.trigger("click");
+    await flushPromises();
+  }
+
+  it("renders the ticket limits card with defaults 20/1 and submits them", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await openUsersTab(wrapper);
+
+    expect(wrapper.find('[data-testid="settings-tickets-card"]').exists()).toBe(true);
+    const minInput = wrapper.get('[data-testid="settings-ticket-min-balance"]')
+      .element as HTMLInputElement;
+    const dailyInput = wrapper.get('[data-testid="settings-ticket-daily-limit"]')
+      .element as HTMLInputElement;
+    expect(minInput.value).toBe("20");
+    expect(dailyInput.value).toBe("1");
+
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ticket_min_balance: 20,
+        ticket_daily_limit: 1,
+        ticket_admin_email: "",
+      }),
+    );
+  });
+
+  it("loads configured ticket settings, keeps SMTP visible when email verification is off, and saves the admin email", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      ticket_min_balance: 35.5,
+      ticket_daily_limit: 3,
+      ticket_admin_email: "support@example.com",
+    });
+
+    const wrapper = mountView();
+    await flushPromises();
+    await openUsersTab(wrapper);
+
+    expect(
+      (wrapper.get('[data-testid="settings-ticket-min-balance"]').element as HTMLInputElement)
+        .value,
+    ).toBe("35.5");
+    expect(
+      (wrapper.get('[data-testid="settings-ticket-daily-limit"]').element as HTMLInputElement)
+        .value,
+    ).toBe("3");
+
+    await openEmailTab(wrapper);
+
+    // email_verify_enabled is false in baseSettingsResponse, yet SMTP and the
+    // ticket notification inbox remain configurable for ticket emails.
+    expect(wrapper.find('[data-testid="settings-email-disabled-hint"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="settings-smtp-card"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="settings-test-email-card"]').exists()).toBe(true);
+
+    const emailInput = wrapper.get('[data-testid="settings-ticket-admin-email"]');
+    expect((emailInput.element as HTMLInputElement).value).toBe("support@example.com");
+    await emailInput.setValue("ops@example.com");
+
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ticket_min_balance: 35.5,
+        ticket_daily_limit: 3,
+        ticket_admin_email: "ops@example.com",
+      }),
+    );
+  });
+
+  it("clamps out-of-range ticket limits and falls back to 20/1 for invalid numbers", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await openUsersTab(wrapper);
+
+    const minInput = wrapper.get('[data-testid="settings-ticket-min-balance"]');
+    const dailyInput = wrapper.get('[data-testid="settings-ticket-daily-limit"]');
+
+    await minInput.setValue("999999");
+    await dailyInput.setValue("250");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        ticket_min_balance: 100000,
+        ticket_daily_limit: 100,
+      }),
+    );
+
+    await minInput.setValue("-5");
+    await dailyInput.setValue("3.9");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        ticket_min_balance: 0,
+        ticket_daily_limit: 3,
+      }),
+    );
+
+    await minInput.setValue("");
+    await dailyInput.setValue("");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        ticket_min_balance: 20,
+        ticket_daily_limit: 1,
+      }),
+    );
+  });
+});
