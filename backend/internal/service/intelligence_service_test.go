@@ -94,7 +94,12 @@ func (r *fakeIntelligenceRepo) DeleteIntelligenceTarget(ctx context.Context, id 
 }
 
 func (r *fakeIntelligenceRepo) ListRecentIntelligenceProbeRuns(ctx context.Context, targetID int64, kind string, limit int) ([]IntelligenceProbeRun, error) {
-	runs := r.runs[targetID]
+	runs := make([]IntelligenceProbeRun, 0, len(r.runs[targetID]))
+	for _, run := range r.runs[targetID] {
+		if kind == "" || run.Kind == kind {
+			runs = append(runs, run)
+		}
+	}
 	if len(runs) > limit {
 		runs = runs[:limit]
 	}
@@ -103,6 +108,16 @@ func (r *fakeIntelligenceRepo) ListRecentIntelligenceProbeRuns(ctx context.Conte
 
 func (r *fakeIntelligenceRepo) CountIntelligenceProbeDayStats(ctx context.Context, targetID int64, kind string, since time.Time) (IntelligenceProbeDayStats, error) {
 	return r.dayStats[targetID], nil
+}
+
+func (r *fakeIntelligenceRepo) GetLatestIntelligenceProbeRun(ctx context.Context, targetID int64, kind string) (*IntelligenceProbeRun, error) {
+	for i := range r.runs[targetID] {
+		if r.runs[targetID][i].Kind == kind {
+			run := r.runs[targetID][i]
+			return &run, nil
+		}
+	}
+	return nil, nil
 }
 
 func (r *fakeIntelligenceRepo) GetLatestIntelligenceAnimationArtifact(ctx context.Context, targetID int64) (*IntelligenceArtifactMeta, error) {
@@ -626,4 +641,66 @@ func TestIntelligenceRunnerSubmitsAtMostOneAuditPerMinute(t *testing.T) {
 	runner.RunOnce(context.Background())
 	require.Equal(t, 2, len(repo.createdJobs))
 	require.Equal(t, 2, submissions)
+}
+
+func TestIntelligenceRunQuestionPromptFallback(t *testing.T) {
+	_, question := intelligenceRound(time.Now())
+	require.Equal(t, "小明有 3 个盒子", intelligenceRunQuestionPrompt(IntelligenceProbeRun{QuestionPrompt: "小明有 3 个盒子"}))
+	require.Equal(t, question.Prompt, intelligenceRunQuestionPrompt(IntelligenceProbeRun{QuestionID: "123:" + question.ID}))
+	require.Equal(t, intelligenceAnimationPrompt, intelligenceRunQuestionPrompt(IntelligenceProbeRun{QuestionID: "pelican"}))
+	require.Empty(t, intelligenceRunQuestionPrompt(IntelligenceProbeRun{QuestionID: "unknown"}))
+}
+
+func TestIntelligenceListTargetRuns(t *testing.T) {
+	repo := newFakeIntelligenceRepo()
+	now := time.Date(2026, 12, 26, 4, 0, 0, 0, time.UTC)
+	repo.targets = []IntelligenceProbeTarget{{ID: 1, GroupID: 5, Model: "gpt-6.3-astra"}}
+	repo.runs[1] = []IntelligenceProbeRun{
+		{ID: 2, TargetID: 1, GroupID: 5, Model: "gpt-6.3-astra", Kind: IntelligenceProbeKindReasoning, QuestionID: "123:q02", Outcome: IntelligenceOutcomeWrong, ExpectedAnswer: "10", AnswerText: "12", RawResponse: "最终答案：12", DurationMs: 5000, CreatedAt: now},
+		{ID: 3, TargetID: 1, GroupID: 5, Model: "gpt-6.3-astra", Kind: IntelligenceProbeKindAnimation, QuestionID: "pelican", Outcome: IntelligenceOutcomeError, ErrorKind: "timeout", ErrorMessage: "探测请求超时", QuestionPrompt: intelligenceAnimationPrompt, CreatedAt: now.Add(time.Minute)},
+	}
+	svc := newTestIntelligenceService(repo)
+
+	details, err := svc.ListTargetRuns(context.Background(), 1, "reasoning", 20)
+	require.NoError(t, err)
+	require.Len(t, details, 1)
+	require.Equal(t, int64(2), details[0].ID)
+	require.Equal(t, "10", details[0].ExpectedAnswer)
+	require.Equal(t, "12", details[0].AnswerText)
+	require.Equal(t, "最终答案：12", details[0].RawResponse)
+	require.Contains(t, details[0].QuestionPrompt, "这个数是多少")
+
+	_, err = svc.ListTargetRuns(context.Background(), 1, "bogus", 20)
+	require.Error(t, err)
+	_, err = svc.ListTargetRuns(context.Background(), 999, "reasoning", 20)
+	require.Error(t, err)
+}
+
+func TestIntelligenceGetStatusIncludesLatestQuestionAndAnimationRun(t *testing.T) {
+	repo := newFakeIntelligenceRepo()
+	svc := newTestIntelligenceService(repo)
+	now := svc.clock()
+	repo.targets = []IntelligenceProbeTarget{{ID: 1, GroupID: 5, GroupName: "Codex", GroupPlatform: PlatformOpenAI, Model: "gpt-6.3-astra", Enabled: true, AnimationEnabled: true}}
+	repo.runs[1] = []IntelligenceProbeRun{
+		{ID: 1, TargetID: 1, GroupID: 5, Model: "gpt-6.3-astra", Kind: IntelligenceProbeKindReasoning, QuestionID: "1:q01", Outcome: IntelligenceOutcomePass, DurationMs: 4000, FirstTokenMs: intPtrIntelligence(900), CreatedAt: now},
+		{ID: 2, TargetID: 1, GroupID: 5, Model: "gpt-6.3-astra", Kind: IntelligenceProbeKindAnimation, QuestionID: "pelican", Outcome: IntelligenceOutcomeError, ErrorKind: "timeout", ErrorMessage: "探测请求超时", DurationMs: 240000, CreatedAt: now.Add(time.Minute)},
+	}
+	status, err := svc.GetStatus(context.Background())
+	require.NoError(t, err)
+	require.Len(t, status.Items, 1)
+	require.Contains(t, status.Items[0].Probe.LatestQuestion, "小明有 3 个盒子")
+	require.NotNil(t, status.Items[0].AnimationRun)
+	require.Equal(t, IntelligenceOutcomeError, status.Items[0].AnimationRun.Outcome)
+	require.Equal(t, "timeout", status.Items[0].AnimationRun.ErrorKind)
+}
+
+func intPtrIntelligence(v int) *int { return &v }
+
+func TestIntelligenceResetAnimationDisabled(t *testing.T) {
+	repo := newFakeIntelligenceRepo()
+	svc := newTestIntelligenceService(repo)
+	repo.targets = []IntelligenceProbeTarget{{ID: 1, GroupID: 5, Model: "gpt-6.3-astra", Enabled: true, AnimationEnabled: false}}
+	err := svc.ResetTargetSchedule(context.Background(), 1, "animation")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "动画题")
 }

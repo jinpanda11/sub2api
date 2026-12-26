@@ -30,9 +30,24 @@
     </div>
     <div
       v-else
-      class="flex h-[124px] w-full items-center justify-center rounded-2xl border border-dashed border-gray-200 bg-gray-50 text-xs text-gray-400 dark:border-dark-600 dark:bg-dark-800/50 dark:text-gray-500"
+      class="flex h-[124px] w-full flex-col items-center justify-center gap-1 rounded-2xl border border-dashed px-3 text-center text-xs"
+      :class="lastRun && lastRun.outcome === 'error'
+        ? 'border-rose-200 bg-rose-50/70 text-rose-600 dark:border-rose-800 dark:bg-rose-900/20 dark:text-rose-300'
+        : 'border-gray-200 bg-gray-50 text-gray-400 dark:border-dark-600 dark:bg-dark-800/50 dark:text-gray-500'"
+      :data-testid="`animation-status-${model}`"
     >
-      {{ t('admin.intelligence.card.animationEmpty') }}
+      <template v-if="lastRun && lastRun.outcome === 'error'">
+        <span class="line-clamp-3 break-words">
+          {{ t('admin.intelligence.card.animationFailed', { error: lastRun.error_message || lastRun.error_kind || '—' }) }}
+        </span>
+        <span class="text-[10px] text-gray-400 dark:text-gray-500">{{ shortDate(lastRun.created_at) }}</span>
+      </template>
+      <template v-else-if="lastRun && lastRun.outcome === 'pass'">
+        {{ t('admin.intelligence.card.animationArtifactMissing') }}
+      </template>
+      <template v-else>
+        {{ t('admin.intelligence.card.animationEmpty') }}
+      </template>
     </div>
     <div v-if="meta" class="flex items-center justify-between gap-2 text-[11px] text-gray-500 dark:text-gray-400">
       <span>{{ t('admin.intelligence.card.animationTitle') }} · {{ shortDate(meta.created_at) }}</span>
@@ -65,11 +80,12 @@
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
-import { intelligenceAPI, type IntelligenceArtifactMeta } from '@/api/admin/intelligence'
+import { intelligenceAPI, type IntelligenceArtifactMeta, type IntelligenceProbePoint } from '@/api/admin/intelligence'
 
 const props = defineProps<{
   meta: IntelligenceArtifactMeta | null
   model: string
+  lastRun?: IntelligenceProbePoint | null
 }>()
 
 const { t } = useI18n()

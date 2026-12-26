@@ -17,6 +17,7 @@
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <button
+              v-if="isAdmin"
               type="button"
               class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white/80 px-3 py-2 text-xs font-medium text-gray-700 transition-colors hover:bg-white dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200"
               data-testid="intelligence-settings-button"
@@ -86,9 +87,11 @@
           v-for="item in status.items"
           :key="item.target.id"
           :item="item"
+          :can-manage="isAdmin"
           @edit="startEdit"
           @audit-detail="openAuditDetail"
           @run="(kind) => runTarget(item.target, kind)"
+          @view-runs="openRuns"
         />
       </div>
 
@@ -103,6 +106,7 @@
         <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('admin.intelligence.emptyTitle') }}</h2>
         <p class="max-w-md text-sm text-gray-500 dark:text-gray-400">{{ t('admin.intelligence.emptyHint') }}</p>
         <button
+          v-if="isAdmin"
           type="button"
           class="mt-1 inline-flex items-center gap-1.5 rounded-xl bg-primary-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-700"
           @click="editTargetId = null; targetsOpen = true"
@@ -113,11 +117,18 @@
       </div>
 
       <IntelligenceTargetsDialog
+        v-if="isAdmin"
         :show="targetsOpen"
         :targets="status?.items.map((item) => item.target) ?? []"
         :initial-edit-id="editTargetId"
         @close="closeTargets"
         @refresh="load(true)"
+      />
+
+      <ProbeRunsDialog
+        :show="Boolean(selectedRunsTarget)"
+        :target="selectedRunsTarget"
+        @close="selectedRunsTarget = null"
       />
 
       <!-- Audit detail dialog -->
@@ -211,14 +222,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import IntelligenceStatusCard from '@/components/admin/intelligence/IntelligenceStatusCard.vue'
 import IntelligenceTargetsDialog from '@/components/admin/intelligence/IntelligenceTargetsDialog.vue'
+import ProbeRunsDialog from '@/components/admin/intelligence/ProbeRunsDialog.vue'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import {
   intelligenceAPI,
   type IntelligenceAuditResult,
@@ -229,6 +242,8 @@ import { extractApiErrorMessage } from '@/utils/apiError'
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const authStore = useAuthStore()
+const isAdmin = computed(() => Boolean(authStore.isAdmin))
 
 const status = ref<IntelligenceStatusResponse | null>(null)
 const loading = ref(false)
@@ -236,6 +251,8 @@ const error = ref('')
 const targetsOpen = ref(false)
 const editTargetId = ref<number | null>(null)
 const selectedAudit = ref<{ target: IntelligenceProbeTarget; result: IntelligenceAuditResult } | null>(null)
+const selectedRunsTarget = ref<IntelligenceProbeTarget | null>(null)
+let pollTimer: number | undefined
 
 const ruleCards = computed(() => [
   { key: 'how', title: t('admin.intelligence.rules.howTitle'), desc: t('admin.intelligence.rules.howDesc') },
@@ -273,9 +290,14 @@ async function runTarget(target: IntelligenceProbeTarget, kind: 'probe' | 'anima
   try {
     await intelligenceAPI.runTarget(target.id, kind)
     appStore.showSuccess(t('admin.intelligence.form.runQueued'))
+    window.setTimeout(() => { void load(true) }, 3000)
   } catch (err) {
     appStore.showError(extractApiErrorMessage(err, t('admin.intelligence.form.runFailed')))
   }
+}
+
+function openRuns(target: IntelligenceProbeTarget) {
+  selectedRunsTarget.value = target
 }
 
 function openAuditDetail(payload: { target: IntelligenceProbeTarget; result: IntelligenceAuditResult }) {
@@ -341,6 +363,13 @@ function decisionClass(statusValue: string) {
 
 onMounted(() => {
   void load(true)
+  pollTimer = window.setInterval(() => {
+    if (!document.hidden) void load(true)
+  }, 15000)
+})
+
+onBeforeUnmount(() => {
+  if (pollTimer) window.clearInterval(pollTimer)
 })
 </script>
 

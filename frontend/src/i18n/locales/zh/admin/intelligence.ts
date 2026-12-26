@@ -43,6 +43,8 @@ export default {
         everyDays: '{n} 天',
         animationTitle: '动画题',
         animationEmpty: '暂无动画题',
+        animationFailed: '动画题生成失败：{error}',
+        animationArtifactMissing: '动画已生成，但未能读取产物，请重试',
         animationLoading: '加载中…',
         animationOpen: '查看动画',
         animationDialogTitle: '动画题 · {model}',
@@ -59,6 +61,8 @@ export default {
         auditTime: '审计于 {time}',
         auditDetail: '查看详情',
         auditRun: '立即审计',
+        viewQuestions: '查看题目与答案',
+        latestQuestion: '最近题目：{question}',
         probes: '板块详情',
         noAuditYet: '暂无标准审计结果',
         scoreUnit: '分',
@@ -92,6 +96,19 @@ export default {
         watered: '疑似掺水',
         incomplete: '证据不足',
         error: '异常'
+      },
+      runs: {
+        title: '题目与答案 · {group} {model}',
+        hint: '展示最近 50 次推理检测的题目、标准答案与模型最终答案，可展开查看原始响应。',
+        empty: '暂无检测记录',
+        loadFailed: '加载检测记录失败',
+        question: '题目',
+        expected: '标准答案',
+        answer: '模型答案',
+        error: '错误',
+        raw: '查看原始响应',
+        duration: '耗时 {duration}',
+        firstToken: '首字 {duration}'
       },
       form: {
         title: '检测目标配置',
@@ -127,7 +144,7 @@ export default {
         runProbe: '立即探测',
         runAnimation: '立即生成动画',
         runAudit: '立即审计',
-        runQueued: '已加入执行队列，请稍后刷新',
+        runQueued: '已加入执行队列，结果会自动刷新',
         runFailed: '触发检测失败',
         protocols: {
           auto: '自动（按分组平台）',

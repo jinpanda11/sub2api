@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   showSuccess: vi.fn(),
   showError: vi.fn(),
   groupsList: vi.fn(),
+  runs: vi.fn(),
+  authState: { isAdmin: true },
 }))
 
 vi.mock('@/api/admin/intelligence', async (importOriginal) => ({
@@ -25,6 +27,7 @@ vi.mock('@/api/admin/intelligence', async (importOriginal) => ({
     updateTarget: mocks.updateTarget,
     deleteTarget: mocks.deleteTarget,
     artifact: mocks.artifact,
+    runs: mocks.runs,
   },
 }))
 
@@ -37,6 +40,14 @@ vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     showSuccess: mocks.showSuccess,
     showError: mocks.showError,
+  }),
+}))
+
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => ({
+    get isAdmin() {
+      return mocks.authState.isAdmin
+    },
   }),
 }))
 
@@ -91,6 +102,7 @@ function statusFixture(overrides: Partial<IntelligenceStatusResponse> = {}): Int
           slowest_avg_ms: 15000,
           cache_rate_24h: 0.5,
           cache_requests_24h: 100,
+          latest_question: '小明有 3 个盒子，每个盒子里有 5 个红球和 2 个蓝球。他从中取出 4 个红球后，还剩多少个球？',
           runs: [
             {
               id: 1,
@@ -102,6 +114,7 @@ function statusFixture(overrides: Partial<IntelligenceStatusResponse> = {}): Int
           ],
         },
         animation: null,
+        animation_run: null,
         audit: {
           baseline_iq_score: 90,
           latest: {
@@ -169,6 +182,25 @@ beforeEach(() => {
   vi.resetAllMocks()
   mocks.status.mockResolvedValue(statusFixture())
   mocks.runTarget.mockResolvedValue(undefined)
+  mocks.authState.isAdmin = true
+  mocks.runs.mockResolvedValue([
+    {
+      id: 1,
+      target_id: 1,
+      kind: 'reasoning',
+      question_id: '1:q01',
+      question_prompt: '小明有 3 个盒子，每个盒子里有 5 个红球和 2 个蓝球。他从中取出 4 个红球后，还剩多少个球？',
+      outcome: 'pass',
+      error_kind: '',
+      error_message: '',
+      expected_answer: '17',
+      answer_text: '17',
+      raw_response: '最终答案：17',
+      first_token_ms: 900,
+      duration_ms: 4200,
+      created_at: '2026-12-26T05:17:00Z',
+    },
+  ])
   mocks.groupsList.mockResolvedValue([
     { id: 5, name: 'Codex - 0.08', platform: 'openai', status: 'active' },
   ])
@@ -260,5 +292,23 @@ describe('IntelligenceStatusView', () => {
     const errorView = mountView()
     await flushPromises()
     expect(errorView.text()).toContain('boom')
+  })
+
+  it('shows read-only intelligence to non-admin users and lets them inspect questions and answers', async () => {
+    mocks.authState.isAdmin = false
+    const view = mountView()
+    await flushPromises()
+
+    expect(view.find('[data-testid="intelligence-settings-button"]').exists()).toBe(false)
+    const card = view.get('[data-testid="intelligence-card-1"]')
+    expect(card.find('button[aria-label="admin.intelligence.form.edit"]').exists()).toBe(false)
+    expect(card.findAll('button').some((b) => b.text().includes('admin.intelligence.card.auditRun'))).toBe(false)
+    expect(card.text()).toContain('admin.intelligence.card.latestQuestion')
+
+    await card.get('[data-testid="intelligence-view-runs"]').trigger('click')
+    await flushPromises()
+    expect(mocks.runs).toHaveBeenCalledWith(1, 'reasoning', 50)
+    expect(view.get('.base-dialog').text()).toContain('小明有 3 个盒子')
+    expect(view.get('.base-dialog').text()).toContain('17')
   })
 })

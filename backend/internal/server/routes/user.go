@@ -166,5 +166,8 @@ func RegisterUserRoutes(
 		if h.Ticket != nil {
 			registerTicketRoutes(authenticated, h.Ticket)
 		}
+
+		// 智力状态（所有登录用户只读；配置接口保留在管理端）
+		registerIntelligenceUserRoutes(authenticated, h)
 	}
 }

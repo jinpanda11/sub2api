@@ -43,6 +43,8 @@ export default {
         everyDays: '{n} d',
         animationTitle: 'Animation',
         animationEmpty: 'No animation yet',
+        animationFailed: 'Animation generation failed: {error}',
+        animationArtifactMissing: 'Animation was generated but the artifact could not be loaded; retry.',
         animationLoading: 'Loading…',
         animationOpen: 'Open animation',
         animationDialogTitle: 'Animation · {model}',
@@ -59,6 +61,8 @@ export default {
         auditTime: 'Audited {time}',
         auditDetail: 'Details',
         auditRun: 'Audit now',
+        viewQuestions: 'View questions & answers',
+        latestQuestion: 'Latest question: {question}',
         probes: 'Section details',
         noAuditYet: 'No standard audit yet',
         scoreUnit: 'pts',
@@ -92,6 +96,19 @@ export default {
         watered: 'Suspected watering',
         incomplete: 'Incomplete',
         error: 'Error'
+      },
+      runs: {
+        title: 'Questions & answers · {group} {model}',
+        hint: 'Shows the question, expected answer and model final answer for the latest 50 reasoning probes; expand a row to inspect the raw response.',
+        empty: 'No probe runs yet',
+        loadFailed: 'Failed to load probe runs',
+        question: 'Question',
+        expected: 'Expected',
+        answer: 'Model answer',
+        error: 'Error',
+        raw: 'View raw response',
+        duration: 'Duration {duration}',
+        firstToken: 'First token {duration}'
       },
       form: {
         title: 'Detection targets',
@@ -127,7 +144,7 @@ export default {
         runProbe: 'Probe now',
         runAnimation: 'Generate animation now',
         runAudit: 'Audit now',
-        runQueued: 'Queued for execution; refresh shortly',
+        runQueued: 'Queued for execution; results will refresh automatically',
         runFailed: 'Failed to queue detection',
         protocols: {
           auto: 'Auto (by group platform)',

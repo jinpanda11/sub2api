@@ -216,6 +216,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/intelligence',
+    name: 'Intelligence',
+    component: () => import('@/views/admin/IntelligenceStatusView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Intelligence status',
+      titleKey: 'admin.intelligence.title',
+      descriptionKey: 'admin.intelligence.rules.intro'
+    }
+  },
+  {
     path: '/keys',
     name: 'Keys',
     component: () => import('@/views/user/KeysView.vue'),
@@ -476,15 +488,7 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/admin/intelligence',
-    name: 'AdminIntelligence',
-    component: () => import('@/views/admin/IntelligenceStatusView.vue'),
-    meta: {
-      requiresAuth: true,
-      requiresAdmin: true,
-      title: 'Intelligence status',
-      titleKey: 'admin.intelligence.title',
-      descriptionKey: 'admin.intelligence.rules.intro'
-    }
+    redirect: '/intelligence'
   },
   {
     path: '/admin/ops',

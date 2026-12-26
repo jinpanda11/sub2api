@@ -267,11 +267,11 @@ func (r *intelligenceRepository) InsertIntelligenceProbeRun(ctx context.Context,
 	var createdAt time.Time
 	err := r.db.QueryRowContext(ctx, `
 		INSERT INTO intelligence_probe_runs (
-			target_id, group_id, model, kind, question_id, outcome, error_kind, error_message,
+			target_id, group_id, model, kind, question_id, question_prompt, outcome, error_kind, error_message,
 			answer_text, expected_answer, raw_response, first_token_ms, duration_ms
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
 		RETURNING id, created_at`,
-		run.TargetID, run.GroupID, run.Model, run.Kind, run.QuestionID, run.Outcome,
+		run.TargetID, run.GroupID, run.Model, run.Kind, run.QuestionID, run.QuestionPrompt, run.Outcome,
 		run.ErrorKind, run.ErrorMessage, run.AnswerText, run.ExpectedAnswer, run.RawResponse,
 		run.FirstTokenMs, run.DurationMs,
 	).Scan(&id, &createdAt)
@@ -312,7 +312,7 @@ func scanIntelligenceProbeRun(row interface{ Scan(...any) error }) (*service.Int
 	run := &service.IntelligenceProbeRun{}
 	var firstToken sql.NullInt64
 	if err := row.Scan(
-		&run.ID, &run.TargetID, &run.GroupID, &run.Model, &run.Kind, &run.QuestionID,
+		&run.ID, &run.TargetID, &run.GroupID, &run.Model, &run.Kind, &run.QuestionID, &run.QuestionPrompt,
 		&run.Outcome, &run.ErrorKind, &run.ErrorMessage, &run.AnswerText, &run.ExpectedAnswer,
 		&run.RawResponse, &firstToken, &run.DurationMs, &run.CreatedAt,
 	); err != nil {
@@ -330,7 +330,7 @@ func (r *intelligenceRepository) ListRecentIntelligenceProbeRuns(ctx context.Con
 		limit = service.IntelligenceRecentWindow
 	}
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT id, target_id, group_id, model, kind, question_id, outcome, error_kind, error_message,
+		SELECT id, target_id, group_id, model, kind, question_id, question_prompt, outcome, error_kind, error_message,
 			answer_text, expected_answer, raw_response, first_token_ms, duration_ms, created_at
 		FROM intelligence_probe_runs
 		WHERE target_id = $1 AND kind = $2
@@ -349,6 +349,21 @@ func (r *intelligenceRepository) ListRecentIntelligenceProbeRuns(ctx context.Con
 		out = append(out, *run)
 	}
 	return out, rows.Err()
+}
+
+func (r *intelligenceRepository) GetLatestIntelligenceProbeRun(ctx context.Context, targetID int64, kind string) (*service.IntelligenceProbeRun, error) {
+	row := r.db.QueryRowContext(ctx, `
+		SELECT id, target_id, group_id, model, kind, question_id, question_prompt, outcome, error_kind, error_message,
+			answer_text, expected_answer, raw_response, first_token_ms, duration_ms, created_at
+		FROM intelligence_probe_runs
+		WHERE target_id = $1 AND kind = $2
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1`, targetID, kind)
+	run, err := scanIntelligenceProbeRun(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return run, err
 }
 
 func (r *intelligenceRepository) CountIntelligenceProbeDayStats(ctx context.Context, targetID int64, kind string, since time.Time) (service.IntelligenceProbeDayStats, error) {

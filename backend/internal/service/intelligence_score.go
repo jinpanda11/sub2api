@@ -22,6 +22,7 @@ type IntelligenceProbeSummary struct {
 	SlowestAvgMs     float64                  `json:"slowest_avg_ms"`
 	CacheRate24h     *float64                 `json:"cache_rate_24h"`
 	CacheRequests24h int64                    `json:"cache_requests_24h"`
+	LatestQuestion   string                   `json:"latest_question"`
 	Runs             []IntelligenceProbePoint `json:"runs"`
 }
 
