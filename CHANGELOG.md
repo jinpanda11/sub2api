@@ -12,6 +12,14 @@
 - 后台设置新增 `ticket_admin_email`、`ticket_min_balance`、`ticket_daily_limit` 字段与校验、审计；工单写接口请求体不再写入操作审计日志。
 - 按单租户裁剪分站逻辑：不建分站表/列，管理员 `scope` 仅接受空或 `main`。
 
+### 工单系统（前端与管理端）
+
+- 新增用户端工单工作台 `/tickets`：工单列表/详情、状态筛选、新建与回复、图片附件（5 MiB/4 张、粘贴/拖拽/灯箱预览）、Markdown 安全渲染、已读/未读与侧栏未读 badge、余额门槛提示与充值跳转。
+- 新增管理端工单收件箱 `/admin/tickets`：复用用户端工作台，支持查看申请人信息、撤回管理员回复、按状态/优先级/分类筛选，以及保留“主动联系用户建单”（用户搜索 + 图片附件 + 自动选中新工单）；按单租户裁剪分站 scope/分站筛选/分站锁定 UI，裁剪 vendor status 提示。
+- 管理后台设置页新增“工单发起限制”（最低余额默认 20 元、每日新建默认 1 条，`0` 关闭/不限）与 SMTP 区“工单通知管理员邮箱”（为空回退首个管理员）；关闭邮箱验证时仍可配置 SMTP 与工单通知邮箱。
+- 通知邮件模板编辑器新增 `support` 分类及 `ticket.reply`、`ticket.admin_notify` 事件的中英文展示、占位符与预览支持；管理后台 Dashboard 新增工单收件箱快捷入口。
+- 新增 `tickets.css` / `admin-tickets.css` 与 `--signal-*` 主题映射、`tickets.*` 中英文文案、用户/管理员路由与侧栏入口、未读通知 store；补齐 Markdown 净化与 ticket 余额错误本地化。
+
 ## [v1.0.1](https://github.com/jinpanda11/sub2api/releases/tag/v1.0.1) — 2026-12-25
 
 ### 无限画布
