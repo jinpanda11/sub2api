@@ -4,6 +4,8 @@
 
 ## 未发布
 
+## [v1.1.2](https://github.com/jinpanda11/sub2api/releases/tag/v1.1.2) — 2026-12-26
+
 ### 改进
 
 - 智力状态页面开放给所有登录用户只读访问：路由调整为 `/intelligence`（旧 `/admin/intelligence` 自动重定向），侧栏对所有用户显示；普通用户可查看状态、标准审计、动画和题目答案，不能修改检测配置或触发检测，仅管理员保留「检测配置」、编辑与立即审计入口。新增只读接口 `GET /api/v1/intelligence/status`、`/runs`、`/artifacts/:id`。
