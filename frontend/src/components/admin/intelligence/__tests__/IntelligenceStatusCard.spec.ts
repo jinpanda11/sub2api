@@ -1,0 +1,264 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import IntelligenceStatusCard from '../IntelligenceStatusCard.vue'
+import ProbeTrendStrip from '../ProbeTrendStrip.vue'
+import SpeedTrendSparkline from '../SpeedTrendSparkline.vue'
+import AnimationPreview from '../AnimationPreview.vue'
+import type { IntelligenceStatusItem } from '@/api/admin/intelligence'
+
+const mocks = vi.hoisted(() => ({
+  artifact: vi.fn(),
+}))
+
+vi.mock('@/api/admin/intelligence', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/admin/intelligence')>()),
+  intelligenceAPI: {
+    artifact: mocks.artifact,
+  },
+}))
+
+vi.mock('vue-i18n', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-i18n')>()),
+  useI18n: () => ({
+    t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key),
+  }),
+}))
+
+function fixture(): IntelligenceStatusItem {
+  const errorRun = { id: 1, outcome: 'error' as const, error_kind: 'timeout', error_message: '探测请求超时', first_token_ms: null, duration_ms: 0, created_at: '2026-12-26T05:00:00Z' }
+  const slowRun = { id: 2, outcome: 'pass' as const, first_token_ms: 12000, duration_ms: 35000, created_at: '2026-12-26T05:05:00Z' }
+  const fastRun = { id: 3, outcome: 'pass' as const, first_token_ms: 900, duration_ms: 4000, created_at: '2026-12-26T05:10:00Z' }
+  return {
+    target: {
+      id: 1,
+      group_id: 5,
+      group_name: 'Codex - 0.08',
+      group_platform: 'openai',
+      model: 'gpt-6.3-astra',
+      enabled: true,
+      interval_seconds: 600,
+      animation_enabled: true,
+      animation_interval_seconds: 3600,
+      audit_enabled: true,
+      audit_interval_seconds: 86400,
+      audit_sections: ['iq', 'fingerprint'],
+      audit_protocol: 'auto',
+      audit_timeout_seconds: 360,
+      baseline_iq_score: 90,
+      last_probe_at: '2026-12-26T05:10:00Z',
+      last_animation_at: null,
+      last_audit_at: null,
+    },
+    probe: {
+      total: 3,
+      passed: 2,
+      recent_rate: 2 / 3,
+      day_total: 10,
+      day_passed: 9,
+      day_rate: 0.9,
+      effective_rate: 2 / 3,
+      state: 'observing',
+      score: 72.4,
+      avg_first_token_ms: 6450,
+      p95_duration_ms: 35000,
+      slowest_avg_ms: 35000,
+      cache_rate_24h: 0.5,
+      cache_requests_24h: 20,
+      runs: [errorRun, slowRun, fastRun],
+    },
+    animation: null,
+    audit: {
+      baseline_iq_score: 90,
+      latest: {
+        id: 3,
+        target_id: 1,
+        group_id: 5,
+        model: 'gpt-6.3-astra',
+        audit_id: 'audit-3',
+        status: 'done',
+        iq_score: 78,
+        iq_complete: true,
+        fingerprint_top_model: 'gpt-6.3-astra',
+        fingerprint_state: 'mismatch',
+        fingerprint_prob: 0.99,
+        total_score: 70,
+        integrity_score: 95,
+        integrity_coverage: 100,
+        scoring_version: 'v11',
+        decision_status: 'watered',
+        decision_reason: '模型指纹指向其他模型',
+        error_message: '',
+        probes: [{ id: 'fingerprint', name: 'Fingerprint', status: 'done' }],
+        created_at: '2026-12-26T05:00:00Z',
+      },
+      job: {
+        id: 4,
+        target_id: 1,
+        group_id: 5,
+        model: 'gpt-6.3-astra',
+        service_url: 'https://chanshui.cc',
+        audit_id: 'audit-3',
+        poll_url: '/api/v1/audits/audit-3',
+        status: 'done',
+        error_message: '',
+        expires_at: 1999999999,
+        created_at: '2026-12-26T04:58:00Z',
+        updated_at: '2026-12-26T05:00:00Z',
+      },
+    },
+  }
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  mocks.artifact.mockResolvedValue({
+    id: 8,
+    run_id: 9,
+    target_id: 1,
+    html: '<!DOCTYPE html><html><body><svg><animate/></svg></body></html>',
+    html_bytes: 60,
+    has_svg: true,
+    has_animation: true,
+    created_at: '2026-12-26T05:10:00Z',
+  })
+})
+
+describe('IntelligenceStatusCard', () => {
+  it('renders probe metrics, trends, state and audit badges', () => {
+    const view = mount(IntelligenceStatusCard, {
+      props: { item: fixture() },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon" />' },
+          AnimationPreview: { template: '<div class="animation-stub" />' },
+        },
+      },
+    })
+    expect(view.text()).toContain('Codex - 0.08')
+    expect(view.text()).toContain('gpt-6.3-astra')
+    expect(view.get('[data-testid="intelligence-recent-rate"]').text()).toBe('66.7%')
+    expect(view.get('[data-testid="intelligence-score"]').text()).toBe('72.4')
+    expect(view.text()).toContain('admin.intelligence.states.observing')
+    expect(view.text()).toContain('admin.intelligence.card.recentPassed:{"total":3,"passed":2}')
+    expect(view.text()).toContain('admin.intelligence.card.dayRate:{"rate":"90.0%"}')
+    expect(view.text()).toContain('admin.intelligence.card.auditIQ:{"score":78}')
+    expect(view.text()).toContain('admin.intelligence.card.auditBaseline:{"score":"90"}')
+    expect(view.text()).toContain('admin.intelligence.fingerprintStates.mismatch')
+    expect(view.text()).toContain('admin.intelligence.decisions.watered')
+    expect(view.text()).toContain('admin.intelligence.card.auditIntegrityValue:{"score":95,"coverage":"100"}')
+    expect(view.findAll('.rounded-full.h-\\[5px\\]')).toHaveLength(3)
+  })
+
+  it('shows request_error when five failures and pending audit state', async () => {
+    const item = fixture()
+    item.probe.state = 'request_error'
+    item.audit = {
+      baseline_iq_score: null,
+      latest: null,
+      job: { ...item.audit!.job!, status: 'running', audit_id: '' },
+    }
+    const view = mount(IntelligenceStatusCard, {
+      props: { item },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon" />' },
+          AnimationPreview: { template: '<div class="animation-stub" />' },
+        },
+      },
+    })
+    expect(view.text()).toContain('admin.intelligence.states.request_error')
+    expect(view.text()).toContain('admin.intelligence.card.auditPending')
+    await view.findAll('button').find((b) => b.text().includes('cog') || b.attributes('aria-label') === 'admin.intelligence.form.edit')!.trigger('click')
+    expect(view.emitted('edit')?.[0]?.[0]).toMatchObject({ id: 1 })
+    const runButton = view.findAll('button').find((b) => b.text().includes('admin.intelligence.card.auditRun'))!
+    await runButton.trigger('click')
+    expect(view.emitted('run')?.[0]).toEqual(['audit'])
+  })
+})
+
+describe('ProbeTrendStrip', () => {
+  it('renders one dot per run with outcome colors', () => {
+    const runs = fixture().probe.runs
+    const view = mount(ProbeTrendStrip, {
+      props: { runs },
+      global: { plugins: [] },
+    })
+    const dots = view.findAll('span.inline-block')
+    expect(dots).toHaveLength(3)
+    expect(dots[0].classes()).toContain('bg-amber-400')
+    expect(dots[1].classes()).toContain('bg-emerald-500')
+    expect(dots[0].attributes('title')).toContain('探测请求超时')
+    expect(dots[1].attributes('title')).toContain('35.0s')
+  })
+})
+
+describe('SpeedTrendSparkline', () => {
+  it('renders completed points, yellow slow dots and gaps', () => {
+    const baseRuns = fixture().probe.runs
+    const runs = [baseRuns[1], baseRuns[0], baseRuns[2]]
+    const view = mount(SpeedTrendSparkline, {
+      props: { runs, avgFirstTokenMs: 6450, p95DurationMs: 35000 },
+    })
+    const circles = view.findAll('circle')
+    expect(circles).toHaveLength(2)
+    expect(circles[0].classes()).toContain('fill-amber-400')
+    expect(circles[1].classes()).toContain('fill-blue-500')
+    expect(view.findAll('polyline')).toHaveLength(2)
+    expect(view.text()).toContain('admin.intelligence.card.firstTokenAvg:{"value":"6.5"}')
+    expect(view.text()).toContain('admin.intelligence.card.completionP95:{"value":"35.0"}')
+  })
+
+  it('shows placeholder without speed data', () => {
+    const view = mount(SpeedTrendSparkline, {
+      props: {
+        runs: [{ id: 1, outcome: 'error', first_token_ms: null, duration_ms: 0, created_at: '2026-12-26T05:00:00Z' }],
+        avgFirstTokenMs: 0,
+        p95DurationMs: 0,
+      },
+    })
+    expect(view.text()).toContain('admin.intelligence.card.noSpeedData')
+    expect(view.findAll('circle')).toHaveLength(0)
+  })
+})
+
+describe('AnimationPreview', () => {
+  it('loads the artifact and renders it only inside a sandboxed iframe', async () => {
+    const meta = {
+      id: 8,
+      run_id: 9,
+      created_at: '2026-12-26T05:10:00Z',
+      outcome: 'pass' as const,
+      has_svg: true,
+      has_animation: true,
+    }
+    const view = mount(AnimationPreview, {
+      props: { meta, model: 'gpt-6.3-astra' },
+      global: {
+        stubs: {
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div v-if="show" class="dialog-stub"><slot /></div>',
+          },
+        },
+      },
+    })
+    await flushPromises()
+    expect(mocks.artifact).toHaveBeenCalledWith(8)
+    const iframe = view.get('iframe')
+    expect(iframe.attributes('sandbox')).toBe('allow-scripts')
+    expect(iframe.attributes('sandbox')).not.toContain('allow-same-origin')
+    expect(iframe.attributes('srcdoc')).toContain('<svg>')
+
+    await view.get('button').trigger('click')
+    expect(view.find('.dialog-stub').exists()).toBe(true)
+  })
+
+  it('renders placeholder without a meta record', () => {
+    const view = mount(AnimationPreview, {
+      props: { meta: null, model: 'gpt-6.3-astra' },
+      global: { stubs: { BaseDialog: { template: '<div />' } } },
+    })
+    expect(view.find('iframe').exists()).toBe(false)
+    expect(view.text()).toContain('admin.intelligence.card.animationEmpty')
+  })
+})

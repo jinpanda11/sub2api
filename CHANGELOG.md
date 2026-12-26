@@ -2,6 +2,24 @@
 
 这里记录本 fork 相对 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 的改动。上游版本见[原版发布记录](https://github.com/Wei-Shaw/sub2api/releases)。当前已发布版本见下文。
 
+## 未发布
+
+### 新增
+
+- 新增管理后台「智力状态」页面（`/admin/intelligence`）与侧栏入口：按“分组 + 模型”配置检测目标，默认每 10 分钟通过真实网关请求解一道推理题，展示最近 50 次/近 24 小时通过率、50 点探针趋势、首字平均/完成 P95 速度趋势、综合服务分、24 小时真实请求缓存率及状态（近期稳定/近期波动/近期高风险/请求异常/观察中）。
+- 新增动画题：默认每小时让模型生成鹈鹕骑自行车 SVG/HTML 动画，产物经结构校验并在无同源权限的 `sandbox="allow-scripts"` iframe 中渲染，不计入通过率和服务分。
+- 接入 chanshui 标准审计（默认 `https://chanshui.cc`，可用 `INTELLIGENCE_CHANSHUI_URL` 覆盖）：按目标低频排队提交（全局 1 次/分钟，遵守 `Retry-After`），持久化轮询状态与结果快照，展示 IQ 分数/基线、模型指纹匹配/疑似掺水、接口完整性分数与覆盖率、评分版本与结论；指纹不一致直接判疑似掺水，IQ 低于基线 10 分或 85% 判降智，前 3 次完整审计最高分自动作为基线（可手动设置/清除）。
+- 检测目标配置弹窗支持增删改、启停、探测/动画/审计间隔、审计板块与协议、超时与 IQ 基线，以及立即探测、立即生成动画、立即审计排队。
+- 新增迁移 `258_intelligence_probes.sql`，创建 `intelligence_probe_targets`、`intelligence_probe_runs`、`intelligence_probe_artifacts`、`intelligence_audit_jobs`、`intelligence_audit_results` 五张独立表。
+- 新增内部探测身份：隐藏系统用户持有每分组探测 Key（`sk-intel-` 保留前缀），认证中间件对探测凭证跳过余额/订阅/扣费门槛并保留分组可用性校验；探测流量从真实请求缓存率统计中排除。
+
+### 升级影响
+
+- 需要在后台「系统设置 → 前台地址」配置公网 HTTPS 地址，chanshui 标准审计才能通过 Sub2API 网关入口审计目标分组；未配置时页面提示且审计记录失败。
+- 使用自建 chanshui 服务时可通过 `INTELLIGENCE_CHANSHUI_URL` 指向实例地址；标准审计仍受 chanshui 的提交限频约束，多目标按全局每 60 秒一次排队。
+- 新接口未加入受限管理密钥权限目录，默认仅全权管理员/全权管理密钥可用。
+- 新增探测/审计会以隐藏内部用户产生正常网关用量日志（不计入真实缓存率），但不影响普通用户余额、订阅与配额；未启用任何检测目标时不会发起探测。
+
 ## [v1.1.0](https://github.com/jinpanda11/sub2api/releases/tag/v1.1.0) — 2026-12-26
 
 ### 智能路由（持久化、选组与健康语义对齐 kiss-kedaya）

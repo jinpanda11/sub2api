@@ -114,6 +114,9 @@ func RegisterAdminRoutes(
 		// 定时测试计划
 		registerScheduledTestRoutes(admin, h)
 
+		// 智力状态（降智检测）
+		registerIntelligenceRoutes(admin, h)
+
 		// 渠道管理
 		registerChannelRoutes(admin, h)
 
