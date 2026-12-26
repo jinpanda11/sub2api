@@ -1,12 +1,16 @@
 <template>
-  <div v-if="runs.length" class="flex flex-wrap items-center gap-[3px]" role="img" :aria-label="ariaLabel">
+  <div v-if="runs.length" class="flex flex-wrap items-center gap-[3px]">
     <span
       v-for="run in runs"
       :key="run.id"
       class="probe-dot inline-block h-[5px] w-[5px] rounded-full"
       :class="dotClass(run)"
       :title="tooltip(run)"
+      aria-hidden="true"
     />
+    <ul class="sr-only" :aria-label="ariaLabel">
+      <li v-for="run in runs" :key="run.id">{{ tooltip(run) }}</li>
+    </ul>
   </div>
   <span v-else class="text-xs text-gray-400 dark:text-gray-500">{{ t('admin.intelligence.card.noRuns') }}</span>
 </template>
@@ -15,12 +19,13 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { IntelligenceProbePoint } from '@/api/admin/intelligence'
+import { formatIntelligenceTime } from '@/utils/intelligenceFormat'
 
 defineProps<{
   runs: IntelligenceProbePoint[]
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const ariaLabel = computed(() => t('admin.intelligence.card.probeTrend'))
 
@@ -39,15 +44,6 @@ function tooltip(run: IntelligenceProbePoint) {
 }
 
 function formatTime(value: string) {
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return '—'
-  return new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  }).format(d)
+  return formatIntelligenceTime(value, locale?.value)
 }
 </script>

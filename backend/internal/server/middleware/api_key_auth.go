@@ -171,6 +171,11 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// should fail the probe), but skip the user-level group allowlist and all
 		// billing/subscription gates below.
 		probeCredential := service.IsIntelligenceProbeCredential(apiKey, apiKeyString)
+		if probeCredential && (apiKey.Status != service.StatusAPIKeyActive || apiKey.ExpiresAt == nil || apiKey.IsExpired()) {
+			MarkIngressRejected(c, IngressRejectAPIKeyDisabled)
+			AbortWithError(c, 403, "API_KEY_EXPIRED", "API key 已过期或不可用")
+			return
+		}
 		if !smartRoutingActive {
 			if abortIfAPIKeyGroupUnavailable(c, apiKey) {
 				return

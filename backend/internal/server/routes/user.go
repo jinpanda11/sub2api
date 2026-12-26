@@ -168,6 +168,6 @@ func RegisterUserRoutes(
 		}
 
 		// 智力状态（所有登录用户只读；配置接口保留在管理端）
-		registerIntelligenceUserRoutes(authenticated, h)
+		registerIntelligenceUserRoutes(authenticated, h, panelRateLimiter)
 	}
 }

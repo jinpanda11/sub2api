@@ -3,34 +3,118 @@ package admin
 import (
 	"errors"
 	"io"
+	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
 // IntelligenceHandler serves the admin intelligence status endpoints.
 type IntelligenceHandler struct {
-	svc *service.IntelligenceService
+	svc          *service.IntelligenceService
+	frameOrigins []string
 }
 
-func NewIntelligenceHandler(svc *service.IntelligenceService) *IntelligenceHandler {
-	return &IntelligenceHandler{svc: svc}
+func NewIntelligenceHandler(svc *service.IntelligenceService, cfg *config.Config) *IntelligenceHandler {
+	return &IntelligenceHandler{svc: svc, frameOrigins: intelligenceFrameOrigins(cfg)}
+}
+
+func intelligenceFrameOrigins(cfg *config.Config) []string {
+	if cfg == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	origins := make([]string, 0, 1+len(cfg.CORS.AllowedOrigins))
+	add := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || raw == "*" || !strings.Contains(raw, "://") {
+			return
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" {
+			return
+		}
+		scheme := strings.ToLower(u.Scheme)
+		if scheme != "http" && scheme != "https" {
+			return
+		}
+		origin := scheme + "://" + strings.ToLower(u.Host)
+		if seen[origin] {
+			return
+		}
+		seen[origin] = true
+		origins = append(origins, origin)
+	}
+	add(cfg.Server.FrontendURL)
+	for _, origin := range cfg.CORS.AllowedOrigins {
+		add(origin)
+	}
+	return origins
 }
 
 type intelligenceRunRequest struct {
 	Kind string `json:"kind"`
 }
 
-// Status GET /admin/intelligence/status
+type intelligenceSettingsRequest struct {
+	AuditBaseURL string `json:"audit_base_url"`
+}
+
+func isAdminIntelligenceRequest(c *gin.Context) bool {
+	role, ok := middleware.GetUserRoleFromContext(c)
+	return ok && role == service.RoleAdmin
+}
+
+func currentIntelligenceUserID(c *gin.Context) int64 {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		return 0
+	}
+	return subject.UserID
+}
+
+// Status GET /intelligence/status
 func (h *IntelligenceHandler) Status(c *gin.Context) {
-	status, err := h.svc.GetStatus(c.Request.Context())
+	var (
+		status *service.IntelligenceStatusResponse
+		err    error
+	)
+	if isAdminIntelligenceRequest(c) {
+		status, err = h.svc.GetStatus(c.Request.Context())
+	} else {
+		status, err = h.svc.GetStatusForUser(c.Request.Context(), currentIntelligenceUserID(c))
+	}
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 	response.Success(c, status)
+}
+
+// Settings GET /admin/intelligence/settings
+func (h *IntelligenceHandler) Settings(c *gin.Context) {
+	response.Success(c, h.svc.GetSettings(c.Request.Context()))
+}
+
+// UpdateSettings PUT /admin/intelligence/settings
+func (h *IntelligenceHandler) UpdateSettings(c *gin.Context) {
+	var req intelligenceSettingsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "invalid request body")
+		return
+	}
+	settings, err := h.svc.UpdateSettings(c.Request.Context(), req.AuditBaseURL)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, settings)
 }
 
 // CreateTarget POST /admin/intelligence/targets
@@ -114,9 +198,17 @@ func (h *IntelligenceHandler) Runs(c *gin.Context) {
 			limit = parsed
 		}
 	}
-	runs, err := h.svc.ListTargetRuns(c.Request.Context(), targetID, c.Query("kind"), limit)
-	if err != nil {
-		response.ErrorFrom(c, err)
+	var (
+		runs   []service.IntelligenceProbeRunDetail
+		runErr error
+	)
+	if isAdminIntelligenceRequest(c) {
+		runs, runErr = h.svc.ListTargetRuns(c.Request.Context(), targetID, c.Query("kind"), limit)
+	} else {
+		runs, runErr = h.svc.ListTargetRunsForUser(c.Request.Context(), currentIntelligenceUserID(c), targetID, c.Query("kind"), limit)
+	}
+	if runErr != nil {
+		response.ErrorFrom(c, runErr)
 		return
 	}
 	response.Success(c, gin.H{"items": runs})
@@ -129,10 +221,67 @@ func (h *IntelligenceHandler) Artifact(c *gin.Context) {
 		response.BadRequest(c, "invalid artifact id")
 		return
 	}
-	artifact, err := h.svc.GetArtifact(c.Request.Context(), id)
+	var (
+		artifact    *service.IntelligenceProbeArtifact
+		artifactErr error
+	)
+	if isAdminIntelligenceRequest(c) {
+		artifact, artifactErr = h.svc.GetArtifact(c.Request.Context(), id)
+	} else {
+		artifact, artifactErr = h.svc.GetArtifactForUser(c.Request.Context(), currentIntelligenceUserID(c), id)
+	}
+	if artifactErr != nil {
+		response.ErrorFrom(c, artifactErr)
+		return
+	}
+	response.Success(c, artifact)
+}
+
+// RenderArtifact GET /intelligence/artifacts/:id/render?token=...
+// Serves the sandbox-wrapped model HTML on the same origin with its own strict
+// CSP so the iframe can execute inline animation scripts without inheriting
+// the admin SPA's script restrictions.
+func (h *IntelligenceHandler) RenderArtifact(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "invalid artifact id")
+		return
+	}
+	artifact, err := h.svc.ResolveArtifactRender(c.Request.Context(), id, c.Query("token"))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, artifact)
+	origins := append([]string(nil), h.frameOrigins...)
+	if h.svc != nil {
+		if siteURL := h.svc.SiteURL(c.Request.Context()); siteURL != "" {
+			runtimeOrigins := intelligenceFrameOrigins(&config.Config{Server: config.ServerConfig{FrontendURL: siteURL}})
+			seen := map[string]bool{}
+			for _, origin := range origins {
+				seen[origin] = true
+			}
+			for _, origin := range runtimeOrigins {
+				if !seen[origin] {
+					seen[origin] = true
+					origins = append(origins, origin)
+				}
+			}
+		}
+	}
+	frameAncestors := "'self'"
+	if len(origins) > 0 {
+		frameAncestors += " " + strings.Join(origins, " ")
+	}
+	c.Header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors "+frameAncestors+"; sandbox allow-scripts")
+	if len(origins) > 0 {
+		// CSP frame-ancestors controls the allowed parent origins; the legacy
+		// X-Frame-Options header cannot express a cross-origin allowlist.
+		c.Writer.Header().Del("X-Frame-Options")
+	} else {
+		c.Header("X-Frame-Options", "SAMEORIGIN")
+	}
+	c.Header("Referrer-Policy", "no-referrer")
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(artifact.HTML))
 }

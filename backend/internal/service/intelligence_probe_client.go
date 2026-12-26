@@ -105,6 +105,8 @@ func (c *IntelligenceProbeHTTPClient) RunProbe(
 			maxTokens = 2048
 		}
 		body["max_tokens"] = maxTokens
+	} else if maxTokens > 0 {
+		body["max_tokens"] = maxTokens
 	}
 	rawBody, err := json.Marshal(body)
 	if err != nil {
@@ -186,7 +188,11 @@ func (c *IntelligenceProbeHTTPClient) consumeSSE(
 ) IntelligenceProbeHTTPResult {
 	limited := &io.LimitedReader{R: body, N: maxResponseBytes + 1}
 	scanner := bufio.NewScanner(limited)
-	scanner.Buffer(make([]byte, 64<<10), 4<<20)
+	maxToken := int(maxResponseBytes + 1)
+	if maxToken < 64<<10 {
+		maxToken = 64 << 10
+	}
+	scanner.Buffer(make([]byte, 64<<10), maxToken)
 
 	var text strings.Builder
 	var raw strings.Builder
@@ -408,6 +414,11 @@ func intelligenceProbeTransportError(ctx context.Context, start time.Time, err e
 
 func intelligenceProbeStreamReadError(ctx context.Context, partial IntelligenceProbeHTTPResult, err error) IntelligenceProbeHTTPResult {
 	result := partial
+	if errors.Is(err, bufio.ErrTooLong) {
+		result.ErrorKind = "response_too_large"
+		result.ErrorMessage = "模型响应超过大小限制"
+		return result
+	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
 		result.ErrorKind = "timeout"
 		result.ErrorMessage = "探测请求超时"

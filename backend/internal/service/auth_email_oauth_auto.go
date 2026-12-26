@@ -133,8 +133,8 @@ func (s *AuthService) loginOrRegisterVerifiedEmailOAuth(
 		return nil, nil, err
 	}
 
-	if user.Username == "" && strings.TrimSpace(input.Username) != "" {
-		user.Username = strings.TrimSpace(input.Username)
+	if username := sanitizeReservedUsername(input.Username); user.Username == "" && username != "" {
+		user.Username = username
 		if err := s.userRepo.Update(ctx, user, UserUpdateFields{Username: true}); err != nil {
 			logger.LegacyPrintf("service.auth", "[Auth] Failed to update username after %s oauth login: %v", providerType, err)
 		}
@@ -185,7 +185,7 @@ func (s *AuthService) createEmailOAuthUser(ctx context.Context, email, username,
 	}
 	user := &User{
 		Email:        email,
-		Username:     strings.TrimSpace(username),
+		Username:     sanitizeReservedUsername(username),
 		PasswordHash: hashedPassword,
 		Role:         RoleUser,
 		Balance:      grantPlan.Balance,

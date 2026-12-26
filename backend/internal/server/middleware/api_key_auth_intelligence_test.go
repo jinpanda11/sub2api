@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -48,16 +49,40 @@ func TestIntelligenceProbeCredentialSkipsBillingGates(t *testing.T) {
 	}
 
 	cases := []struct {
-		name       string
-		probe      bool
-		rawKey     string
-		wantStatus int
+		name          string
+		probe         bool
+		rawKey        string
+		expiredAt     bool
+		expiredStatus bool
+		noExpires     bool
+		wantStatus    int
 	}{
 		{
 			name:       "internal probe credential bypasses balance and subscription gates",
 			probe:      true,
 			rawKey:     service.IntelligenceProbeKeyPrefix + "0123456789abcdef",
 			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "runtime expired probe credential is blocked",
+			probe:      true,
+			rawKey:     service.IntelligenceProbeKeyPrefix + "0123456789abcdef",
+			expiredAt:  true,
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:          "expired status probe credential is blocked",
+			probe:         true,
+			rawKey:        service.IntelligenceProbeKeyPrefix + "0123456789abcdef",
+			expiredStatus: true,
+			wantStatus:    http.StatusForbidden,
+		},
+		{
+			name:       "legacy probe credential without expires_at is blocked",
+			probe:      true,
+			rawKey:     service.IntelligenceProbeKeyPrefix + "0123456789abcdef",
+			noExpires:  true,
+			wantStatus: http.StatusForbidden,
 		},
 		{
 			name:       "ordinary zero-balance key is still blocked",
@@ -79,6 +104,18 @@ func TestIntelligenceProbeCredentialSkipsBillingGates(t *testing.T) {
 			if tc.probe {
 				key.User.Email = service.IntelligenceProbeUserEmail
 				key.User.Username = service.IntelligenceProbeUsername
+				expires := time.Now().Add(time.Hour)
+				key.ExpiresAt = &expires
+			}
+			if tc.noExpires {
+				key.ExpiresAt = nil
+			}
+			if tc.expiredAt {
+				expired := time.Now().Add(-time.Hour)
+				key.ExpiresAt = &expired
+			}
+			if tc.expiredStatus {
+				key.Status = service.StatusAPIKeyExpired
 			}
 			repo := &stubApiKeyRepo{getByKey: func(context.Context, string) (*service.APIKey, error) {
 				copyKey := *key

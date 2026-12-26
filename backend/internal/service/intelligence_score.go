@@ -142,7 +142,7 @@ func summarizeIntelligenceProbes(runs []IntelligenceProbeRun, dayStats Intellige
 		// normalize the remaining 85 points back to 100.
 		preScore = speedBase * 100 / (intelligenceScoreBaseWeight + intelligenceScoreTTFTWeight + intelligenceScoreDurationWeight + intelligenceScoreSlowestWeight)
 	}
-	score := roundOneDecimal(clampFloat(preScore, 0, 100) * summary.RecentRate)
+	score := roundOneDecimal(clampFloat(preScore, 0, 100) * summary.EffectiveRate)
 	summary.Score = &score
 
 	// Charts render oldest -> newest.

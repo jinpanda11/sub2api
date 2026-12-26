@@ -49,3 +49,60 @@ func TestIntelligenceAnimationSandboxDocumentInjectsStrictCSP(t *testing.T) {
 }
 
 const wrappedCSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none';"
+
+func TestIntelligenceAnimationSandboxDocumentIgnoresModelHeadInjection(t *testing.T) {
+	doc := intelligenceAnimationSandboxDocument(`<svg><script>const x = "<head><meta charset=x>";</script></svg>`)
+	require.True(t, strings.HasPrefix(doc, "<!DOCTYPE html>"))
+	require.Equal(t, 1, strings.Count(doc, "Content-Security-Policy"))
+	require.Less(t, strings.Index(doc, "Content-Security-Policy"), strings.Index(doc, "<script>"))
+}
+
+func TestSanitizeIntelligenceAnimationHTMLStaticSVGHasNoAnimation(t *testing.T) {
+	html, hasSVG, hasAnimation, ok := sanitizeIntelligenceAnimationHTML(`<svg xmlns="http://www.w3.org/2000/svg"><circle cx="10" cy="10" r="5"/></svg>`)
+	require.True(t, ok)
+	require.True(t, hasSVG)
+	require.False(t, hasAnimation)
+	require.Contains(t, html, "<svg")
+}
+
+func TestSanitizeIntelligenceAnimationHTMLKeepsLeadingStyle(t *testing.T) {
+	raw := `<style>@keyframes spin{to{transform:rotate(360deg)}} .wheel{animation:spin 2s linear infinite}</style><svg xmlns="http://www.w3.org/2000/svg"><circle class="wheel"/></svg>`
+	html, hasSVG, hasAnimation, ok := sanitizeIntelligenceAnimationHTML(raw)
+	require.True(t, ok)
+	require.True(t, hasSVG)
+	require.True(t, hasAnimation)
+	require.Contains(t, html, "@keyframes spin")
+	require.Contains(t, html, "<svg")
+}
+
+func TestIntelligenceAnimationPromptRequiresRealMotion(t *testing.T) {
+	require.Contains(t, intelligenceAnimationPrompt, "不能输出静止")
+	require.Contains(t, intelligenceAnimationPrompt, "animateTransform")
+	require.Contains(t, intelligenceAnimationPrompt, "@keyframes")
+}
+
+func TestSanitizeIntelligenceAnimationHTMLRejectsFalsePositives(t *testing.T) {
+	cases := []string{
+		`<style>@keyframes spin{}</style><svg><circle style="animation: none"/></svg>`,
+		`<style>@keyframes spin{}</style><svg><circle/></svg>`,
+		`<!-- <animate attributeName="x"/> --><svg><circle/></svg>`,
+		`<svg><!-- requestAnimationFrame(()=>{}) --><circle/></svg>`,
+	}
+	for _, raw := range cases {
+		_, hasSVG, hasAnimation, ok := sanitizeIntelligenceAnimationHTML(raw)
+		require.True(t, ok, raw)
+		require.True(t, hasSVG, raw)
+		require.False(t, hasAnimation, raw)
+	}
+
+	rawWAAPI := `<svg><script>document.querySelector('circle').animate([{transform:'rotate(0deg)'},{transform:'rotate(360deg)'}],{duration:1000,iterations:Infinity})</script></svg>`
+	_, hasSVG, hasAnimation, ok := sanitizeIntelligenceAnimationHTML(rawWAAPI)
+	require.True(t, ok)
+	require.True(t, hasSVG)
+	require.True(t, hasAnimation)
+}
+
+func TestFindIntelligenceHTMLStartIgnoresHeader(t *testing.T) {
+	raw := `<header>header</header><svg><circle/></svg>`
+	require.Equal(t, strings.Index(raw, "<svg>"), findIntelligenceHTMLStart(raw))
+}

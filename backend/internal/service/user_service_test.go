@@ -914,3 +914,14 @@ func TestGetProfile_HydratesAvatarFromRepository(t *testing.T) {
 	require.Equal(t, "https://cdn.example.com/profile.png", user.AvatarURL)
 	require.Equal(t, "remote_url", user.AvatarSource)
 }
+
+func TestUpdateProfileRejectsReservedUsername(t *testing.T) {
+	repo := &mockUserRepo{
+		getByIDUser: &User{ID: 13, Email: "user@example.com", Username: "normal"},
+	}
+	svc := NewUserService(repo, nil, nil, nil)
+	reserved := IntelligenceProbeUsername
+	_, err := svc.UpdateProfile(context.Background(), 13, UpdateProfileRequest{Username: &reserved})
+	require.ErrorIs(t, err, ErrUsernameReserved)
+	require.Zero(t, repo.updateCalls)
+}

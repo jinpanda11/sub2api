@@ -21,6 +21,7 @@ vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-i18n')>()),
   useI18n: () => ({
     t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key),
+    locale: { value: 'zh' },
   }),
 }))
 
@@ -169,6 +170,48 @@ describe('IntelligenceStatusCard', () => {
     expect(view.find('[data-testid="intelligence-view-runs"]').exists()).toBe(true)
   })
 
+  it('defaults to read-only when canManage is not provided', () => {
+    const view = mount(IntelligenceStatusCard, {
+      props: { item: fixture() },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon" />' },
+          AnimationPreview: { template: '<div class="animation-stub" />' },
+        },
+      },
+    })
+    expect(view.find('button[aria-label="admin.intelligence.form.edit"]').exists()).toBe(false)
+    expect(view.findAll('button').some((b) => b.text().includes('admin.intelligence.card.auditRun'))).toBe(false)
+  })
+
+  it('hides the audit run action when the target or audit is disabled', () => {
+    const disabledTarget = fixture()
+    disabledTarget.target.enabled = false
+    const disabledTargetView = mount(IntelligenceStatusCard, {
+      props: { item: disabledTarget, canManage: true },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon" />' },
+          AnimationPreview: { template: '<div class="animation-stub" />' },
+        },
+      },
+    })
+    expect(disabledTargetView.findAll('button').some((b) => b.text().includes('admin.intelligence.card.auditRun'))).toBe(false)
+
+    const disabledAudit = fixture()
+    disabledAudit.target.audit_enabled = false
+    const disabledAuditView = mount(IntelligenceStatusCard, {
+      props: { item: disabledAudit, canManage: true },
+      global: {
+        stubs: {
+          Icon: { template: '<span class="icon" />' },
+          AnimationPreview: { template: '<div class="animation-stub" />' },
+        },
+      },
+    })
+    expect(disabledAuditView.findAll('button').some((b) => b.text().includes('admin.intelligence.card.auditRun'))).toBe(false)
+  })
+
   it('shows request_error when five failures and pending audit state', async () => {
     const item = fixture()
     item.probe.state = 'request_error'
@@ -178,7 +221,7 @@ describe('IntelligenceStatusCard', () => {
       job: { ...item.audit!.job!, status: 'running', audit_id: '' },
     }
     const view = mount(IntelligenceStatusCard, {
-      props: { item },
+      props: { item, canManage: true },
       global: {
         stubs: {
           Icon: { template: '<span class="icon" />' },
@@ -209,6 +252,22 @@ describe('ProbeTrendStrip', () => {
     expect(dots[1].classes()).toContain('bg-emerald-500')
     expect(dots[0].attributes('title')).toContain('探测请求超时')
     expect(dots[1].attributes('title')).toContain('35.0s')
+  })
+
+  it('exposes an accessible per-run description instead of a generic image label', () => {
+    const runs = fixture().probe.runs
+    const view = mount(ProbeTrendStrip, {
+      props: { runs },
+      global: { plugins: [] },
+    })
+    expect(view.find('[role="img"]').exists()).toBe(false)
+    const items = view.findAll('ul.sr-only li')
+    expect(items).toHaveLength(3)
+    expect(items[0].text()).toContain('admin.intelligence.outcomes.error')
+    expect(items[0].text()).toContain('探测请求超时')
+    expect(items[1].text()).toContain('admin.intelligence.outcomes.pass')
+    expect(items[1].text()).toContain('35.0s')
+    expect(items[2].text()).toContain('4.0s')
   })
 })
 
@@ -271,6 +330,400 @@ describe('AnimationPreview', () => {
 
     await view.get('button').trigger('click')
     expect(view.find('.dialog-stub').exists()).toBe(true)
+  })
+
+  it('prefers the same-origin render URL over srcdoc', async () => {
+    mocks.artifact.mockResolvedValue({
+      id: 8,
+      run_id: 9,
+      target_id: 1,
+      html: '<!DOCTYPE html><html><body><svg></svg></body></html>',
+      render_url: '/api/v1/intelligence/artifacts/8/render?token=abc',
+      html_bytes: 60,
+      has_svg: true,
+      has_animation: true,
+      created_at: '2026-12-26T05:10:00Z',
+    })
+    const meta = {
+      id: 8,
+      run_id: 9,
+      created_at: '2026-12-26T05:10:00Z',
+      outcome: 'pass' as const,
+      has_svg: true,
+      has_animation: true,
+    }
+    const view = mount(AnimationPreview, {
+      props: { meta, model: 'gpt-6.3-astra' },
+      global: {
+        stubs: {
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div v-if="show" class="dialog-stub"><slot /></div>',
+          },
+        },
+      },
+    })
+    await flushPromises()
+    const iframe = view.get('iframe')
+    expect(iframe.attributes('src')).toBe('/api/v1/intelligence/artifacts/8/render?token=abc')
+    expect(iframe.attributes('srcdoc')).toBeUndefined()
+    expect(iframe.attributes('sandbox')).toBe('allow-scripts')
+    expect(iframe.attributes('referrerpolicy')).toBe('no-referrer')
+  })
+
+  it('refreshes the render token when opening the animation dialog', async () => {
+    const base = {
+      id: 8,
+      run_id: 9,
+      target_id: 1,
+      html: '<!DOCTYPE html><html><body><svg></svg></body></html>',
+      html_bytes: 60,
+      has_svg: true,
+      has_animation: true,
+      created_at: '2026-12-26T05:10:00Z',
+    }
+    mocks.artifact
+      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=old' })
+      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=new' })
+    const meta = {
+      id: 8,
+      run_id: 9,
+      created_at: '2026-12-26T05:10:00Z',
+      outcome: 'pass' as const,
+      has_svg: true,
+      has_animation: true,
+    }
+    const view = mount(AnimationPreview, {
+      props: { meta, model: 'gpt-6.3-astra' },
+      global: {
+        stubs: {
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div v-if="show" class="dialog-stub"><slot /></div>',
+          },
+        },
+      },
+    })
+    await flushPromises()
+    expect(view.get('iframe').attributes('src')).toBe('/api/v1/intelligence/artifacts/8/render?token=old')
+    await view.get('button').trigger('click')
+    await flushPromises()
+    expect(mocks.artifact).toHaveBeenCalledTimes(2)
+    expect(view.get('.dialog-stub iframe').attributes('src')).toBe('/api/v1/intelligence/artifacts/8/render?token=new')
+  })
+
+  it('refreshes an expired render token and falls back to srcdoc when refresh fails', async () => {
+    const base = {
+      id: 8,
+      run_id: 9,
+      target_id: 1,
+      html: '<!DOCTYPE html><html><body><svg></svg></body></html>',
+      html_bytes: 60,
+      has_svg: true,
+      has_animation: true,
+      created_at: '2026-12-26T05:10:00Z',
+    }
+    mocks.artifact
+      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=1.expired' })
+      .mockRejectedValueOnce(new Error('network'))
+    const meta = {
+      id: 8,
+      run_id: 9,
+      created_at: '2026-12-26T05:10:00Z',
+      outcome: 'pass' as const,
+      has_svg: true,
+      has_animation: true,
+    }
+    const view = mount(AnimationPreview, {
+      props: { meta, model: 'gpt-6.3-astra' },
+      global: {
+        stubs: {
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div v-if="show" class="dialog-stub"><slot /></div>',
+          },
+        },
+      },
+    })
+    await flushPromises()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    await flushPromises()
+    expect(mocks.artifact).toHaveBeenCalledTimes(2)
+    const iframe = view.get('iframe')
+    expect(iframe.attributes('src')).toBeUndefined()
+    expect(iframe.attributes('srcdoc')).toContain('<svg>')
+    view.unmount()
+  })
+
+  it('stops auto-refresh and falls back when server time is far ahead of the client clock', async () => {
+    const base = {
+      id: 8,
+      run_id: 9,
+      target_id: 1,
+      html: '<!DOCTYPE html><html><body><svg></svg></body></html>',
+      html_bytes: 60,
+      has_svg: true,
+      has_animation: true,
+      created_at: '2026-12-26T05:10:00Z',
+    }
+    mocks.artifact
+      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=1.first' })
+      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=2.second' })
+    const meta = {
+      id: 8,
+      run_id: 9,
+      created_at: '2026-12-26T05:10:00Z',
+      outcome: 'pass' as const,
+      has_svg: true,
+      has_animation: true,
+    }
+    const view = mount(AnimationPreview, {
+      props: { meta, model: 'gpt-6.3-astra' },
+      global: {
+        stubs: {
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div v-if="show" class="dialog-stub"><slot /></div>',
+          },
+        },
+      },
+    })
+    await flushPromises()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    await flushPromises()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    await flushPromises()
+    expect(mocks.artifact).toHaveBeenCalledTimes(2)
+    const iframe = view.get('iframe')
+    expect(iframe.attributes('src')).toBeUndefined()
+    expect(iframe.attributes('srcdoc')).toContain('<svg>')
+    view.unmount()
+  })
+
+  it('schedules a refresh at most every 15 minutes for a valid render token', async () => {
+    vi.useFakeTimers()
+    try {
+      const nowSec = Math.floor(Date.now() / 1000)
+      const base = {
+        id: 8,
+        run_id: 9,
+        target_id: 1,
+        html: '<!DOCTYPE html><html><body><svg></svg></body></html>',
+        html_bytes: 60,
+        has_svg: true,
+        has_animation: true,
+        created_at: '2026-12-26T05:10:00Z',
+      }
+      mocks.artifact
+        .mockResolvedValueOnce({ ...base, render_url: `/api/v1/intelligence/artifacts/8/render?token=${nowSec + 1800}.first` })
+        .mockResolvedValueOnce({ ...base, render_url: `/api/v1/intelligence/artifacts/8/render?token=${nowSec + 1800}.second` })
+      const meta = {
+        id: 8,
+        run_id: 9,
+        created_at: '2026-12-26T05:10:00Z',
+        outcome: 'pass' as const,
+        has_svg: true,
+        has_animation: true,
+      }
+      const view = mount(AnimationPreview, {
+        props: { meta, model: 'gpt-6.3-astra' },
+        global: {
+          stubs: {
+            BaseDialog: {
+              props: ['show', 'title'],
+              template: '<div v-if="show" class="dialog-stub"><slot /></div>',
+            },
+          },
+        },
+      })
+      await flushPromises()
+      expect(mocks.artifact).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(15 * 60 * 1000)
+      await flushPromises()
+      expect(mocks.artifact).toHaveBeenCalledTimes(2)
+      view.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('retries the artifact request when the render iframe errors', async () => {
+    const base = {
+      id: 8,
+      run_id: 9,
+      target_id: 1,
+      html: '<!DOCTYPE html><html><body><svg></svg></body></html>',
+      html_bytes: 60,
+      has_svg: true,
+      has_animation: true,
+      created_at: '2026-12-26T05:10:00Z',
+    }
+    mocks.artifact
+      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=old' })
+      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=new' })
+    const meta = {
+      id: 8,
+      run_id: 9,
+      created_at: '2026-12-26T05:10:00Z',
+      outcome: 'pass' as const,
+      has_svg: true,
+      has_animation: true,
+    }
+    const view = mount(AnimationPreview, {
+      props: { meta, model: 'gpt-6.3-astra' },
+      global: {
+        stubs: {
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div v-if="show" class="dialog-stub"><slot /></div>',
+          },
+        },
+      },
+    })
+    await flushPromises()
+    await view.get('iframe').trigger('error')
+    await flushPromises()
+    expect(mocks.artifact).toHaveBeenCalledTimes(2)
+    expect(view.get('iframe').attributes('src')).toBe('/api/v1/intelligence/artifacts/8/render?token=new')
+  })
+
+  it('exposes per-run speed data as accessible text', () => {
+    const item = fixture()
+    const view = mount(SpeedTrendSparkline, {
+      props: {
+        runs: item.probe.runs,
+        avgFirstTokenMs: item.probe.avg_first_token_ms,
+        p95DurationMs: item.probe.p95_duration_ms,
+      },
+    })
+    expect(view.get('svg').attributes('aria-hidden')).toBe('true')
+    expect(view.findAll('.sr-only li')).toHaveLength(3)
+  })
+
+  it('shows a retry action after a load failure without refetching on same meta id updates', async () => {
+    mocks.artifact.mockRejectedValueOnce(new Error('network'))
+    mocks.artifact.mockResolvedValueOnce({
+      id: 8,
+      run_id: 9,
+      target_id: 1,
+      html: '<!DOCTYPE html><html><body><svg></svg></body></html>',
+      html_bytes: 60,
+      has_svg: true,
+      has_animation: true,
+      created_at: '2026-12-26T05:10:00Z',
+    })
+    const meta = {
+      id: 8,
+      run_id: 9,
+      created_at: '2026-12-26T05:10:00Z',
+      outcome: 'pass' as const,
+      has_svg: true,
+      has_animation: true,
+    }
+    const view = mount(AnimationPreview, {
+      props: { meta, model: 'gpt-6.3-astra' },
+      global: {
+        stubs: {
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div v-if="show" class="dialog-stub"><slot /></div>',
+          },
+        },
+      },
+    })
+    await flushPromises()
+    expect(mocks.artifact).toHaveBeenCalledTimes(1)
+    expect(view.text()).toContain('admin.intelligence.card.animationLoadFailed')
+    const retryButton = view.get('[data-testid="animation-retry"]')
+
+    await view.setProps({ meta: { ...meta } })
+    await flushPromises()
+    expect(mocks.artifact).toHaveBeenCalledTimes(1)
+
+    await retryButton.trigger('click')
+    await flushPromises()
+    expect(mocks.artifact).toHaveBeenCalledTimes(2)
+    expect(mocks.artifact).toHaveBeenLastCalledWith(8)
+    expect(view.find('[data-testid="animation-retry"]').exists()).toBe(false)
+    expect(view.get('iframe').attributes('srcdoc')).toContain('<svg>')
+  })
+
+  it('shows a newer animation failure even when an older artifact is still displayed', async () => {
+    const meta = {
+      id: 8,
+      run_id: 9,
+      created_at: '2026-12-26T05:00:00Z',
+      outcome: 'pass' as const,
+      has_svg: true,
+      has_animation: true,
+    }
+    const view = mount(AnimationPreview, {
+      props: {
+        meta,
+        model: 'gpt-6.3-astra',
+        lastRun: {
+          id: 10,
+          outcome: 'error',
+          error_kind: 'timeout',
+          error_message: '最新动画请求超时',
+          first_token_ms: null,
+          duration_ms: 240000,
+          created_at: '2026-12-26T05:10:00Z',
+        },
+      },
+      global: {
+        stubs: {
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div v-if="show" class="dialog-stub"><slot /></div>',
+          },
+        },
+      },
+    })
+    await flushPromises()
+    expect(view.find('iframe').exists()).toBe(true)
+    const failure = view.get('[data-testid="animation-latest-failure"]')
+    expect(failure.text()).toContain('admin.intelligence.card.animationFailed')
+    expect(failure.text()).toContain('最新动画请求超时')
+
+    await view.get('button').trigger('click')
+    expect(view.get('[data-testid="animation-dialog-latest-failure"]').text()).toContain('最新动画请求超时')
+  })
+
+  it('does not show the stale failure banner when the failure predates the current artifact', async () => {
+    const meta = {
+      id: 8,
+      run_id: 9,
+      created_at: '2026-12-26T05:10:00Z',
+      outcome: 'pass' as const,
+      has_svg: true,
+      has_animation: true,
+    }
+    const view = mount(AnimationPreview, {
+      props: {
+        meta,
+        model: 'gpt-6.3-astra',
+        lastRun: {
+          id: 10,
+          outcome: 'error',
+          error_kind: 'timeout',
+          error_message: '旧动画请求超时',
+          first_token_ms: null,
+          duration_ms: 240000,
+          created_at: '2026-12-26T05:00:00Z',
+        },
+      },
+      global: {
+        stubs: {
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div v-if="show" class="dialog-stub"><slot /></div>',
+          },
+        },
+      },
+    })
+    await flushPromises()
+    expect(view.find('[data-testid="animation-latest-failure"]').exists()).toBe(false)
   })
 
   it('renders placeholder without a meta record', () => {

@@ -42,6 +42,7 @@ var (
 		"IDENTITY_UNBIND_LAST_METHOD",
 		"bind another sign-in method before unbinding this provider",
 	)
+	ErrUsernameReserved = infraerrors.BadRequest("USERNAME_RESERVED", "username is reserved")
 )
 
 const (
@@ -507,6 +508,9 @@ func (s *UserService) updateProfile(ctx context.Context, userID int64, req Updat
 
 	// 更新字段
 	if req.Email != nil {
+		if isReservedEmail(*req.Email) {
+			return nil, oldConcurrency, ErrEmailReserved
+		}
 		// 检查新邮箱是否已被使用
 		exists, err := s.userRepo.ExistsByEmail(ctx, *req.Email)
 		if err != nil {
@@ -520,6 +524,9 @@ func (s *UserService) updateProfile(ctx context.Context, userID int64, req Updat
 	}
 
 	if req.Username != nil {
+		if isReservedUsername(*req.Username) {
+			return nil, oldConcurrency, ErrUsernameReserved
+		}
 		user.Username = *req.Username
 		fields.Username = true
 	}

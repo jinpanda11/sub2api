@@ -55,6 +55,7 @@ vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-i18n')>()),
   useI18n: () => ({
     t: (key: string) => key,
+    locale: { value: 'zh' },
   }),
 }))
 
@@ -225,6 +226,7 @@ describe('IntelligenceStatusView', () => {
     expect(view.text()).toContain('admin.intelligence.title')
     expect(view.text()).toContain('admin.intelligence.rules.howTitle')
     expect(view.text()).toContain('admin.intelligence.rules.animationTitle')
+    expect(view.text()).toContain('admin.intelligence.chanshuiService')
     const card = view.get('[data-testid="intelligence-card-1"]')
     expect(card.text()).toContain('Codex - 0.08【不降 | 混】')
     expect(card.text()).toContain('gpt-6.3-astra')
@@ -294,12 +296,40 @@ describe('IntelligenceStatusView', () => {
     expect(errorView.text()).toContain('boom')
   })
 
+  it('hides empty internal service URLs in the header', async () => {
+    mocks.status.mockResolvedValue(statusFixture({ chanshui_base_url: '', gateway_configured: true }))
+    const view = mountView()
+    await flushPromises()
+    expect(view.text()).not.toContain('admin.intelligence.chanshuiService')
+    expect(view.text()).not.toContain('admin.intelligence.gatewayNotConfigured')
+  })
+
+  it('queues a refresh requested while a load is already in flight', async () => {
+    let resolveFirst!: (value: IntelligenceStatusResponse) => void
+    mocks.status.mockImplementationOnce(() => new Promise<IntelligenceStatusResponse>((resolve) => {
+      resolveFirst = resolve
+    }))
+    mocks.status.mockResolvedValueOnce(statusFixture())
+    const view = mountView()
+    await Promise.resolve()
+    expect(mocks.status).toHaveBeenCalledTimes(1)
+
+    const refreshButton = view.get('[data-testid="intelligence-refresh-button"]')
+    await refreshButton.trigger('click')
+    expect(mocks.status).toHaveBeenCalledTimes(1)
+    resolveFirst(statusFixture())
+    await flushPromises()
+    expect(mocks.status).toHaveBeenCalledTimes(2)
+  })
+
   it('shows read-only intelligence to non-admin users and lets them inspect questions and answers', async () => {
     mocks.authState.isAdmin = false
     const view = mountView()
     await flushPromises()
 
     expect(view.find('[data-testid="intelligence-settings-button"]').exists()).toBe(false)
+    expect(view.text()).not.toContain('admin.intelligence.chanshuiService')
+    expect(view.text()).not.toContain('admin.intelligence.gatewayNotConfigured')
     const card = view.get('[data-testid="intelligence-card-1"]')
     expect(card.find('button[aria-label="admin.intelligence.form.edit"]').exists()).toBe(false)
     expect(card.findAll('button').some((b) => b.text().includes('admin.intelligence.card.auditRun'))).toBe(false)
@@ -310,5 +340,14 @@ describe('IntelligenceStatusView', () => {
     expect(mocks.runs).toHaveBeenCalledWith(1, 'reasoning', 50)
     expect(view.get('.base-dialog').text()).toContain('小明有 3 个盒子')
     expect(view.get('.base-dialog').text()).toContain('17')
+  })
+
+  it('hides gateway warnings from non-admin users even when the gateway is not configured', async () => {
+    mocks.authState.isAdmin = false
+    mocks.status.mockResolvedValue(statusFixture({ gateway_configured: false, chanshui_base_url: 'https://chanshui.cc' }))
+    const view = mountView()
+    await flushPromises()
+    expect(view.text()).not.toContain('admin.intelligence.chanshuiService')
+    expect(view.text()).not.toContain('admin.intelligence.gatewayNotConfigured')
   })
 })

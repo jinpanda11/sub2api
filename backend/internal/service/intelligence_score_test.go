@@ -127,3 +127,13 @@ func TestSummarizeEmptyRuns(t *testing.T) {
 	require.Nil(t, summary.Score)
 	require.Empty(t, summary.Runs)
 }
+
+func TestIntelligenceScoreUsesEffectiveRate(t *testing.T) {
+	now := time.Date(2026, 12, 26, 4, 0, 0, 0, time.UTC)
+	allPass := summarizeIntelligenceProbes(makeRuns(50, 50, 12000, 3000), IntelligenceProbeDayStats{Total: 50, Passed: 50}, nil, now)
+	lowDay := summarizeIntelligenceProbes(makeRuns(50, 50, 12000, 3000), IntelligenceProbeDayStats{Total: 50, Passed: 25}, nil, now)
+	require.NotNil(t, allPass.Score)
+	require.NotNil(t, lowDay.Score)
+	require.InDelta(t, 0.5, lowDay.EffectiveRate, 1e-9)
+	require.InDelta(t, *allPass.Score*0.5, *lowDay.Score, 0.11)
+}

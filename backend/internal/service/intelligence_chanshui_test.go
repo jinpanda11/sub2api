@@ -187,3 +187,25 @@ func TestBuildIntelligenceAuditResultDecisions(t *testing.T) {
 		require.Equal(t, IntelligenceFingerprintUnknown, result.FingerprintState)
 	})
 }
+
+func TestChanshuiErrorParsesNestedErrorMessage(t *testing.T) {
+	err := chanshuiErrorFromResponse(http.StatusTooManyRequests, "", []byte(`{"error":{"message":"公共检测每分钟 1 次","type":"rate_limit"}}`))
+	var httpErr *chanshuiHTTPError
+	require.ErrorAs(t, err, &httpErr)
+	require.Equal(t, "公共检测每分钟 1 次", httpErr.Message)
+	require.Equal(t, http.StatusTooManyRequests, httpErr.Status)
+}
+
+func TestNormalizeIntelligenceModelStripsDateSuffix(t *testing.T) {
+	require.Equal(t, normalizeIntelligenceModel("claude-3-5-sonnet"), normalizeIntelligenceModel("claude-3-5-sonnet-20241022"))
+	require.Equal(t, normalizeIntelligenceModel("gpt-4o"), normalizeIntelligenceModel("gpt-4o-2024-08-06"))
+	require.Equal(t, normalizeIntelligenceModel("claude-opus-4-6"), normalizeIntelligenceModel("anthropic/claude-opus-4.6"))
+	require.Equal(t, "gpt-6.3-astra", normalizeIntelligenceModel("gpt-6.3-astra"))
+}
+
+func TestChanshuiAuditPollPendingIncludesSubmitting(t *testing.T) {
+	require.True(t, chanshuiAuditPollPending(IntelligenceAuditStatusSubmitting))
+	require.True(t, chanshuiAuditPollPending(IntelligenceAuditStatusQueued))
+	require.True(t, chanshuiAuditPollPending(IntelligenceAuditStatusRunning))
+	require.False(t, chanshuiAuditPollPending(IntelligenceAuditStatusDone))
+}

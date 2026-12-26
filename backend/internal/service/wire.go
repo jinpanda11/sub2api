@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -694,6 +695,8 @@ func ProvideIntelligenceService(
 	userRepo UserRepository,
 	apiKeyRepo APIKeyRepository,
 	groupRepo GroupRepository,
+	userSubRepo UserSubscriptionRepository,
+	apiKeyService *APIKeyService,
 	settingService *SettingService,
 	cfg *config.Config,
 ) *IntelligenceService {
@@ -702,7 +705,18 @@ func ProvideIntelligenceService(
 		port = cfg.Server.Port
 	}
 	probeBaseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
-	return NewIntelligenceService(repo, userRepo, apiKeyRepo, groupRepo, settingService, probeBaseURL)
+	svc := NewIntelligenceService(repo, userRepo, apiKeyRepo, groupRepo, settingService, probeBaseURL)
+	svc.SetUserSubscriptionRepo(userSubRepo)
+	svc.SetAPIKeyCacheInvalidator(apiKeyService)
+	if cfg != nil {
+		svc.SetRenderSecret(cfg.JWT.Secret)
+		origins := append([]string(nil), cfg.CORS.AllowedOrigins...)
+		if strings.TrimSpace(cfg.Server.FrontendURL) != "" {
+			origins = append(origins, cfg.Server.FrontendURL)
+		}
+		svc.SetAllowedAuditOrigins(origins)
+	}
+	return svc
 }
 
 // ProvideIntelligenceRunnerService creates and starts the intelligence runner.

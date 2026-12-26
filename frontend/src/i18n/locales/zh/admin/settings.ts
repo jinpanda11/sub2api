@@ -222,7 +222,7 @@ export default {
         passwordResetHint: '允许用户通过邮箱重置密码',
         frontendUrl: '站点地址（公网访问地址）',
         frontendUrlPlaceholder: 'https://example.com',
-        frontendUrlHint: '用于邮件中的密码重置链接，以及智力状态标准审计等后台任务访问本站的入口，需填写公网 HTTPS 地址，例如 https://example.com',
+        frontendUrlHint: '用于邮件中的密码重置等站内链接，需填写公网 HTTPS 地址，例如 https://example.com；智力状态标准审计的回调地址在“智力状态 → 检测配置”中单独设置。',
         totp: '双因素认证 (2FA)',
         totpHint: '允许用户使用 Google Authenticator 等应用进行二次验证',
         totpKeyNotConfigured:

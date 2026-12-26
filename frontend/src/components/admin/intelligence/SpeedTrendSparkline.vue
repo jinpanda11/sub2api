@@ -1,7 +1,7 @@
 <template>
   <div>
     <div v-if="hasSpeedRuns" class="intel-speed-chart">
-      <svg :viewBox="`0 0 ${width} ${height}`" class="h-14 w-full overflow-visible" role="img" :aria-label="t('admin.intelligence.card.speedTrend')">
+      <svg :viewBox="`0 0 ${width} ${height}`" class="h-14 w-full overflow-visible" aria-hidden="true">
         <line :x1="0" :y1="height - pad" :x2="width" :y2="height - pad" class="stroke-gray-200 dark:stroke-dark-600" stroke-width="1" />
         <polyline
           v-for="(segment, idx) in segments"
@@ -25,6 +25,9 @@
           </circle>
         </template>
       </svg>
+      <ul class="sr-only" :aria-label="t('admin.intelligence.card.speedTrend')">
+        <li v-for="point in points" :key="point.index">{{ point.tooltip }}</li>
+      </ul>
     </div>
     <span v-else class="text-xs text-gray-400 dark:text-gray-500">{{ t('admin.intelligence.card.noSpeedData') }}</span>
     <div v-if="hasSpeedRuns" class="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-gray-500 dark:text-gray-400">
@@ -39,6 +42,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { IntelligenceProbePoint } from '@/api/admin/intelligence'
+import { formatIntelligenceTime } from '@/utils/intelligenceFormat'
 
 const props = defineProps<{
   runs: IntelligenceProbePoint[]
@@ -46,7 +50,7 @@ const props = defineProps<{
   p95DurationMs: number
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const width = 220
 const height = 56
@@ -116,15 +120,6 @@ function secondsLabel(ms: number) {
 }
 
 function formatTime(value: string) {
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return '—'
-  return new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  }).format(d)
+  return formatIntelligenceTime(value, locale?.value)
 }
 </script>

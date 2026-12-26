@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -52,8 +53,10 @@ func TestIntelligenceProbeHTTPClientMessagesSSE(t *testing.T) {
 
 func TestIntelligenceProbeHTTPClientChatSSE(t *testing.T) {
 	var path string
+	var captured map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path = r.URL.Path
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&captured))
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"17\"},\"finish_reason\":null}]}\n\n")
@@ -63,9 +66,10 @@ func TestIntelligenceProbeHTTPClientChatSSE(t *testing.T) {
 	defer srv.Close()
 
 	client := NewIntelligenceProbeHTTPClient(srv.URL)
-	result := client.RunProbe(context.Background(), "key", "gpt-6.3-astra", "openai", "题目", 5*time.Second, 0, intelligenceProbeMaxReasoningResponseBytes)
+	result := client.RunProbe(context.Background(), "key", "gpt-6.3-astra", "openai", "题目", 5*time.Second, 2048, intelligenceProbeMaxReasoningResponseBytes)
 	require.False(t, result.failed(), "error=%s %s", result.ErrorKind, result.ErrorMessage)
 	require.Equal(t, "/v1/chat/completions", path)
+	require.Equal(t, float64(2048), captured["max_tokens"])
 	require.Equal(t, "17", result.Text)
 	require.NotNil(t, result.FirstTokenMs)
 }
@@ -156,4 +160,10 @@ func TestIntelligenceProbeHTTPClientResponseSizeLimit(t *testing.T) {
 	defer srv.Close()
 	result := NewIntelligenceProbeHTTPClient(srv.URL).RunProbe(context.Background(), "key", "gpt-6.3-astra", "openai", "题目", 5*time.Second, 0, 512)
 	require.Equal(t, "response_too_large", result.ErrorKind)
+}
+
+func TestIntelligenceProbeStreamReadErrorTooLong(t *testing.T) {
+	result := intelligenceProbeStreamReadError(context.Background(), IntelligenceProbeHTTPResult{}, bufio.ErrTooLong)
+	require.Equal(t, "response_too_large", result.ErrorKind)
+	require.Contains(t, result.ErrorMessage, "大小限制")
 }

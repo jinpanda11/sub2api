@@ -115,7 +115,7 @@ func RegisterAdminRoutes(
 		registerScheduledTestRoutes(admin, h)
 
 		// 智力状态（降智检测）
-		registerIntelligenceRoutes(admin, h)
+		registerIntelligenceRoutes(admin, h, stepUpAuth)
 
 		// 渠道管理
 		registerChannelRoutes(admin, h)
