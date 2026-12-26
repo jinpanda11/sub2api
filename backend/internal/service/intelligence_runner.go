@@ -1,0 +1,260 @@
+package service
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/google/uuid"
+)
+
+const (
+	intelligenceRunnerLockKey      = "intelligence:runner"
+	intelligenceRunnerLockTTL      = 12 * time.Minute
+	intelligenceRunnerTickInterval = 20 * time.Second
+	intelligenceRunnerWorkers      = 8
+	intelligenceRunnerProbeBatch   = 16
+	intelligenceRunnerAnimBatch    = 2
+	intelligenceRunnerPollBatch    = 20
+	intelligenceAuditSubmitGap     = 60 * time.Second
+	intelligenceRetention          = 30 * 24 * time.Hour
+	intelligencePruneInterval      = 24 * time.Hour
+)
+
+// IntelligenceRunnerService periodically executes lightweight probes, polls
+// chanshui audits and submits throttled audit jobs.
+type IntelligenceRunnerService struct {
+	svc        *IntelligenceService
+	lockCache  LeaderLockCache
+	db         *sql.DB
+	instanceID string
+
+	startOnce sync.Once
+	stopOnce  sync.Once
+	stopCh    chan struct{}
+	doneCh    chan struct{}
+
+	mu                 sync.Mutex
+	lastAuditSubmitAt  time.Time
+	auditCooldownUntil time.Time
+	lastPruneAt        time.Time
+	now                func() time.Time
+}
+
+func NewIntelligenceRunnerService(svc *IntelligenceService) *IntelligenceRunnerService {
+	return &IntelligenceRunnerService{
+		svc:        svc,
+		instanceID: uuid.NewString(),
+		stopCh:     make(chan struct{}),
+		doneCh:     make(chan struct{}),
+		now:        time.Now,
+	}
+}
+
+func (r *IntelligenceRunnerService) SetLeaderLock(lockCache LeaderLockCache, db *sql.DB) {
+	if r == nil {
+		return
+	}
+	r.lockCache = lockCache
+	r.db = db
+}
+
+func (r *IntelligenceRunnerService) clock() time.Time {
+	if r != nil && r.now != nil {
+		return r.now()
+	}
+	return time.Now()
+}
+
+func (r *IntelligenceRunnerService) Start() {
+	if r == nil || r.svc == nil {
+		return
+	}
+	r.startOnce.Do(func() {
+		go r.loop()
+		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] started (tick=%s)", intelligenceRunnerTickInterval)
+	})
+}
+
+func (r *IntelligenceRunnerService) Stop() {
+	if r == nil {
+		return
+	}
+	r.stopOnce.Do(func() {
+		close(r.stopCh)
+		select {
+		case <-r.doneCh:
+		case <-time.After(5 * time.Second):
+			logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] stop timed out")
+		}
+	})
+}
+
+func (r *IntelligenceRunnerService) loop() {
+	defer close(r.doneCh)
+	ticker := time.NewTicker(intelligenceRunnerTickInterval)
+	defer ticker.Stop()
+	r.runCycle()
+	for {
+		select {
+		case <-r.stopCh:
+			return
+		case <-ticker.C:
+			r.runCycle()
+		}
+	}
+}
+
+func (r *IntelligenceRunnerService) runCycle() {
+	lockCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	release, ok := tryAcquireSingletonLeaderLock(lockCtx, r.lockCache, r.db, intelligenceRunnerLockKey, r.instanceID, intelligenceRunnerLockTTL)
+	cancel()
+	if !ok {
+		return
+	}
+	defer release()
+
+	ctx, cancel := context.WithTimeout(context.Background(), intelligenceRunnerLockTTL-2*time.Minute)
+	defer cancel()
+	r.RunOnce(ctx)
+}
+
+// RunOnce executes one scheduling cycle. It is exported for tests.
+func (r *IntelligenceRunnerService) RunOnce(ctx context.Context) {
+	if r == nil || r.svc == nil {
+		return
+	}
+	r.pollActiveAudits(ctx)
+	r.submitDueAudit(ctx)
+	r.runDueProbes(ctx)
+	r.runDueAnimations(ctx)
+	r.maybePrune(ctx)
+}
+
+func (r *IntelligenceRunnerService) pollActiveAudits(ctx context.Context) {
+	jobs, err := r.svc.repo.ListActiveIntelligenceAuditJobs(ctx)
+	if err != nil {
+		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] list active audits error: %v", err)
+		return
+	}
+	if len(jobs) == 0 {
+		return
+	}
+	if len(jobs) > intelligenceRunnerPollBatch {
+		jobs = jobs[:intelligenceRunnerPollBatch]
+	}
+	runWithWorkers(jobs, intelligenceRunnerWorkers, func(job IntelligenceAuditJob) {
+		if err := r.svc.PollAuditJob(ctx, job); err != nil {
+			logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] poll audit job=%d error: %v", job.ID, err)
+		}
+	})
+}
+
+func (r *IntelligenceRunnerService) submitDueAudit(ctx context.Context) {
+	now := r.clock()
+	r.mu.Lock()
+	if now.Before(r.auditCooldownUntil) || (!r.lastAuditSubmitAt.IsZero() && now.Sub(r.lastAuditSubmitAt) < intelligenceAuditSubmitGap) {
+		r.mu.Unlock()
+		return
+	}
+	r.mu.Unlock()
+
+	targets, err := r.svc.repo.ListDueIntelligenceAuditTargets(ctx, now, 10)
+	if err != nil {
+		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] list due audits error: %v", err)
+		return
+	}
+	if len(targets) == 0 {
+		return
+	}
+	target := targets[0]
+
+	r.mu.Lock()
+	// Re-check after listing; the gate is global across all targets because
+	// chanshui limits POST /api/v1/audits to one per client IP per 60s.
+	r.lastAuditSubmitAt = r.clock()
+	r.mu.Unlock()
+
+	_, cooldown, err := r.svc.SubmitAudit(ctx, target)
+	if err != nil {
+		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] submit audit target=%d error: %v", target.ID, err)
+	}
+	if cooldown > 0 {
+		r.mu.Lock()
+		r.auditCooldownUntil = r.clock().Add(cooldown)
+		r.mu.Unlock()
+	}
+}
+
+func (r *IntelligenceRunnerService) runDueProbes(ctx context.Context) {
+	targets, err := r.svc.repo.ListDueIntelligenceProbeTargets(ctx, r.clock(), intelligenceRunnerProbeBatch)
+	if err != nil {
+		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] list due probes error: %v", err)
+		return
+	}
+	if len(targets) == 0 {
+		return
+	}
+	runWithWorkers(targets, intelligenceRunnerWorkers, func(target IntelligenceProbeTarget) {
+		r.svc.RunLightProbe(ctx, target)
+	})
+}
+
+func (r *IntelligenceRunnerService) runDueAnimations(ctx context.Context) {
+	targets, err := r.svc.repo.ListDueIntelligenceAnimationTargets(ctx, r.clock(), intelligenceRunnerAnimBatch)
+	if err != nil {
+		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] list due animations error: %v", err)
+		return
+	}
+	if len(targets) == 0 {
+		return
+	}
+	runWithWorkers(targets, 2, func(target IntelligenceProbeTarget) {
+		r.svc.RunAnimationProbe(ctx, target)
+	})
+}
+
+func (r *IntelligenceRunnerService) maybePrune(ctx context.Context) {
+	now := r.clock()
+	r.mu.Lock()
+	if !r.lastPruneAt.IsZero() && now.Sub(r.lastPruneAt) < intelligencePruneInterval {
+		r.mu.Unlock()
+		return
+	}
+	r.lastPruneAt = now
+	r.mu.Unlock()
+	if err := r.svc.repo.PruneIntelligenceData(context.WithoutCancel(ctx), now.Add(-intelligenceRetention)); err != nil && !errors.Is(err, context.Canceled) {
+		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] prune error: %v", err)
+	}
+}
+
+func runWithWorkers[T any](items []T, workers int, fn func(T)) {
+	if len(items) == 0 {
+		return
+	}
+	if workers <= 0 {
+		workers = 1
+	}
+	if workers > len(items) {
+		workers = len(items)
+	}
+	jobs := make(chan T)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for item := range jobs {
+				fn(item)
+			}
+		}()
+	}
+	for _, item := range items {
+		jobs <- item
+	}
+	close(jobs)
+	wg.Wait()
+}

@@ -544,6 +544,9 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 	}
 
 	q := r.client.User.Query()
+	// The intelligence probe owner is an internal system account and must not
+	// appear in admin user listings or searches.
+	q = q.Where(dbuser.EmailNEQ(service.IntelligenceProbeUserEmail))
 
 	if filters.Status != "" {
 		q = q.Where(dbuser.StatusEQ(filters.Status))

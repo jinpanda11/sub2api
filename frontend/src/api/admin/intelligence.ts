@@ -1,0 +1,189 @@
+import { apiClient } from '../client'
+
+export type IntelligenceProbeOutcome = 'pass' | 'wrong' | 'error'
+export type IntelligenceProbeState = 'observing' | 'stable' | 'fluctuating' | 'risky' | 'request_error'
+
+export interface IntelligenceProbePoint {
+  id: number
+  outcome: IntelligenceProbeOutcome
+  error_kind?: string
+  error_message?: string
+  first_token_ms: number | null
+  duration_ms: number
+  created_at: string
+}
+
+export interface IntelligenceProbeSummary {
+  total: number
+  passed: number
+  recent_rate: number
+  day_total: number
+  day_passed: number
+  day_rate: number
+  effective_rate: number
+  state: IntelligenceProbeState
+  score: number | null
+  avg_first_token_ms: number
+  p95_duration_ms: number
+  slowest_avg_ms: number
+  cache_rate_24h: number | null
+  cache_requests_24h: number
+  runs: IntelligenceProbePoint[]
+}
+
+export interface IntelligenceProbeTarget {
+  id: number
+  group_id: number
+  group_name: string
+  group_platform: string
+  model: string
+  enabled: boolean
+  interval_seconds: number
+  animation_enabled: boolean
+  animation_interval_seconds: number
+  audit_enabled: boolean
+  audit_interval_seconds: number
+  audit_sections: string[]
+  audit_protocol: string
+  audit_timeout_seconds: number
+  baseline_iq_score: number | null
+  last_probe_at: string | null
+  last_animation_at: string | null
+  last_audit_at: string | null
+  next_probe_at?: string
+  next_animation_at?: string
+  next_audit_at?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface IntelligenceArtifactMeta {
+  id: number
+  run_id: number
+  created_at: string
+  outcome: IntelligenceProbeOutcome
+  has_svg: boolean
+  has_animation: boolean
+}
+
+export interface IntelligenceAuditProbe {
+  id: string
+  name: string
+  status: string
+  ms?: number
+  error?: string
+}
+
+export interface IntelligenceAuditResult {
+  id: number
+  target_id: number
+  group_id: number
+  model: string
+  audit_id: string
+  status: string
+  iq_score: number | null
+  iq_complete: boolean
+  fingerprint_top_model: string
+  fingerprint_state: 'unknown' | 'match' | 'mismatch' | 'inconclusive'
+  fingerprint_prob: number | null
+  total_score: number | null
+  integrity_score: number | null
+  integrity_coverage: number | null
+  scoring_version: string
+  decision_status: string
+  decision_reason: string
+  error_message: string
+  probes: IntelligenceAuditProbe[]
+  created_at: string
+}
+
+export interface IntelligenceAuditJob {
+  id: number
+  target_id: number
+  group_id: number
+  model: string
+  service_url: string
+  audit_id: string
+  poll_url: string
+  status: string
+  error_message: string
+  expires_at: number
+  created_at: string
+  updated_at: string
+  completed_at?: string | null
+}
+
+export interface IntelligenceAuditSnapshot {
+  baseline_iq_score: number | null
+  latest: IntelligenceAuditResult | null
+  job: IntelligenceAuditJob | null
+}
+
+export interface IntelligenceStatusItem {
+  target: IntelligenceProbeTarget
+  probe: IntelligenceProbeSummary
+  animation: IntelligenceArtifactMeta | null
+  audit: IntelligenceAuditSnapshot | null
+}
+
+export interface IntelligenceStatusResponse {
+  updated_at: string
+  chanshui_base_url: string
+  gateway_base_url: string
+  gateway_configured: boolean
+  items: IntelligenceStatusItem[]
+}
+
+export interface IntelligenceTargetInput {
+  group_id?: number
+  model?: string
+  enabled?: boolean
+  interval_seconds?: number
+  animation_enabled?: boolean
+  animation_interval_seconds?: number
+  audit_enabled?: boolean
+  audit_interval_seconds?: number
+  audit_sections?: string[]
+  audit_protocol?: string
+  audit_timeout_seconds?: number
+  baseline_iq_score?: number | null
+  clear_baseline?: boolean
+}
+
+export interface IntelligenceArtifact {
+  id: number
+  run_id: number
+  target_id: number
+  html: string
+  html_bytes: number
+  has_svg: boolean
+  has_animation: boolean
+  created_at: string
+}
+
+export const intelligenceAPI = {
+  async status(): Promise<IntelligenceStatusResponse> {
+    const { data } = await apiClient.get<IntelligenceStatusResponse>('/admin/intelligence/status')
+    return data
+  },
+  async createTarget(payload: IntelligenceTargetInput): Promise<IntelligenceProbeTarget> {
+    const { data } = await apiClient.post<IntelligenceProbeTarget>('/admin/intelligence/targets', payload)
+    return data
+  },
+  async updateTarget(id: number, payload: IntelligenceTargetInput): Promise<IntelligenceProbeTarget> {
+    const { data } = await apiClient.put<IntelligenceProbeTarget>(`/admin/intelligence/targets/${id}`, payload)
+    return data
+  },
+  async deleteTarget(id: number): Promise<void> {
+    await apiClient.delete(`/admin/intelligence/targets/${id}`)
+  },
+  async runTarget(id: number, kind: 'probe' | 'animation' | 'audit'): Promise<void> {
+    await apiClient.post(`/admin/intelligence/targets/${id}/run`, { kind })
+  },
+  async artifact(id: number): Promise<IntelligenceArtifact> {
+    const { data } = await apiClient.get<IntelligenceArtifact>(`/admin/intelligence/artifacts/${id}`)
+    return data
+  }
+}
+
+export default intelligenceAPI

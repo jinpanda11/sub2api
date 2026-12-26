@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"time"
 
@@ -687,6 +688,35 @@ func ProvideScheduledTestRunnerService(
 	return svc
 }
 
+// ProvideIntelligenceService creates the intelligence status service.
+func ProvideIntelligenceService(
+	repo IntelligenceRepository,
+	userRepo UserRepository,
+	apiKeyRepo APIKeyRepository,
+	groupRepo GroupRepository,
+	settingService *SettingService,
+	cfg *config.Config,
+) *IntelligenceService {
+	port := 8080
+	if cfg != nil && cfg.Server.Port > 0 {
+		port = cfg.Server.Port
+	}
+	probeBaseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+	return NewIntelligenceService(repo, userRepo, apiKeyRepo, groupRepo, settingService, probeBaseURL)
+}
+
+// ProvideIntelligenceRunnerService creates and starts the intelligence runner.
+func ProvideIntelligenceRunnerService(
+	svc *IntelligenceService,
+	lockCache LeaderLockCache,
+	db *sql.DB,
+) *IntelligenceRunnerService {
+	r := NewIntelligenceRunnerService(svc)
+	r.SetLeaderLock(lockCache, db)
+	r.Start()
+	return r
+}
+
 // ProvideOpsScheduledReportService creates and starts OpsScheduledReportService.
 func ProvideOpsScheduledReportService(
 	opsService *OpsService,
@@ -995,6 +1025,8 @@ var ProviderSet = wire.NewSet(
 	ProvideIdempotencyCleanupService,
 	ProvideScheduledTestService,
 	ProvideScheduledTestRunnerService,
+	ProvideIntelligenceService,
+	ProvideIntelligenceRunnerService,
 	NewGroupCapacityService,
 	NewChannelService,
 	wire.Bind(new(ChannelCacheInvalidator), new(*ChannelService)),

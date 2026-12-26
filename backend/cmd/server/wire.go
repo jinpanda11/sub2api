@@ -139,6 +139,7 @@ func provideCleanup(
 	grokOAuth *service.GrokOAuthService,
 	openAIGateway *service.OpenAIGatewayService,
 	scheduledTestRunner *service.ScheduledTestRunnerService,
+	intelligenceRunner *service.IntelligenceRunnerService,
 	backupSvc *service.BackupService,
 	paymentOrderExpiry *service.PaymentOrderExpiryService,
 	channelMonitorRunner *service.ChannelMonitorRunner,
@@ -193,6 +194,7 @@ func provideCleanup(
 		grokOAuth,
 		openAIGateway,
 		scheduledTestRunner,
+		intelligenceRunner,
 		backupSvc,
 		paymentOrderExpiry,
 		channelMonitorRunner,
@@ -249,6 +251,7 @@ func provideAppLifecycle(
 	grokOAuth *service.GrokOAuthService,
 	openAIGateway *service.OpenAIGatewayService,
 	scheduledTestRunner *service.ScheduledTestRunnerService,
+	intelligenceRunner *service.IntelligenceRunnerService,
 	backupSvc *service.BackupService,
 	paymentOrderExpiry *service.PaymentOrderExpiryService,
 	channelMonitorRunner *service.ChannelMonitorRunner,
@@ -380,6 +383,12 @@ func provideAppLifecycle(
 		{"ScheduledTestRunnerService", func() error {
 			if scheduledTestRunner != nil {
 				scheduledTestRunner.Stop()
+			}
+			return nil
+		}},
+		{"IntelligenceRunnerService", func() error {
+			if intelligenceRunner != nil {
+				intelligenceRunner.Stop()
 			}
 			return nil
 		}},

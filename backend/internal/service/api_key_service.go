@@ -500,6 +500,10 @@ func (s *APIKeyService) ValidateCustomKey(key string) error {
 	if len(key) < 16 {
 		return ErrAPIKeyTooShort
 	}
+	// 保留前缀仅供内部智力探测系统生成，用户不能通过自定义 Key 冒充。
+	if strings.HasPrefix(key, IntelligenceProbeKeyPrefix) {
+		return ErrAPIKeyUnavailable
+	}
 
 	// 检查字符：只允许字母、数字、下划线、连字符
 	for _, c := range key {

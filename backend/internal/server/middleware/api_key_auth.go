@@ -166,11 +166,16 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			return
 		}
 		smartRoutingActive := apiKey.IsSmartRouting()
+		// Internal intelligence probes authenticate with a reserved probe key
+		// bound to one group. Keep the group availability check (a disabled group
+		// should fail the probe), but skip the user-level group allowlist and all
+		// billing/subscription gates below.
+		probeCredential := service.IsIntelligenceProbeCredential(apiKey, apiKeyString)
 		if !smartRoutingActive {
 			if abortIfAPIKeyGroupUnavailable(c, apiKey) {
 				return
 			}
-			if abortIfAPIKeyGroupNotAllowed(c, apiKey) {
+			if !probeCredential && abortIfAPIKeyGroupNotAllowed(c, apiKey) {
 				return
 			}
 		}
@@ -183,7 +188,8 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// Async image task polling only reads data that already belongs to the
 		// authenticated key and must remain available after the completed
 		// generation consumes the key's remaining balance.
-		skipBilling := isModelDiscoveryRequest(c.Request.Method, c.Request.URL.Path) ||
+		skipBilling := probeCredential ||
+			isModelDiscoveryRequest(c.Request.Method, c.Request.URL.Path) ||
 			c.Request.URL.Path == "/v1/usage" ||
 			billingInfoRequest ||
 			isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) ||
@@ -212,7 +218,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		isSubscriptionType := apiKey.Group != nil && apiKey.Group.IsSubscriptionType()
 
 		// 倍率自省不需要订阅数据；/v1/usage 仍保留原有订阅读取行为。
-		if isSubscriptionType && subscriptionService != nil && !billingInfoRequest {
+		if isSubscriptionType && subscriptionService != nil && !billingInfoRequest && !probeCredential {
 			sub, subErr := subscriptionService.GetActiveSubscription(
 				c.Request.Context(),
 				apiKey.User.ID,
