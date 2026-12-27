@@ -408,8 +408,11 @@ func (r *intelligenceRepository) InsertIntelligenceProbeRun(ctx context.Context,
 // ListIntelligenceProbeRunsByDetection returns the per-question detail rows of
 // one detection round, newest first.
 func (r *intelligenceRepository) ListIntelligenceProbeRunsByDetection(ctx context.Context, detectionID int64, limit int) ([]service.IntelligenceProbeRun, error) {
-	if limit <= 0 || limit > 200 {
+	if limit <= 0 {
 		limit = service.IntelligenceDetectionQuestionCount
+	}
+	if limit > 200 {
+		limit = 200
 	}
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT r.id, r.target_id, r.group_id, r.model, r.kind, r.question_id, r.question_prompt, r.outcome, r.error_kind, r.error_message,
@@ -503,7 +506,7 @@ func (r *intelligenceRepository) ListRecentIntelligenceDetections(ctx context.Co
 			SELECT d.*, row_number() OVER (PARTITION BY d.target_id ORDER BY d.created_at DESC, d.id DESC) AS rn
 			FROM intelligence_probe_detections d
 			JOIN intelligence_probe_targets t ON t.id = d.target_id AND d.model = t.model
-			WHERE d.target_id = ANY($1) AND d.kind = $2
+			WHERE d.target_id = ANY($1) AND d.kind = $2 AND d.completed_at IS NOT NULL
 		) ranked
 		WHERE rn <= $3
 		ORDER BY target_id, created_at DESC, id DESC`, pq.Array(targetIDs), kind, limitPerTarget)
@@ -523,15 +526,18 @@ func (r *intelligenceRepository) ListRecentIntelligenceDetections(ctx context.Co
 
 // ListTargetDetections returns detections of one target, newest first.
 func (r *intelligenceRepository) ListTargetDetections(ctx context.Context, targetID int64, kind string, limit int) ([]service.IntelligenceDetection, error) {
-	if limit <= 0 || limit > 100 {
+	if limit <= 0 {
 		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
 	}
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT d.id, d.target_id, d.group_id, d.model, d.kind, d.seed, d.question_count,
 			d.correct_count, d.wrong_count, d.error_count, d.duration_ms, d.created_at, d.completed_at
 		FROM intelligence_probe_detections d
 		JOIN intelligence_probe_targets t ON t.id = d.target_id AND d.model = t.model
-		WHERE d.target_id = $1 AND d.kind = $2
+		WHERE d.target_id = $1 AND d.kind = $2 AND d.completed_at IS NOT NULL
 		ORDER BY d.created_at DESC, d.id DESC
 		LIMIT $3`, targetID, kind, limit)
 	if err != nil {

@@ -26,7 +26,7 @@ export default {
         loadFailed: 'Failed to load standard audit settings'
       },
       rules: {
-        intro: 'The same reasoning question is sampled periodically. This only reflects performance on this type of question, not the model’s full capability.',
+        intro: 'A real request runs one reasoning detection per cycle: a reproducible batch of 50 questions per round. This only reflects performance on this type of question, not the model’s full capability.',
         howTitle: 'How it probes',
         howDesc: 'A real request runs one reasoning detection against the model: a reproducible batch of 50 questions per round. Only the final answer of each reply is checked against the reference answer.',
         passTitle: 'Pass rate',
@@ -36,14 +36,14 @@ export default {
         scoreTitle: 'Service score',
         scoreDesc: 'Out of 100. A base score plus first-token speed, completion time, slowest probes and the 24h real-request cache rate, multiplied by the pass rate. Price is not scored. Cache rate is omitted when the group had no real requests in 24h.',
         stateTitle: 'State',
-        stateDesc: 'Uses the lower of the latest 50 and 24h pass rates: 98%+ stable, 90%+ fluctuating, below 90% high risk. Five consecutive request failures show request error; fewer than 10 probes show observing.',
+        stateDesc: 'Uses the lower of the pooled correct rate over the last 5 detection rounds and the 24h rate: 98%+ stable, 90%+ fluctuating, below 90% high risk. At least 2 rounds are required before a state is judged; two consecutive rounds whose request-failure questions reach half of the round show request error.',
         animationTitle: 'Animation task',
         animationDesc: 'Periodically asks the model to draw an SVG of a pelican riding a bicycle that moves. The page runs the generated code directly to display the animation; a static SVG without animation is rejected. Every model gets the same prompt. For visual comparison only; excluded from pass rate and service score.'
       },
       card: {
         passRate: 'Pass rate',
         latestDetection: 'Latest detection: {correct}/{total} correct',
-recentPassed: '{passed} of last {total} passed',
+        recentPassed: '{passed} of last {total} passed',
         dayRate: '24h {rate}',
         probeTrend: 'Probe trend',
         recentRuns: 'Last {count} probes',

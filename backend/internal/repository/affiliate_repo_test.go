@@ -58,7 +58,8 @@ func TestAffiliateTransferRecordsQueryIncludesOfflineWithdrawals(t *testing.T) {
 func TestAffiliateWithdrawClaimsOperationBeforeDeducting(t *testing.T) {
 	source, err := os.ReadFile("affiliate_repo.go")
 	require.NoError(t, err)
-	content := string(source)
+	// 行尾归一化：源码扫描在 CRLF 检出下也需要稳定的换行符。
+	content := strings.ReplaceAll(string(source), "\r\n", "\n")
 
 	require.Contains(t, content, "ON CONFLICT (operation_id) WHERE operation_id IS NOT NULL DO NOTHING")
 	withdraw := content[strings.Index(content, "func (r *affiliateRepository) WithdrawQuota("):]

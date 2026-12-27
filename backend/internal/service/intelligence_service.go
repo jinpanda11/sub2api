@@ -1313,6 +1313,15 @@ func intelligenceAnimationIdleTimeout() time.Duration {
 // next_probe_at advances by interval_seconds from this run's start.
 func (s *IntelligenceService) RunLightProbe(ctx context.Context, target IntelligenceProbeTarget) {
 	started := s.clock()
+	// 检测级并发上限：同时最多 intelligenceMaxConcurrentDetections 个检测在跑，
+	// 使多目标同时到期的最坏总耗时落在单轮周期预算内（见 intelligence_runner.go）。
+	// 槽位获取失败（ctx 取消）时不建检测行、不推进调度，目标留给下一轮。
+	if !acquireIntelligenceDetectionSlot(ctx) {
+		logger.LegacyPrintf("service.intelligence", "[Intelligence] detection concurrency limit reached; defer target=%d to next cycle", target.ID)
+		return
+	}
+	defer releaseIntelligenceDetectionSlot()
+
 	next := started.Add(time.Duration(target.IntervalSeconds) * time.Second)
 	defer func() {
 		s.markProbeRun(ctx, target.ID, started, next, false, false)
@@ -1330,12 +1339,20 @@ func (s *IntelligenceService) RunLightProbe(ctx context.Context, target Intellig
 	}
 
 	// Deterministic seed stored on the detection row so any detection can be
-	// reproduced for debugging/tests.
+	// reproduced for debugging/tests. Questions are generated BEFORE the
+	// detection row is created so QuestionCount always equals the real batch
+	// size (generator may return fewer than the nominal 50 under dedup limits);
+	// an empty batch still produces a completed zero-count detection so the
+	// aggregate stays consistent with its (empty) detail rows.
 	seed := int64(started.UnixNano()) + target.ID*7919
+	questions := generateIntelligenceDetectionQuestions(seed, IntelligenceDetectionQuestionCount)
+	if len(questions) == 0 {
+		logger.LegacyPrintf("service.intelligence", "[Intelligence] question generation returned empty set for target=%d seed=%d", target.ID, seed)
+	}
 	detection := &IntelligenceDetection{
 		TargetID: target.ID, GroupID: target.GroupID, Model: target.Model,
 		Kind: IntelligenceProbeKindReasoning, Seed: seed,
-		QuestionCount: IntelligenceDetectionQuestionCount,
+		QuestionCount: len(questions),
 	}
 	createCtx, cancelCreate := intelligenceWriteContext(ctx)
 	detectionID, createErr := s.repo.CreateIntelligenceDetection(createCtx, detection)
@@ -1344,7 +1361,6 @@ func (s *IntelligenceService) RunLightProbe(ctx context.Context, target Intellig
 		logger.LegacyPrintf("service.intelligence", "[Intelligence] create detection failed target=%d error: %v", target.ID, createErr)
 		detectionID = 0
 	}
-	questions := generateIntelligenceDetectionQuestions(seed, detection.QuestionCount)
 
 	var mu sync.Mutex
 	correct, wrong, errs := 0, 0, 0
@@ -1378,10 +1394,13 @@ func (s *IntelligenceService) RunLightProbe(ctx context.Context, target Intellig
 			_, _ = s.insertProbeRun(ctx, run)
 			return
 		}
-		result := s.probeClient.RunProbe(ctx, apiKey, target.Model, target.GroupPlatform,
-			intelligenceReasoningPromptFor(q),
-			intelligenceProbeReasoningTimeout, intelligenceProbeReasoningTokens, intelligenceProbeMaxReasoningResponseBytes)
-		releaseIntelligenceProbeSlot()
+		// defer 成对释放，防止 RunProbe panic 泄漏全局槽位。
+		result := func() IntelligenceProbeHTTPResult {
+			defer releaseIntelligenceProbeSlot()
+			return s.probeClient.RunProbe(ctx, apiKey, target.Model, target.GroupPlatform,
+				intelligenceReasoningPromptFor(q),
+				intelligenceProbeReasoningTimeout, intelligenceProbeReasoningTokens, intelligenceProbeMaxReasoningResponseBytes)
+		}()
 		run.FirstTokenMs = result.FirstTokenMs
 		run.DurationMs = result.DurationMs
 		run.RawResponse = result.RawResponse
@@ -1422,11 +1441,44 @@ func (s *IntelligenceService) RunLightProbe(ctx context.Context, target Intellig
 	}
 }
 
+// intelligenceMaxConcurrentDetections 限制同时进行的检测数：最坏 2 个检测 ×
+// 50 题共享全局 16 个请求槽 ≈ ceil(100/16)=7 波 × 120s ≈ 14m < 20m 单轮周期。
+const intelligenceMaxConcurrentDetections = 2
+
+var intelligenceDetectionSem = make(chan struct{}, intelligenceMaxConcurrentDetections)
+
+func acquireIntelligenceDetectionSlot(ctx context.Context) bool {
+	// 先检查取消：select 在两个分支都就绪时随机选择，避免已取消的 ctx 仍抢到槽位。
+	select {
+	case <-ctx.Done():
+		return false
+	default:
+	}
+	select {
+	case intelligenceDetectionSem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func releaseIntelligenceDetectionSlot() {
+	select {
+	case <-intelligenceDetectionSem:
+	default:
+	}
+}
+
 // acquireIntelligenceProbeSlot blocks until a global probe request slot frees
 // up or ctx is done; releaseIntelligenceProbeSlot hands it back.
 var intelligenceProbeRequestSem = make(chan struct{}, intelligenceMaxConcurrentProbeRequests)
 
 func acquireIntelligenceProbeSlot(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	default:
+	}
 	select {
 	case intelligenceProbeRequestSem <- struct{}{}:
 		return true

@@ -200,18 +200,26 @@ func applyDetectionSummary(summary *IntelligenceProbeSummary, detections []Intel
 		return
 	}
 	total, correct := 0, 0
+	var latest *IntelligenceDetection
 	for _, d := range detections {
+		// 防御性跳过在途检测：状态与列表只认已完成的轮次。
+		if d.CompletedAt == nil {
+			continue
+		}
 		if d.QuestionCount <= 0 {
 			continue
 		}
 		total += d.QuestionCount
 		correct += d.CorrectCount
+		if latest == nil {
+			copied := d
+			latest = &copied
+		}
 	}
 	if total <= 0 {
 		return
 	}
-	brief := detections[0]
-	summary.LatestDetection = &brief
+	summary.LatestDetection = latest
 	summary.Total = total
 	summary.Passed = correct
 	rate := float64(correct) / float64(total)
@@ -223,6 +231,9 @@ func applyDetectionSummary(summary *IntelligenceProbeSummary, detections []Intel
 
 	consecutiveBad := 0
 	for _, d := range detections {
+		if d.CompletedAt == nil {
+			continue
+		}
 		if d.QuestionCount > 0 && float64(d.ErrorCount)/float64(d.QuestionCount) >= intelligenceDetectionErrorRatio {
 			consecutiveBad++
 			continue

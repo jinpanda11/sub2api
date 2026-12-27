@@ -699,9 +699,11 @@ func (r *fakeIntelligenceRepo) ListRecentIntelligenceDetections(ctx context.Cont
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := map[int64][]IntelligenceDetection{}
-	for _, id := range r.detectionOrder {
+	// 模拟真实仓储的新旧优先顺序：倒序遍历创建序。
+	for i := len(r.detectionOrder) - 1; i >= 0; i-- {
+		id := r.detectionOrder[i]
 		det := r.detections[id]
-		if det == nil || det.Kind != kind {
+		if det == nil || det.Kind != kind || det.CompletedAt == nil {
 			continue
 		}
 		if len(out[det.TargetID]) >= limitPerTarget {
@@ -718,7 +720,7 @@ func (r *fakeIntelligenceRepo) ListTargetDetections(ctx context.Context, targetI
 	out := make([]IntelligenceDetection, 0)
 	for i := len(r.detectionOrder) - 1; i >= 0 && len(out) < limit; i-- {
 		det := r.detections[r.detectionOrder[i]]
-		if det == nil || det.TargetID != targetID || det.Kind != kind {
+		if det == nil || det.TargetID != targetID || det.Kind != kind || det.CompletedAt == nil {
 			continue
 		}
 		out = append(out, *det)

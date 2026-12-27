@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,9 +18,10 @@ import (
 
 func detectionRunSet(correct, wrong, errs int) []IntelligenceDetection {
 	now := time.Date(2026, 12, 26, 4, 0, 0, 0, time.UTC)
+	done := now.Add(time.Minute)
 	return []IntelligenceDetection{
-		{ID: 2, TargetID: 1, QuestionCount: 50, CorrectCount: correct, WrongCount: wrong, ErrorCount: errs, CreatedAt: now},
-		{ID: 1, TargetID: 1, QuestionCount: 50, CorrectCount: correct, WrongCount: wrong, ErrorCount: errs, CreatedAt: now.Add(-time.Hour)},
+		{ID: 2, TargetID: 1, QuestionCount: 50, CorrectCount: correct, WrongCount: wrong, ErrorCount: errs, CreatedAt: now, CompletedAt: &done},
+		{ID: 1, TargetID: 1, QuestionCount: 50, CorrectCount: correct, WrongCount: wrong, ErrorCount: errs, CreatedAt: now.Add(-time.Hour), CompletedAt: &done},
 	}
 }
 
@@ -110,6 +112,8 @@ func TestRunLightProbePartialFailureDetectionFlow(t *testing.T) {
 	require.Equal(t, IntelligenceDetectionQuestionCount, det.QuestionCount)
 	require.Equal(t, 25, det.ErrorCount)
 	require.Equal(t, det.CorrectCount+det.WrongCount+det.ErrorCount, det.QuestionCount)
+	// 聚合分母必须等于实际明细行数（题集生成可能少于名义 50）。
+	require.Equal(t, len(repo.runs[1]), det.QuestionCount)
 
 	// Aggregate must equal a recount of the detail rows.
 	correct, wrong, errs := 0, 0, 0
@@ -128,4 +132,163 @@ func TestRunLightProbePartialFailureDetectionFlow(t *testing.T) {
 	require.Equal(t, det.WrongCount, wrong)
 	require.Equal(t, det.ErrorCount, errs)
 
+}
+// TestGetStatusSkipsInProgressDetection locks that in-flight detection rows
+// (CompletedAt nil) never participate in status aggregation or listings: the
+// newest COMPLETED detection becomes LatestDetection and totals exclude the
+// in-flight row.
+func TestGetStatusSkipsInProgressDetection(t *testing.T) {
+	repo := newFakeIntelligenceRepo()
+	repo.probeKeys[5] = "sk-intel-existing"
+	repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
+	repo.targets = []IntelligenceProbeTarget{{ID: 1, GroupID: 5, Model: "gpt-6.3-astra", Enabled: true}}
+	svc := NewIntelligenceService(repo, &fakeIntelligenceUserRepo{users: map[int64]*User{7: {ID: 7, Role: RoleAdmin}}},
+		&fakeIntelligenceAPIKeyRepo{}, &fakeIntelligenceGroupRepo{group: &Group{ID: 5, Name: "Codex", Platform: PlatformOpenAI, Status: StatusActive}},
+		nil, "http://127.0.0.1:1")
+	svc.now = func() time.Time { return time.Date(2026, 12, 26, 4, 0, 0, 0, time.UTC) }
+
+	now := time.Date(2026, 12, 26, 4, 0, 0, 0, time.UTC)
+	completedOld := time.Now().Add(-2 * time.Hour)
+	completedNew := now.Add(-time.Minute)
+	ctx := context.Background()
+	idOld, err := repo.CreateIntelligenceDetection(ctx, &IntelligenceDetection{
+		TargetID: 1, GroupID: 5, Model: "gpt-6.3-astra", Kind: IntelligenceProbeKindReasoning,
+		QuestionCount: 50, CreatedAt: completedOld,
+	})
+	require.NoError(t, err)
+	require.NoError(t, repo.FinishIntelligenceDetection(ctx, idOld, 50, 0, 0, 90000, completedNew))
+	idNew, err := repo.CreateIntelligenceDetection(ctx, &IntelligenceDetection{
+		TargetID: 1, GroupID: 5, Model: "gpt-6.3-astra", Kind: IntelligenceProbeKindReasoning,
+		QuestionCount: 50, CreatedAt: completedNew,
+	})
+	require.NoError(t, err)
+	require.NoError(t, repo.FinishIntelligenceDetection(ctx, idNew, 50, 0, 0, 91000, now))
+	// In-flight row created last (max ID) but not completed.
+	inFlight, err := repo.CreateIntelligenceDetection(ctx, &IntelligenceDetection{
+		TargetID: 1, GroupID: 5, Model: "gpt-6.3-astra", Kind: IntelligenceProbeKindReasoning,
+		QuestionCount: 50, CreatedAt: now,
+	})
+	require.NoError(t, err)
+	require.Greater(t, inFlight, idNew)
+
+	status, err := svc.GetStatus(ctx)
+	require.NoError(t, err)
+	require.Len(t, status.Items, 1)
+	probe := status.Items[0].Probe
+	require.NotNil(t, probe.LatestDetection)
+	require.Equal(t, idNew, probe.LatestDetection.ID, "LatestDetection must be the newest completed detection")
+	require.Equal(t, 100, probe.Total)
+	require.Equal(t, 100, probe.Passed)
+	require.NotEqual(t, IntelligenceStateObserving, probe.State)
+	require.NotEqual(t, IntelligenceStateRisky, probe.State)
+
+	listed, err := svc.ListTargetDetections(ctx, 1, 20)
+	require.NoError(t, err)
+	for _, d := range listed {
+		require.NotNil(t, d.CompletedAt)
+		require.NotEqual(t, inFlight, d.ID)
+	}
+	userListed, err := svc.ListTargetDetectionsForUser(ctx, 7, 1, 20)
+	require.NoError(t, err)
+	for _, d := range userListed {
+		require.NotNil(t, d.CompletedAt)
+		require.Empty(t, d.Model)
+	}
+}
+
+// TestRunLightProbeDetectionConcurrencyCap verifies only
+// intelligenceMaxConcurrentDetections detections run at once even when more
+// targets are due simultaneously; queued detections keep their schedule and
+// run in a later round.
+func TestRunLightProbeDetectionConcurrencyCap(t *testing.T) {
+	repo := newFakeIntelligenceRepo()
+	repo.probeKeys[5] = "sk-intel-existing"
+	repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
+	svc := newTestIntelligenceService(repo)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(120 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"content":"最终答案: definitely-wrong"}}]}`)
+	}))
+	defer srv.Close()
+	svc.probeClient = NewIntelligenceProbeHTTPClient(srv.URL)
+
+	stop := make(chan struct{})
+	maxInFlight := 0
+	var poll sync.WaitGroup
+	poll.Add(1)
+	go func() {
+		defer poll.Done()
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				repo.mu.Lock()
+				cur := 0
+				for _, d := range repo.detections {
+					if d != nil && d.CompletedAt == nil {
+						cur++
+					}
+				}
+				repo.mu.Unlock()
+				if cur > maxInFlight {
+					maxInFlight = cur
+				}
+			}
+		}
+	}()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		target := IntelligenceProbeTarget{
+			ID: int64(i + 1), GroupID: 5, GroupPlatform: PlatformOpenAI, Model: "gpt-6.3-astra",
+			IntervalSeconds: 600,
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			svc.RunLightProbe(context.Background(), target)
+		}()
+	}
+	wg.Wait()
+	close(stop)
+	poll.Wait()
+
+	require.LessOrEqual(t, maxInFlight, intelligenceMaxConcurrentDetections,
+		"detection-level semaphore must cap concurrent detections")
+	require.Equal(t, 4, len(repo.detectionOrder), "queued detections still complete in this round")
+	for _, id := range repo.detectionOrder {
+		det := repo.detections[id]
+		require.NotNil(t, det.CompletedAt)
+		require.Equal(t, len(repo.runs[det.TargetID]), det.QuestionCount)
+	}
+	require.Zero(t, len(intelligenceDetectionSem))
+	require.Zero(t, len(intelligenceProbeRequestSem))
+}
+
+// TestRunLightProbeCancelledContextDoesNotLeakSlots checks a cancelled context
+// stops before any detection work and leaves both semaphores drained.
+func TestRunLightProbeCancelledContextDoesNotLeakSlots(t *testing.T) {
+	repo := newFakeIntelligenceRepo()
+	repo.probeKeys[5] = "sk-intel-existing"
+	repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
+	svc := newTestIntelligenceService(repo)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"content":"最终答案: x"}}]}`)
+	}))
+	defer srv.Close()
+	svc.probeClient = NewIntelligenceProbeHTTPClient(srv.URL)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	svc.RunLightProbe(ctx, IntelligenceProbeTarget{ID: 1, GroupID: 5, Model: "m", IntervalSeconds: 600})
+
+	require.Empty(t, repo.detectionOrder)
+	require.Empty(t, repo.runs[1])
+	require.Zero(t, len(intelligenceDetectionSem))
+	require.Zero(t, len(intelligenceProbeRequestSem))
 }
