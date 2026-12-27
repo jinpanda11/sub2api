@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -80,6 +81,45 @@ func auditProtocolForPlatform(platform string) string {
 	return "chat"
 }
 
+// IntelligenceProbeOptions controls the timeout model of one probe request.
+//
+// Two modes are supported:
+//   - TotalTimeout > 0: the whole request is bounded by one deadline (used by
+//     the reasoning/light probes: 120s total).
+//   - TotalTimeout == 0: segmented timeouts (used by the animation probe):
+//     FirstTokenTimeout bounds the wait for the first content token after the
+//     request is sent, IdleTimeout bounds the gap between two consecutive SSE
+//     data chunks once streaming started, and MaxDuration is a very loose
+//     safety cap so a connection cannot hang forever. A response that keeps
+//     streaming is never cut off by an overall time limit.
+type IntelligenceProbeOptions struct {
+	// MaxTokens is the request max_tokens. 0 means "do not send max_tokens"
+	// for chat/completions; for /v1/messages (where the field is required) a
+	// large default is used instead.
+	MaxTokens int
+	// MaxResponseBytes bounds the accumulated stream size.
+	MaxResponseBytes int64
+
+	TotalTimeout time.Duration
+
+	FirstTokenTimeout time.Duration
+	IdleTimeout       time.Duration
+	MaxDuration       time.Duration
+}
+
+// intelligenceProbeTimeoutErrorKind is the error kind recorded for all three
+// timeout causes (first token / idle / total safety cap).
+const intelligenceProbeTimeoutErrorKind = "timeout"
+
+// intelligenceProbeTimeoutErrorMessage is the shared timeout message.
+const intelligenceProbeTimeoutErrorMessage = "探测请求超时"
+
+// intelligenceProbeMessagesDefaultMaxTokens is the max_tokens sent to the
+// Anthropic /v1/messages protocol when the caller does not specify one (the
+// field is required there). It is deliberately large so long animation
+// documents are not truncated.
+const intelligenceProbeMessagesDefaultMaxTokens = 1 << 30
+
 func (c *IntelligenceProbeHTTPClient) RunProbe(
 	ctx context.Context,
 	apiKey string,
@@ -89,6 +129,21 @@ func (c *IntelligenceProbeHTTPClient) RunProbe(
 	timeout time.Duration,
 	maxTokens int,
 	maxResponseBytes int64,
+) IntelligenceProbeHTTPResult {
+	return c.RunProbeWithOptions(ctx, apiKey, model, platform, prompt, IntelligenceProbeOptions{
+		MaxTokens:        maxTokens,
+		MaxResponseBytes: maxResponseBytes,
+		TotalTimeout:     timeout,
+	})
+}
+
+func (c *IntelligenceProbeHTTPClient) RunProbeWithOptions(
+	ctx context.Context,
+	apiKey string,
+	model string,
+	platform string,
+	prompt string,
+	opts IntelligenceProbeOptions,
 ) IntelligenceProbeHTTPResult {
 	protocol := probeProtocolForPlatform(platform)
 	path := "/v1/chat/completions"
@@ -101,22 +156,42 @@ func (c *IntelligenceProbeHTTPClient) RunProbe(
 	}
 	if protocol == intelligenceProbeProtocolMessages {
 		path = "/v1/messages"
+		maxTokens := opts.MaxTokens
 		if maxTokens <= 0 {
-			maxTokens = 2048
+			maxTokens = intelligenceProbeMessagesDefaultMaxTokens
 		}
 		body["max_tokens"] = maxTokens
-	} else if maxTokens > 0 {
-		body["max_tokens"] = maxTokens
+	} else if opts.MaxTokens > 0 {
+		// 动画题 MaxTokens=0：chat/completions 请求体不包含 max_tokens 字段。
+		body["max_tokens"] = opts.MaxTokens
 	}
 	rawBody, err := json.Marshal(body)
 	if err != nil {
 		return IntelligenceProbeHTTPResult{ErrorKind: "internal", ErrorMessage: "无法构造探测请求"}
 	}
-	if timeout <= 0 {
-		timeout = 90 * time.Second
+	maxResponseBytes := opts.MaxResponseBytes
+	if maxResponseBytes <= 0 {
+		maxResponseBytes = intelligenceProbeMaxReasoningResponseBytes
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	segmented := opts.TotalTimeout <= 0 && (opts.FirstTokenTimeout > 0 || opts.IdleTimeout > 0 || opts.MaxDuration > 0)
+	var (
+		reqCtx      context.Context
+		cancelCause context.CancelCauseFunc
+	)
+	if segmented {
+		// 分段超时模型：请求 ctx 不设总 deadline，由 timer 在首 token 超时 /
+		// chunk 间空闲超时 / 安全上限触发 cancelCause(DeadlineExceeded)。
+		reqCtx, cancelCause = context.WithCancelCause(ctx)
+		defer cancelCause(nil)
+	} else {
+		total := opts.TotalTimeout
+		if total <= 0 {
+			total = 90 * time.Second
+		}
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithTimeout(ctx, total)
+		defer cancel()
+	}
 
 	start := time.Now()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.baseURL+path, bytes.NewReader(rawBody))
@@ -130,8 +205,174 @@ func (c *IntelligenceProbeHTTPClient) RunProbe(
 
 	resp, err := c.client.Do(req)
 	if err != nil {
+		if segmented {
+			return intelligenceProbeSegmentedError(reqCtx, ctx, start, err)
+		}
 		return intelligenceProbeTransportError(reqCtx, start, err)
 	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if !segmented {
+		return c.finishProbe(reqCtx, start, resp, protocol, maxResponseBytes, opts)
+	}
+	// 分段超时：首 token 计时从请求发出后开始（含等待响应头的时间）。
+	return c.finishProbeSegmented(ctx, reqCtx, cancelCause, start, resp, protocol, opts)
+}
+
+// finishProbeSegmented runs the response phase with segmented timeouts: a
+// first-token timeout, a per-chunk idle timeout and a loose safety cap. All
+// three cancel the request context with context.DeadlineExceeded (via
+// cancelCause) so the error is classified as kind=timeout.
+func (c *IntelligenceProbeHTTPClient) finishProbeSegmented(
+	parentCtx context.Context,
+	reqCtx context.Context,
+	cancelCause context.CancelCauseFunc,
+	start time.Time,
+	resp *http.Response,
+	protocol string,
+	opts IntelligenceProbeOptions,
+) IntelligenceProbeHTTPResult {
+	// 兜底安全上限，防止连接永久挂死；不是正常的超时口径。
+	if opts.MaxDuration > 0 {
+		safetyTimer := time.AfterFunc(opts.MaxDuration, func() {
+			cancelCause(context.DeadlineExceeded)
+		})
+		defer safetyTimer.Stop()
+	}
+	// 首 token 超时：到点仍未收到任何内容 token 则判 timeout。
+	var firstTimer *time.Timer
+	firstDone := false
+	if opts.FirstTokenTimeout > 0 {
+		firstTimer = time.AfterFunc(opts.FirstTokenTimeout, func() {
+			if !firstDone {
+				cancelCause(context.DeadlineExceeded)
+			}
+		})
+		defer firstTimer.Stop()
+	}
+	stopFirst := func() {
+		if !firstDone {
+			firstDone = true
+			if firstTimer != nil {
+				firstTimer.Stop()
+			}
+		}
+	}
+	// 空闲超时：流开始后相邻两个数据块之间空闲超过阈值则判 timeout。
+	// 空闲超时用一个监控 goroutine：每次 resetIdle 只写入最近一次数据块时间，
+	// 避免 time.AfterFunc.Stop() 与回调竞争导致误取消。
+	var idleMu sync.Mutex
+	var idleLast time.Time
+	idleResetMarker := make(chan struct{}, 1)
+	resetIdle := func() {
+		if opts.IdleTimeout <= 0 {
+			return
+		}
+		idleMu.Lock()
+		idleLast = time.Now()
+		idleMu.Unlock()
+		select {
+		case idleResetMarker <- struct{}{}:
+		default:
+		}
+	}
+	idleDone := make(chan struct{})
+	if opts.IdleTimeout > 0 {
+		go func() {
+			ticker := time.NewTicker(opts.IdleTimeout / 4)
+			if opts.IdleTimeout/4 < 5*time.Millisecond {
+				ticker.Reset(5 * time.Millisecond)
+			}
+			defer ticker.Stop()
+			for {
+				select {
+				case <-idleDone:
+					return
+				case <-parentCtx.Done():
+					return
+				case <-ticker.C:
+					idleMu.Lock()
+					last := idleLast
+					idleMu.Unlock()
+					if !last.IsZero() && time.Since(last) > opts.IdleTimeout {
+						cancelCause(context.DeadlineExceeded)
+						return
+					}
+				}
+			}
+		}()
+	}
+	defer close(idleDone)
+	resetIdle()
+
+	result := IntelligenceProbeHTTPResult{HTTPStatus: resp.StatusCode}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+		result.ErrorKind = "http"
+		result.ErrorMessage = intelligenceProbeHTTPErrorMessage(resp.StatusCode, errBody)
+		result.DurationMs = int(time.Since(start).Milliseconds())
+		return result
+	}
+	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
+	if !strings.Contains(contentType, "text/event-stream") {
+		payload, readErr := io.ReadAll(io.LimitReader(resp.Body, opts.MaxResponseBytes+1))
+		result.DurationMs = int(time.Since(start).Milliseconds())
+		if readErr != nil {
+			return intelligenceProbeSegmentedError(reqCtx, parentCtx, start, readErr)
+		}
+		if int64(len(payload)) > opts.MaxResponseBytes {
+			result.ErrorKind = "response_too_large"
+			result.ErrorMessage = "模型响应超过大小限制"
+			return result
+		}
+		result.RawResponse = tailRunes(string(payload), intelligenceProbeRawResponseLimit)
+		text, parseErr := parseIntelligenceNonStreamResponse(protocol, payload)
+		if parseErr != nil {
+			result.ErrorKind = "invalid_response"
+			result.ErrorMessage = truncateRunes(parseErr.Error(), intelligenceProbeErrorMessageLimit)
+			return result
+		}
+		result.Text = text
+		result.completed = true
+		if text == "" {
+			result.ErrorKind = "empty"
+			result.ErrorMessage = "模型未返回文本内容"
+			return result
+		}
+		ttft := result.DurationMs
+		result.FirstTokenMs = &ttft
+		return result
+	}
+	return c.consumeSSESegmented(reqCtx, parentCtx, start, resp.Body, protocol, opts.MaxResponseBytes, result, stopFirst, resetIdle)
+}
+
+func intelligenceProbeSegmentedError(reqCtx, parentCtx context.Context, start time.Time, err error) IntelligenceProbeHTTPResult {
+	result := IntelligenceProbeHTTPResult{DurationMs: int(time.Since(start).Milliseconds())}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || errors.Is(context.Cause(reqCtx), context.DeadlineExceeded):
+		result.ErrorKind = intelligenceProbeTimeoutErrorKind
+		result.ErrorMessage = intelligenceProbeTimeoutErrorMessage
+	case errors.Is(parentCtx.Err(), context.Canceled):
+		result.ErrorKind = "disconnect"
+		result.ErrorMessage = "探测请求已取消"
+	case reqCtx.Err() != nil && errors.Is(context.Cause(reqCtx), context.Canceled):
+		result.ErrorKind = "disconnect"
+		result.ErrorMessage = "探测请求已取消"
+	default:
+		result.ErrorKind = "network"
+		result.ErrorMessage = truncateRunes(err.Error(), intelligenceProbeErrorMessageLimit)
+	}
+	return result
+}
+
+func (c *IntelligenceProbeHTTPClient) finishProbe(
+	reqCtx context.Context,
+	start time.Time,
+	resp *http.Response,
+	protocol string,
+	maxResponseBytes int64,
+	_ IntelligenceProbeOptions,
+) IntelligenceProbeHTTPResult {
 	defer func() { _ = resp.Body.Close() }()
 
 	result := IntelligenceProbeHTTPResult{HTTPStatus: resp.StatusCode}
@@ -176,6 +417,168 @@ func (c *IntelligenceProbeHTTPClient) RunProbe(
 	}
 
 	return c.consumeSSE(reqCtx, start, resp.Body, protocol, maxResponseBytes, result)
+}
+
+// consumeSSESegmented is consumeSSE under the segmented timeout model. It
+// notifies stopFirst on the first content token and resets the idle timer on
+// every SSE data chunk; when a timer fires, the request context is cancelled
+// with DeadlineExceeded and the scanner read aborts with that error, which is
+// classified as kind=timeout.
+func (c *IntelligenceProbeHTTPClient) consumeSSESegmented(
+	reqCtx, parentCtx context.Context,
+	start time.Time,
+	body io.Reader,
+	protocol string,
+	maxResponseBytes int64,
+	result IntelligenceProbeHTTPResult,
+	stopFirst func(),
+	resetIdle func(),
+) IntelligenceProbeHTTPResult {
+	res, timedOut := c.consumeSSEWithHooks(reqCtx, start, body, protocol, maxResponseBytes, result, stopFirst, resetIdle)
+	if timedOut {
+		res.ErrorKind = intelligenceProbeTimeoutErrorKind
+		res.ErrorMessage = intelligenceProbeTimeoutErrorMessage
+		return res
+	}
+	if res.ErrorKind == "disconnect" && errors.Is(context.Cause(reqCtx), context.DeadlineExceeded) {
+		res.ErrorKind = intelligenceProbeTimeoutErrorKind
+		res.ErrorMessage = intelligenceProbeTimeoutErrorMessage
+		return res
+	}
+	if res.ErrorKind == "disconnect" && errors.Is(parentCtx.Err(), context.Canceled) {
+		res.ErrorMessage = "探测请求已取消"
+	}
+	return res
+}
+
+// consumeSSEWithHooks shares the SSE parsing logic; the returned timedOut
+// flag reports that a segmented timer fired (DeadlineExceeded cause).
+func (c *IntelligenceProbeHTTPClient) consumeSSEWithHooks(
+	ctx context.Context,
+	start time.Time,
+	body io.Reader,
+	protocol string,
+	maxResponseBytes int64,
+	result IntelligenceProbeHTTPResult,
+	stopFirst func(),
+	resetIdle func(),
+) (IntelligenceProbeHTTPResult, bool) {
+	limited := &io.LimitedReader{R: body, N: maxResponseBytes + 1}
+	scanner := bufio.NewScanner(limited)
+	maxToken := int(maxResponseBytes + 1)
+	if maxToken < 64<<10 {
+		maxToken = 64 << 10
+	}
+	scanner.Buffer(make([]byte, 64<<10), maxToken)
+
+	var text strings.Builder
+	var raw strings.Builder
+	completed := false
+	sawFinish := false
+	totalBytes := int64(0)
+
+	appendText := func(chunk string) {
+		if chunk == "" {
+			return
+		}
+		if result.FirstTokenMs == nil {
+			ms := int(time.Since(start).Milliseconds())
+			result.FirstTokenMs = &ms
+			if stopFirst != nil {
+				stopFirst()
+			}
+		}
+		_, _ = text.WriteString(chunk)
+	}
+
+	for scanner.Scan() {
+		if resetIdle != nil {
+			resetIdle()
+		}
+		line := scanner.Text()
+		totalBytes += int64(len(line) + 1)
+		if totalBytes > maxResponseBytes {
+			result.ErrorKind = "response_too_large"
+			result.ErrorMessage = "模型响应超过大小限制"
+			result.DurationMs = int(time.Since(start).Milliseconds())
+			return result, false
+		}
+		if raw.Len() < intelligenceProbeRawResponseLimit*2 {
+			if raw.Len() > 0 {
+				_ = raw.WriteByte('\n')
+			}
+			_, _ = raw.WriteString(truncateRunes(line, intelligenceProbeRawResponseLimit))
+		}
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "event:") || strings.HasPrefix(line, ":") {
+			continue
+		}
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" {
+			continue
+		}
+		if data == "[DONE]" {
+			completed = true
+			sawFinish = true
+			break
+		}
+
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(data), &obj); err != nil {
+			continue
+		}
+		var streamErr string
+		switch protocol {
+		case intelligenceProbeProtocolMessages:
+			completed, sawFinish, streamErr = parseIntelligenceMessagesEvent(obj, appendText)
+		default:
+			completed, sawFinish, streamErr = parseIntelligenceChatEvent(obj, appendText)
+		}
+		if streamErr != "" {
+			result.Text = text.String()
+			result.ErrorKind = "upstream"
+			result.ErrorMessage = truncateRunes(streamErr, intelligenceProbeErrorMessageLimit)
+			result.RawResponse = truncateRunes(raw.String(), intelligenceProbeRawResponseLimit)
+			result.DurationMs = int(time.Since(start).Milliseconds())
+			return result, false
+		}
+		if completed {
+			break
+		}
+	}
+	if scanErr := scanner.Err(); scanErr != nil {
+		result.Text = text.String()
+		result.RawResponse = truncateRunes(raw.String(), intelligenceProbeRawResponseLimit)
+		result.DurationMs = int(time.Since(start).Milliseconds())
+		if errors.Is(context.Cause(ctx), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return result, true
+		}
+		return intelligenceProbeStreamReadError(ctx, result, scanErr), false
+	}
+	if !completed && !sawFinish {
+		result.Text = text.String()
+		result.RawResponse = truncateRunes(raw.String(), intelligenceProbeRawResponseLimit)
+		result.DurationMs = int(time.Since(start).Milliseconds())
+		if errors.Is(context.Cause(ctx), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return result, true
+		}
+		result.ErrorKind = "disconnect"
+		result.ErrorMessage = "模型响应中途断开"
+		return result, false
+	}
+
+	result.Text = text.String()
+	result.RawResponse = truncateRunes(raw.String(), intelligenceProbeRawResponseLimit)
+	result.DurationMs = int(time.Since(start).Milliseconds())
+	result.completed = true
+	if result.Text == "" {
+		result.ErrorKind = "empty"
+		result.ErrorMessage = "模型未返回文本内容"
+	}
+	return result, false
 }
 
 func (c *IntelligenceProbeHTTPClient) consumeSSE(

@@ -30,6 +30,7 @@ type fakeIntelligenceRepo struct {
 	insertedResults   []*IntelligenceAuditResult
 	createdJobs       []*IntelligenceAuditJob
 	markedAudit       []time.Time
+	markedAnimationNext []time.Time
 	baselineUpdates   map[int64]float64
 	disabledGroups    map[int64]bool
 	nextID            int64

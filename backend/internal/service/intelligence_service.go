@@ -27,12 +27,18 @@ var (
 )
 
 const (
-	intelligenceProbeReasoningTimeout  = 120 * time.Second
-	intelligenceProbeAnimationTimeout  = 240 * time.Second
-	intelligenceProbeReasoningTokens   = 8192
-	intelligenceProbeAnimationTokens   = 16384
-	intelligenceProbeKeyTTL            = 24 * time.Hour
-	intelligenceArtifactRenderTokenTTL = 30 * time.Minute
+	intelligenceProbeReasoningTimeout = 120 * time.Second
+	// 动画题不再使用 240s 总超时：改为分段超时（首 token / chunk 间空闲 / 兜底上限）。
+	intelligenceProbeAnimationFirstTokenTimeout = 60 * time.Second
+	intelligenceProbeAnimationIdleTimeout       = 60 * time.Second
+	// intelligenceProbeAnimationMaxDuration 是防止连接永久挂死的宽松安全上限（30 分钟），
+	// 不是正常超时口径：只要持续有输出就不会被它打断。
+	intelligenceProbeAnimationMaxDuration = 30 * time.Minute
+	// intelligenceProbeAnimationRetryDelay 是动画题 timeout 失败后的一次短退避重试延迟。
+	intelligenceProbeAnimationRetryDelay = 90 * time.Second
+	intelligenceProbeReasoningTokens     = 8192
+	intelligenceProbeKeyTTL              = 24 * time.Hour
+	intelligenceArtifactRenderTokenTTL   = 30 * time.Minute
 )
 
 var intelligenceAllowedAuditSections = map[string]bool{
@@ -876,7 +882,6 @@ func (s *IntelligenceService) sanitizeRunsForUser(_ *IntelligenceProbeTarget, ru
 	return out
 }
 
-
 func (s *IntelligenceService) ensureUserCanViewGroup(ctx context.Context, userID, groupID int64, notFound error) error {
 	if userID <= 0 {
 		return notFound
@@ -1100,6 +1105,38 @@ func (s *IntelligenceService) insertProbeArtifact(ctx context.Context, artifact 
 	}
 }
 
+// intelligenceAnimationFirstTokenTimeout / intelligenceAnimationIdleTimeout
+// 返回动画题首 token / chunk 间空闲超时（默认 60s；测试可用包内变量覆盖）。
+var (
+	intelligenceAnimationFirstTokenTimeoutOverride time.Duration
+	intelligenceAnimationIdleTimeoutOverride       time.Duration
+)
+
+func intelligenceAnimationFirstTokenTimeout() time.Duration {
+	if intelligenceAnimationFirstTokenTimeoutOverride > 0 {
+		return intelligenceAnimationFirstTokenTimeoutOverride
+	}
+	return intelligenceProbeAnimationFirstTokenTimeout
+}
+
+func intelligenceAnimationIdleTimeout() time.Duration {
+	if intelligenceAnimationIdleTimeoutOverride > 0 {
+		return intelligenceAnimationIdleTimeoutOverride
+	}
+	return intelligenceProbeAnimationIdleTimeout
+}
+
+// previousAnimationRunTimedOut reports whether the target's most recent
+// animation run was an error with ErrorKind=="timeout". If so, the current
+// run is the one short-retry attempt and must not schedule another one.
+func (s *IntelligenceService) previousAnimationRunTimedOut(ctx context.Context, targetID int64) bool {
+	latest, err := s.repo.GetLatestIntelligenceProbeRun(ctx, targetID, IntelligenceProbeKindAnimation)
+	if err != nil || latest == nil {
+		return false
+	}
+	return latest.Outcome == IntelligenceOutcomeError && latest.ErrorKind == intelligenceProbeTimeoutErrorKind
+}
+
 func (s *IntelligenceService) RunLightProbe(ctx context.Context, target IntelligenceProbeTarget) {
 	started := s.clock()
 	next := started.Add(time.Duration(target.IntervalSeconds) * time.Second)
@@ -1148,9 +1185,20 @@ func (s *IntelligenceService) RunLightProbe(ctx context.Context, target Intellig
 	_, _ = s.insertProbeRun(ctx, run)
 }
 
+// RunAnimationProbe runs one animation (pelican) probe. Timeout failures are
+// retried once after intelligenceProbeAnimationRetryDelay (instead of waiting
+// the full animation_interval_seconds); a second timeout or any other failure
+// falls back to the normal interval. Whether the short retry is still owed is
+// derived from the most recent animation run record (no in-memory state):
+// the previous run must be an error with ErrorKind=="timeout" and its
+// CreatedAt/reschedule must be the short-retry one. Concretely, the short
+// retry is scheduled only when the previous animation run for this target was
+// a timeout, so at most one immediate retry happens per timeout.
 func (s *IntelligenceService) RunAnimationProbe(ctx context.Context, target IntelligenceProbeTarget) {
 	started := s.clock()
 	next := started.Add(time.Duration(target.AnimationIntervalSeconds) * time.Second)
+	// 上一轮动画 run 若是 timeout，则是这次短退避重试（只重试一次）。
+	previousWasTimeout := s.previousAnimationRunTimedOut(ctx, target.ID)
 	defer func() {
 		s.markProbeRun(ctx, target.ID, started, next, true)
 	}()
@@ -1171,8 +1219,16 @@ func (s *IntelligenceService) RunAnimationProbe(ctx context.Context, target Inte
 		_, _ = s.insertProbeRun(ctx, run)
 		return
 	}
-	result := s.probeClient.RunProbe(ctx, apiKey, target.Model, target.GroupPlatform, intelligenceAnimationPrompt,
-		intelligenceProbeAnimationTimeout, intelligenceProbeAnimationTokens, intelligenceProbeMaxAnimationResponseBytes)
+	result := s.probeClient.RunProbeWithOptions(ctx, apiKey, target.Model, target.GroupPlatform, intelligenceAnimationPrompt,
+		IntelligenceProbeOptions{
+			// 动画题不限制 max_tokens（chat/completions 不发送该字段；
+			// /v1/messages 由客户端使用足够大的默认值）。
+			MaxTokens:         0,
+			MaxResponseBytes:  intelligenceProbeMaxAnimationResponseBytes,
+			FirstTokenTimeout: intelligenceAnimationFirstTokenTimeout(),
+			IdleTimeout:       intelligenceAnimationIdleTimeout(),
+			MaxDuration:       intelligenceProbeAnimationMaxDuration,
+		})
 	run.FirstTokenMs = result.FirstTokenMs
 	run.DurationMs = result.DurationMs
 	run.RawResponse = result.RawResponse
@@ -1180,6 +1236,10 @@ func (s *IntelligenceService) RunAnimationProbe(ctx context.Context, target Inte
 		run.Outcome = IntelligenceOutcomeError
 		run.ErrorKind = result.ErrorKind
 		run.ErrorMessage = result.ErrorMessage
+		if result.ErrorKind == intelligenceProbeTimeoutErrorKind && !previousWasTimeout {
+			// timeout 失败：安排一次短退避重试（不等整个 animation interval）。
+			next = started.Add(intelligenceProbeAnimationRetryDelay)
+		}
 		_, _ = s.insertProbeRun(ctx, run)
 		return
 	}

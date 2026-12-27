@@ -642,6 +642,7 @@ func TestIntelligenceSubmitAuditUsesDedicatedAuditBaseURL(t *testing.T) {
 }
 
 func (r *fakeIntelligenceRepo) MarkIntelligenceAnimationRun(ctx context.Context, targetID int64, runAt, nextAt time.Time) error {
+	r.markedAnimationNext = append(r.markedAnimationNext, nextAt)
 	return nil
 }
 
