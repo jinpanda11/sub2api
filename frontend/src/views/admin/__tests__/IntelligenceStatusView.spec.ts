@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   showError: vi.fn(),
   groupsList: vi.fn(),
   runs: vi.fn(),
+  detections: vi.fn(),
   authState: { isAdmin: true },
 }))
 
@@ -28,6 +29,7 @@ vi.mock('@/api/admin/intelligence', async (importOriginal) => ({
     deleteTarget: mocks.deleteTarget,
     artifact: mocks.artifact,
     runs: mocks.runs,
+    detections: mocks.detections,
   },
 }))
 
@@ -184,6 +186,7 @@ beforeEach(() => {
   mocks.status.mockResolvedValue(statusFixture())
   mocks.runTarget.mockResolvedValue(undefined)
   mocks.authState.isAdmin = true
+  mocks.detections.mockResolvedValue([])
   mocks.runs.mockResolvedValue([
     {
       id: 1,
