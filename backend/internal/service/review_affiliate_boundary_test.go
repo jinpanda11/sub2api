@@ -185,3 +185,35 @@ func TestReviewAffiliateExclusiveRateNotAppliedWhenNilOrInvalid(t *testing.T) {
 	repo.summaries[2].AffRebateRatePercent = &high
 	require.InDelta(t, 100.0, svc.resolveRebateRatePercent(context.Background(), repo.summaries[2]), 1e-9)
 }
+
+// TestReviewAffiliateAdminRateCombinedCap validates the exclusive+level2 100%
+// cap on admin rate updates.
+func TestReviewAffiliateAdminRateCombinedCap(t *testing.T) {
+	svc, repo := newTwoLevelFixture(t)
+	_ = repo
+	svc.settingService = affiliateTestSettingService(map[string]string{
+		SettingKeyAffiliateEnabled:          "true",
+		SettingKeyAffiliateRebateRate:       "20",
+		SettingKeyAffiliateRebateRateLevel2: "30",
+	})
+	tooHigh := 80.0
+	err := svc.AdminSetUserRebateRate(context.Background(), 1, &tooHigh)
+	require.Error(t, err, "exclusive 80% + level2 30% must be rejected")
+	okRate := 70.0
+	require.NoError(t, validateExclusiveRate(&okRate))
+}
+
+// TestReviewAffiliateRejectedRateErrorIsLocalized checks the combined-rate
+// rejection message is Chinese (admin UI is zh).
+func TestReviewAffiliateRejectedRateErrorIsLocalized(t *testing.T) {
+	svc, _ := newTwoLevelFixture(t)
+	svc.settingService = affiliateTestSettingService(map[string]string{
+		SettingKeyAffiliateEnabled:          "true",
+		SettingKeyAffiliateRebateRate:       "20",
+		SettingKeyAffiliateRebateRateLevel2: "30",
+	})
+	r := 90.0
+	err := svc.AdminSetUserRebateRate(context.Background(), 1, &r)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "不能超过 100%")
+}

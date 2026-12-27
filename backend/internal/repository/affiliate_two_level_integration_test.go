@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"testing"
 	"time"
@@ -386,4 +387,47 @@ func TestAffiliateRepository_AdminDeductionClawbackFIFO(t *testing.T) {
 		"SELECT aff_quota::double precision FROM user_affiliates WHERE user_id = $1", direct.ID), 1e-9)
 	require.InDelta(t, 0.0, querySingleFloat(t, txCtx, client,
 		"SELECT aff_quota::double precision FROM user_affiliates WHERE user_id = $1", grand.ID), 1e-9)
+}
+
+// TestAffiliateRepository_ApplyClawbackEventKeyIdempotent verifies that a
+// repeated clawback for the same event_key does not deduct quota twice and
+// returns 0 on the second call (no ledger row, no quota change).
+func TestAffiliateRepository_ApplyClawbackEventKeyIdempotent(t *testing.T) {
+	ctx := context.Background()
+	tx := testEntTx(t)
+	txCtx := dbent.NewTxContext(ctx, tx)
+	client := tx.Client()
+	repo := NewAffiliateRepository(client, integrationDB).(*affiliateRepository)
+
+	user := mustCreateAffiliateTestUser(t, client, "clawback-idem")
+	if _, err := repo.EnsureUserAffiliate(txCtx, user.ID); err != nil {
+		t.Fatalf("ensure affiliate: %v", err)
+	}
+	if _, err := client.ExecContext(txCtx, `
+INSERT INTO user_affiliate_ledger (user_id, action, amount, source_user_id, rebate_level, source_type, created_at, updated_at)
+VALUES ($1, 'accrue', 20, $1, 1, 'payment_order', NOW(), NOW())`, user.ID); err != nil {
+		t.Fatalf("seed accrue: %v", err)
+	}
+	if _, err := client.ExecContext(txCtx, `UPDATE user_affiliates SET aff_quota = 20, aff_history_quota = 20 WHERE user_id = $1`, user.ID); err != nil {
+		t.Fatalf("seed quota: %v", err)
+	}
+
+	sourceOrderID := int64(4242)
+	source := affiliateClawbackSource{
+		SourceType:    service.AffiliateSourcePaymentOrder,
+		SourceOrderID: &sourceOrderID,
+		SourceUserID:  &user.ID,
+		RebateLevel:   1,
+	}
+	first, err := repo.applyClawback(txCtx, client, user.ID, 10, false, sql.NullTime{}, source, "idem-test:1:1:10.00000000")
+	require.NoError(t, err)
+	require.InDelta(t, 10.0, first, 1e-9)
+	require.InDelta(t, 10.0, querySingleFloat(t, txCtx, client, "SELECT aff_quota::double precision FROM user_affiliates WHERE user_id = $1", user.ID), 1e-9)
+
+	second, err := repo.applyClawback(txCtx, client, user.ID, 10, false, sql.NullTime{}, source, "idem-test:1:1:10.00000000")
+	require.NoError(t, err)
+	require.Zero(t, second, "repeated event_key must not claw back again")
+	require.InDelta(t, 10.0, querySingleFloat(t, txCtx, client, "SELECT aff_quota::double precision FROM user_affiliates WHERE user_id = $1", user.ID), 1e-9,
+		"quota must not change on repeated event_key")
+	require.InDelta(t, 10.0, querySingleFloat(t, txCtx, client, "SELECT aff_clawed_back_quota::double precision FROM user_affiliates WHERE user_id = $1", user.ID), 1e-9)
 }

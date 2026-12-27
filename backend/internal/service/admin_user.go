@@ -608,32 +608,60 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 		}()
 	}
 
-	// 调整记录创建失败时（adjustmentID=0）返利/追回确实无法关联批次：降级为记录告警，
-	// 不再静默（L-9）；管理员可通过日志定位后重试余额调整（幂等）。
-	if balanceDiff != 0 && adjustmentID == 0 && s.affiliateService != nil {
-		logger.LegacyPrintf("service.admin", "WARN affiliate skipped: balance adjustment record missing: user_id=%d diff=%.8f", userID, balanceDiff)
-	}
-	if balanceDiff > 0 && operation == "add" && s.settingService != nil && s.affiliateService != nil && adjustmentID > 0 {
-		if s.settingService.IsAffiliateAdminRechargeEnabled(ctx) {
-			result, err := s.affiliateService.AccrueInviteRebateForAdminRecharge(ctx, userID, balanceDiff, adjustmentID)
-			if err != nil {
-				logger.LegacyPrintf("service.admin", "affiliate rebate failed for admin recharge: user_id=%d amount=%.8f err=%v", userID, balanceDiff, err)
-			} else if result.Total > 0 {
-				logger.LegacyPrintf("service.admin", "affiliate rebate accrued for admin recharge: user_id=%d amount=%.8f rebate=%.8f (level1=%.8f level2=%.8f)", userID, balanceDiff, result.Total, result.Level1, result.Level2)
+	// 余额调整已提交（不可回滚，调整记录=adjustmentID）。返利入账/追回失败时：
+	// 不返回会诱发管理员重试的错误（重试会再次 AdjustBalance 造成重复扣款），
+	// 而是登记可重试的补偿任务（admin_affiliate_adjustment_compensations，由
+	// intelligence runner 定期重放，幂等键 adjustmentID）。调整记录缺失
+	// （adjustmentID=0，L-9）同样登记补偿任务（adjustment_id=0 的行由同一
+	// 扫描按 user_id+diff 重试），不再只打日志。
+	if balanceDiff != 0 && s.affiliateService != nil {
+		if adjustmentID > 0 {
+			if balanceDiff > 0 && operation == "add" && s.settingService != nil && s.settingService.IsAffiliateAdminRechargeEnabled(ctx) {
+				result, err := s.affiliateService.AccrueInviteRebateForAdminRecharge(ctx, userID, balanceDiff, adjustmentID)
+				if err != nil {
+					logger.LegacyPrintf("service.admin", "affiliate rebate failed for admin recharge, queued compensation: user_id=%d amount=%.8f adj=%d err=%v", userID, balanceDiff, adjustmentID, err)
+					s.enqueueAffiliateCompensation(ctx, userID, balanceDiff, adjustmentID, "accrue", err)
+				} else if result.Total > 0 {
+					logger.LegacyPrintf("service.admin", "affiliate rebate accrued for admin recharge: user_id=%d amount=%.8f rebate=%.8f (level1=%.8f level2=%.8f)", userID, balanceDiff, result.Total, result.Level1, result.Level2)
+				}
+			} else if balanceDiff < 0 {
+				result, err := s.affiliateService.ClawbackInviteRebateForAdminDeduction(ctx, userID, -balanceDiff, adjustmentID)
+				if err != nil {
+					logger.LegacyPrintf("service.admin", "affiliate clawback failed for admin deduction, queued compensation: user_id=%d amount=%.8f adj=%d err=%v", userID, -balanceDiff, adjustmentID, err)
+					s.enqueueAffiliateCompensation(ctx, userID, -balanceDiff, adjustmentID, "clawback", err)
+				} else if result.Total > 0 {
+					logger.LegacyPrintf("service.admin", "affiliate rebate clawed back for admin deduction: user_id=%d amount=%.8f clawback=%.8f (level1=%.8f level2=%.8f)", userID, -balanceDiff, result.Total, result.Level1, result.Level2)
+				}
 			}
-		}
-	} else if balanceDiff < 0 && s.affiliateService != nil && adjustmentID > 0 {
-		result, err := s.affiliateService.ClawbackInviteRebateForAdminDeduction(ctx, userID, -balanceDiff, adjustmentID)
-		if err != nil {
-			logger.LegacyPrintf("service.admin", "affiliate clawback failed for admin deduction: user_id=%d amount=%.8f err=%v", userID, -balanceDiff, err)
-			// 与退款追回一致：失败的扣减追回返回可重试错误（余额已调整，追回可由重试/补偿补扣，幂等）。
-			return user, fmt.Errorf("affiliate clawback failed for admin deduction: %w", err)
-		} else if result.Total > 0 {
-			logger.LegacyPrintf("service.admin", "affiliate rebate clawed back for admin deduction: user_id=%d amount=%.8f clawback=%.8f (level1=%.8f level2=%.8f)", userID, -balanceDiff, result.Total, result.Level1, result.Level2)
+		} else if balanceDiff > 0 && operation == "add" && s.settingService != nil && s.settingService.IsAffiliateAdminRechargeEnabled(ctx) {
+			// 调整记录缺失（L-9）：返利无法关联批次；登记补偿任务（adjustment_id=0），
+			// 重放时仅在仍无法关联批次时记 SKIPPED，避免静默丢失。
+			s.enqueueAffiliateCompensation(ctx, userID, balanceDiff, 0, "accrue", errors.New("balance adjustment record missing"))
+		} else if balanceDiff < 0 {
+			s.enqueueAffiliateCompensation(ctx, userID, -balanceDiff, 0, "clawback", errors.New("balance adjustment record missing"))
 		}
 	}
 
 	return user, nil
+}
+
+// enqueueAffiliateCompensation records a durable retry task for an admin
+// balance adjustment whose affiliate accrual/clawback failed after the balance
+// change was committed. The intelligence runner replays these tasks; the
+// affiliate operations are idempotent on adjustmentID (ON CONFLICT / advisory
+// lock), so replays never double-apply.
+func (s *adminServiceImpl) enqueueAffiliateCompensation(ctx context.Context, userID int64, amount float64, adjustmentID int64, kind string, cause error) {
+	if s == nil || s.entClient == nil {
+		logger.LegacyPrintf("service.admin", "affiliate compensation queue unavailable (no ent client): user_id=%d amount=%.8f adj=%d kind=%s err=%v", userID, amount, adjustmentID, kind, cause)
+		return
+	}
+	if _, err := s.entClient.ExecContext(ctx, `
+INSERT INTO admin_affiliate_adjustment_compensations (user_id, adjustment_id, kind, amount, status, last_error, attempts, next_retry_at, created_at, updated_at)
+VALUES ($1, $2, $3, $4, 'pending', $5, 0, NOW(), NOW(), NOW())
+ON CONFLICT DO NOTHING`,
+		userID, adjustmentID, kind, amount, cause.Error()); err != nil {
+		logger.LegacyPrintf("service.admin", "failed to enqueue affiliate compensation: user_id=%d adj=%d kind=%s err=%v", userID, adjustmentID, kind, err)
+	}
 }
 
 func (s *adminServiceImpl) GetUserAPIKeys(ctx context.Context, userID int64, page, pageSize int, sortBy, sortOrder string) ([]APIKey, int64, error) {

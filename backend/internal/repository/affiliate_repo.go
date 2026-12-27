@@ -124,6 +124,18 @@ func (r *affiliateRepository) BindInviter(ctx context.Context, userID, inviterID
 			return err
 		}
 
+		// 邀请人必须为 active 且未软删（停用/删除的邀请人不能被新绑定）。
+		inviterInactive, err := queryAffiliateBool(txCtx, txClient,
+			`SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND (deleted_at IS NOT NULL OR status <> 'active'))`,
+			inviterID)
+		if err != nil {
+			return fmt.Errorf("query affiliate inviter status: %w", err)
+		}
+		if inviterInactive {
+			bound = false
+			return nil
+		}
+
 		// 按 user_id 顺序锁定双方档案，避免并发互绑同时通过防环检查。
 		lockRows, err := txClient.QueryContext(txCtx, `
 SELECT user_id
@@ -306,12 +318,15 @@ WHERE user_id = $1
 				sourceType = service.AffiliateSourceLegacy
 			}
 
-			// 与追回侧对称：被软删除的受益人不再入账（否则账本净额与追回策略不一致）。
-			deleted, err := queryAffiliateBool(txCtx, txClient, `SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND deleted_at IS NOT NULL)`, entry.InviterID)
+			// 与追回侧对称：软删除或已停用（status<>'active'）的受益人不再入账
+			// （否则账本净额与追回/绑定策略不一致）。
+			inactive, err := queryAffiliateBool(txCtx, txClient,
+				`SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND (deleted_at IS NOT NULL OR status <> 'active'))`,
+				entry.InviterID)
 			if err != nil {
 				return fmt.Errorf("query affiliate accrual beneficiary: %w", err)
 			}
-			if deleted {
+			if inactive {
 				continue
 			}
 
@@ -462,13 +477,14 @@ FOR UPDATE`, beneficiaryID)
 		return 0, err
 	}
 
-	// 跳过已软删除的受益人。
-	userRows, err := client.QueryContext(ctx, `SELECT deleted_at, balance::double precision FROM users WHERE id = $1`, beneficiaryID)
+	// 跳过已软删/已停用的受益人（与入账侧 AccrueQuotas 的对称控制一致）。
+	userRows, err := client.QueryContext(ctx, `SELECT deleted_at, balance::double precision, status FROM users WHERE id = $1`, beneficiaryID)
 	if err != nil {
 		return 0, fmt.Errorf("query beneficiary user: %w", err)
 	}
 	var deletedAt sql.NullTime
 	var balance float64
+	var userStatus sql.NullString
 	if !userRows.Next() {
 		if err := userRows.Err(); err != nil {
 			_ = userRows.Close()
@@ -477,7 +493,7 @@ FOR UPDATE`, beneficiaryID)
 		_ = userRows.Close()
 		return 0, nil
 	}
-	if err := userRows.Scan(&deletedAt, &balance); err != nil {
+	if err := userRows.Scan(&deletedAt, &balance, &userStatus); err != nil {
 		_ = userRows.Close()
 		return 0, err
 	}
@@ -488,8 +504,16 @@ FOR UPDATE`, beneficiaryID)
 	if err := userRows.Close(); err != nil {
 		return 0, err
 	}
-	if deletedAt.Valid {
+	if deletedAt.Valid || (userStatus.Valid && userStatus.String != "" && userStatus.String != "active") {
 		return 0, nil
+	}
+
+	// 幂等：先按 event_key 预检（frozen/available 两段）只对首次出现的部分扣减。
+	// 不再依赖「先扣额度再插流水」的顺序，避免重复调用时额度被重复扣减却无流水。
+	partExists := func(suffix string) (bool, error) {
+		return queryAffiliateBool(ctx, client,
+			`SELECT EXISTS(SELECT 1 FROM user_affiliate_ledger WHERE event_key = $1 AND action = 'clawback')`,
+			eventKeyPrefix+":"+suffix)
 	}
 
 	frozenDeduct := 0.0
@@ -497,12 +521,42 @@ FOR UPDATE`, beneficiaryID)
 		frozenDeduct = math.Min(amount, math.Max(frozenQuota, 0))
 	}
 	availableDeduct := amount - frozenDeduct
+
+	if frozenDeduct > 0 {
+		done, err := partExists("frozen")
+		if err != nil {
+			return 0, fmt.Errorf("check affiliate clawback event key: %w", err)
+		}
+		if done {
+			// 冻结部分已记账：不再从冻结额度重复扣减，剩余部分按可用额度处理。
+			availableDeduct = amount
+			frozenDeduct = 0
+		}
+	}
+	if availableDeduct > 0 {
+		done, err := partExists("available")
+		if err != nil {
+			return 0, fmt.Errorf("check affiliate clawback event key: %w", err)
+		}
+		if done {
+			availableDeduct = 0
+		}
+	}
+	if frozenDeduct <= 0 && availableDeduct <= 0 {
+		return 0, nil
+	}
+	if frozenDeduct > 0 && availableDeduct <= 0 {
+		// 已确认冻结部分可扣。
+	} else if frozenDeduct > 0 {
+		// 冻结部分已确认未处理，可用部分未处理。
+	}
+
 	newFrozen := frozenQuota - frozenDeduct
 	if newFrozen < 0 {
 		newFrozen = 0
 	}
 	newQuota := quota - availableDeduct
-	newClawedBack := clawedBackQuota + amount
+	newClawedBack := clawedBackQuota + frozenDeduct + availableDeduct
 
 	if _, err := client.ExecContext(ctx, `
 UPDATE user_affiliates
@@ -521,15 +575,7 @@ WHERE user_id = $4`,
 			return nil
 		}
 		eventKey := eventKeyPrefix + ":" + suffix
-		// 幂等：同一 event_key 已存在时视为已处理，避免唯一索引冲突导致重试失败。
-		exists, err := queryAffiliateBool(ctx, client, `SELECT EXISTS(SELECT 1 FROM user_affiliate_ledger WHERE event_key = $1 AND action = 'clawback')`, eventKey)
-		if err != nil {
-			return fmt.Errorf("check affiliate clawback event key: %w", err)
-		}
-		if exists {
-			return nil
-		}
-		_, err = client.ExecContext(ctx, `
+		_, err := client.ExecContext(ctx, `
 INSERT INTO user_affiliate_ledger (
     user_id, action, amount, source_user_id, source_order_id,
     rebate_level, via_user_id, source_type, source_ref_id, event_key,
@@ -541,8 +587,7 @@ VALUES (
     $5, $6, $7, $8, $9,
     $10, $11, $12, $13,
     $14, NOW(), NOW()
-)`,
-			beneficiaryID,
+)`, beneficiaryID,
 			-affiliateRoundTo(partAmount, 8),
 			nullableInt64Arg(source.SourceUserID),
 			nullableInt64Arg(source.SourceOrderID),
@@ -558,6 +603,10 @@ VALUES (
 			historyQuota,
 		)
 		if err != nil {
+			// 唯一索引冲突（并发重复 event_key）：视为已处理，不报错。
+			if isAffiliateUniqueViolation(err) {
+				return nil
+			}
 			return fmt.Errorf("insert affiliate clawback ledger: %w", err)
 		}
 		return nil
@@ -573,8 +622,9 @@ VALUES (
 			return 0, err
 		}
 	}
-	return affiliateRoundTo(amount, 8), nil
+	return affiliateRoundTo(frozenDeduct+availableDeduct, 8), nil
 }
+
 
 // ClawbackForOrder 按订单实际入账流水追回返利，refundAmount 是「累计已退款金额」：
 // 目标追回额 = 入账额 * refundAmount / orderAmount，与已追回额取差值再扣（部分退款
@@ -693,6 +743,58 @@ WHERE action = 'clawback'
 
 // ClawbackForAdminDeduction 按 FIFO 冲回管理员升级后充值产生、尚未追回的返利批次。
 // 旧版（legacy）管理员充值返利不参与追回。
+// --- 管理员余额调整后的返利补偿任务队列 ---
+
+// ListAdminAffiliateCompensations returns due pending compensation tasks.
+func (r *affiliateRepository) ListAdminAffiliateCompensations(ctx context.Context, limit int) ([]service.AdminAffiliateCompensationRow, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := r.client.QueryContext(ctx, `
+SELECT id, user_id, adjustment_id, kind, amount::double precision, attempts
+FROM admin_affiliate_adjustment_compensations
+WHERE status = 'pending' AND next_retry_at <= NOW()
+ORDER BY next_retry_at, id
+LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]service.AdminAffiliateCompensationRow, 0)
+	for rows.Next() {
+		var row service.AdminAffiliateCompensationRow
+		if scanErr := rows.Scan(&row.ID, &row.UserID, &row.AdjustmentID, &row.Kind, &row.Amount, &row.Attempts); scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// FinishAdminAffiliateCompensation marks a task done.
+func (r *affiliateRepository) FinishAdminAffiliateCompensation(ctx context.Context, id int64, status, lastError string) error {
+	_, err := r.client.ExecContext(ctx, `
+UPDATE admin_affiliate_adjustment_compensations
+SET status = $2, last_error = $3, updated_at = NOW()
+WHERE id = $1`, id, status, lastError)
+	return err
+}
+
+// FailAdminAffiliateCompensation records a failed attempt; after maxAttempts
+// the task becomes 'failed' (terminal), otherwise it is rescheduled after the
+// given backoff.
+func (r *affiliateRepository) FailAdminAffiliateCompensation(ctx context.Context, id int64, lastError string, backoff time.Duration, maxAttempts int) error {
+	_, err := r.client.ExecContext(ctx, `
+UPDATE admin_affiliate_adjustment_compensations
+SET attempts = attempts + 1,
+    last_error = $2,
+    status = CASE WHEN attempts + 1 >= $3 THEN 'failed' ELSE 'pending' END,
+    next_retry_at = NOW() + make_interval(secs => $4),
+    updated_at = NOW()
+WHERE id = $1`, id, lastError, maxAttempts, backoff.Seconds())
+	return err
+}
+
 func (r *affiliateRepository) ClawbackForAdminDeduction(ctx context.Context, userID int64, deductAmount float64, adjustmentID int64) (*service.AffiliateClawbackResult, error) {
 	result := &service.AffiliateClawbackResult{}
 	if userID <= 0 || deductAmount <= 0 || adjustmentID <= 0 {
@@ -715,6 +817,19 @@ func (r *affiliateRepository) ClawbackForAdminDeduction(ctx context.Context, use
 	}
 
 	err := r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
+		// 同一 adjustmentID 的并发追回串行化（advisory lock 在查询幂等状态与 lot 锁之前），
+		// 避免两个事务同时通过「是否已处理」检查后重复扣减/重复消费批次。
+		lockRows, err := txClient.QueryContext(txCtx, `SELECT pg_advisory_xact_lock($1)`, adjustmentID)
+		if err != nil {
+			return fmt.Errorf("lock admin deduction clawback: %w", err)
+		}
+		if err := lockRows.Err(); err != nil {
+			_ = lockRows.Close()
+			return err
+		}
+		if err := lockRows.Close(); err != nil {
+			return err
+		}
 		alreadyHandled, err := queryAffiliateBool(txCtx, txClient, `
 SELECT EXISTS(
     SELECT 1

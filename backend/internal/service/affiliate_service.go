@@ -788,7 +788,7 @@ func (s *AffiliateService) AdminSetUserRebateRate(ctx context.Context, userID in
 	// 专属一级比例 + 全局二级比例合计不得超过 100%（二级按实际一级截断兜底）。
 	if ratePercent != nil {
 		if rate2 := s.resolveLevel2RatePercent(ctx); rate2 > 0 && *ratePercent+rate2 > AffiliateRebateRateMax {
-			return infraerrors.BadRequest("INVALID_RATE", "exclusive level-1 rate plus level-2 rate must not exceed 100%")
+			return infraerrors.BadRequest("INVALID_RATE", "专属一级比例与全局二级比例之和不能超过 100%")
 		}
 	}
 	return s.repo.SetUserRebateRate(ctx, userID, ratePercent)
@@ -804,7 +804,7 @@ func (s *AffiliateService) AdminBatchSetUserRebateRate(ctx context.Context, user
 	}
 	if ratePercent != nil {
 		if rate2 := s.resolveLevel2RatePercent(ctx); rate2 > 0 && *ratePercent+rate2 > AffiliateRebateRateMax {
-			return infraerrors.BadRequest("INVALID_RATE", "exclusive level-1 rate plus level-2 rate must not exceed 100%")
+			return infraerrors.BadRequest("INVALID_RATE", "专属一级比例与全局二级比例之和不能超过 100%")
 		}
 	}
 	cleaned := make([]int64, 0, len(userIDs))

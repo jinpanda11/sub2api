@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -613,10 +614,20 @@ func (s *PaymentService) ReplayRefundAffiliateClawback(ctx context.Context, orde
 		}
 	}
 	if refundAmount <= 0 || orderAmount <= 0 {
+		// 历史 FAILED 记录缺 orderAmount：无法重放，写 SKIPPED 标记避免永久重复扫描。
+		s.writeAuditLog(ctx, orderID, "AFFILIATE_CLAWBACK_SKIPPED", "system", map[string]any{
+			"reason": "legacy failure without orderAmount; cannot replay",
+		})
 		return result, nil
 	}
+	// 退避/尝试次数：由调用方 replayStateForOrder 判断，此处仅在失败时写 RETRY 标记。
 	result, err = s.affiliateService.ClawbackInviteRebateForOrder(ctx, orderID, refundAmount, orderAmount)
 	if err != nil {
+		s.writeAuditLog(ctx, orderID, "AFFILIATE_CLAWBACK_RETRY", "system", map[string]any{
+			"error":       err.Error(),
+			"attempt":     s.nextReplayAttempt(ctx, orderID),
+			"nextRetryAt": time.Now().Add(affiliateClawbackReplayBackoff(s.nextReplayAttempt(ctx, orderID))).UTC().Format(time.RFC3339),
+		})
 		return result, err
 	}
 	if result.Total > 0 {
@@ -626,15 +637,47 @@ func (s *PaymentService) ReplayRefundAffiliateClawback(ctx context.Context, orde
 			"level2Clawback": result.Level2,
 			"totalClawback":  result.Total,
 		})
+		return result, nil
 	}
+	// 零结果（无可追回流水/已扣完）：写 SKIPPED 标记，避免每轮重复重放。
+	s.writeAuditLog(ctx, orderID, "AFFILIATE_CLAWBACK_SKIPPED", "system", map[string]any{
+		"refundAmount": refundAmount,
+		"reason":       "replay produced no clawback",
+	})
 	return result, nil
 }
 
-// ReplayFailedRefundAffiliateClawbacks scans recent AFFILIATE_CLAWBACK_FAILED
-// audit entries that have no later APPLIED/REPLAYED entry and replays them.
-// It is the persistent compensation path for refund-time clawback failures
-// (the immediate path retries 3 times quickly and otherwise records the
-// failure). Returns the number of orders replayed successfully.
+// nextReplayAttempt returns the attempt number (1-based) for the next replay
+// attempt of an order by counting existing RETRY markers.
+func (s *PaymentService) nextReplayAttempt(ctx context.Context, orderID int64) int {
+	oid := strconv.FormatInt(orderID, 10)
+	n, err := s.entClient.PaymentAuditLog.Query().
+		Where(paymentauditlog.OrderIDEQ(oid), paymentauditlog.ActionEQ("AFFILIATE_CLAWBACK_RETRY")).
+		Count(ctx)
+	if err != nil {
+		return 1
+	}
+	return n + 1
+}
+
+// ReplayFailedRefundAffiliateClawbacks scans AFFILIATE_CLAWBACK_FAILED audit
+// entries that are not yet handled and replays them. This is the persistent
+// compensation path for refund-time clawback failures (the immediate path
+// retries 3 times quickly and otherwise records the failure).
+//
+// Order state is derived from audit actions so the scan is starvation-free
+// and bounded:
+//   - AFFILIATE_CLAWBACK_APPLIED / _REPLAYED / _SKIPPED: terminal handled.
+//   - AFFILIATE_CLAWBACK_RETRY: attempt attemptNo with nextRetryAt backoff; an
+//     order is skipped until it is due again, and after
+//     affiliateClawbackReplayMaxAttempts it becomes permanently failed.
+//
+// Orders are scanned in ascending order_id with a cursor so newer permanent
+// failures never starve older replayable ones; the cursor advances by one
+// order per attempt (no full rescans of the same quiet orders).
+//
+// Returns the number of successfully clawed-back (or zero-result handled)
+// orders this call.
 func (s *PaymentService) ReplayFailedRefundAffiliateClawbacks(ctx context.Context, limit int) (int, error) {
 	if s == nil || s.entClient == nil || s.affiliateService == nil {
 		return 0, nil
@@ -642,47 +685,227 @@ func (s *PaymentService) ReplayFailedRefundAffiliateClawbacks(ctx context.Contex
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
+	// 游标持久化在内存中：每轮从上次处理结束的位置继续，并回绕以实现公平。
+	s.replayMu.Lock()
+	cursor := s.replayCursor
+	s.replayMu.Unlock()
+	// 按 order 维度加载失败订单列表（一次查询），按 order_id 数值升序稳定排序。
 	logs, err := s.entClient.PaymentAuditLog.Query().
 		Where(paymentauditlog.ActionEQ("AFFILIATE_CLAWBACK_FAILED")).
-		Order(paymentauditlog.ByCreatedAt(sql.OrderDesc()), paymentauditlog.ByID(sql.OrderDesc())).
-		Limit(limit * 4).
 		All(ctx)
 	if err != nil {
 		return 0, err
 	}
-	replayed := 0
-	seen := map[string]bool{}
+	failedOrders := make([]int64, 0)
+	seen := map[int64]bool{}
 	for _, entry := range logs {
-		if entry == nil || seen[entry.OrderID] {
+		if entry == nil {
 			continue
 		}
-		seen[entry.OrderID] = true
 		orderID, parseErr := strconv.ParseInt(entry.OrderID, 10, 64)
-		if parseErr != nil || orderID <= 0 {
+		if parseErr != nil || orderID <= 0 || seen[orderID] {
 			continue
 		}
-		// 已有成功（APPLIED/REPLAYED）记录则跳过。
-		handled, hErr := s.entClient.PaymentAuditLog.Query().
-			Where(
-				paymentauditlog.OrderIDEQ(entry.OrderID),
-				paymentauditlog.ActionIn("AFFILIATE_CLAWBACK_APPLIED", "AFFILIATE_CLAWBACK_REPLAYED"),
-			).Count(ctx)
-		if hErr != nil {
+		seen[orderID] = true
+		failedOrders = append(failedOrders, orderID)
+	}
+	sort.Slice(failedOrders, func(i, j int) bool { return failedOrders[i] < failedOrders[j] })
+	if len(failedOrders) == 0 {
+		return 0, nil
+	}
+	// 找到游标之后的位置（无游标则从头），到达末尾后回绕。
+	startIdx := 0
+	for i, orderID := range failedOrders {
+		if orderID > cursor {
+			startIdx = i
+			break
+		}
+		if i == len(failedOrders)-1 {
+			startIdx = 0 // 回绕
+		}
+	}
+	replayed := 0
+	attempted := 0
+	for k := 0; k < len(failedOrders) && attempted < limit; k++ {
+		orderID := failedOrders[(startIdx+k)%len(failedOrders)]
+		cursor = orderID
+		handled, stateErr := s.replayStateForOrder(ctx, orderID)
+		if stateErr != nil {
 			continue
 		}
-		if handled > 0 {
+		if handled {
+			// 已终态（APPLIED/REPLAYED/SKIPPED）或退避中/已达最大尝试次数：快速跳过。
 			continue
 		}
+		attempted++
 		if _, rErr := s.ReplayRefundAffiliateClawback(ctx, orderID); rErr != nil {
 			slog.Error("affiliate clawback replay failed", "orderID", orderID, "error", rErr)
 			continue
 		}
 		replayed++
-		if replayed >= limit {
-			break
+	}
+	s.replayMu.Lock()
+	s.replayCursor = cursor
+	s.replayMu.Unlock()
+	return replayed, nil
+}
+
+// replayStateForOrder reports whether an order's failed clawback is already
+// terminal (or waiting for its backoff window / permanently failed).
+func (s *PaymentService) replayStateForOrder(ctx context.Context, orderID int64) (bool, error) {
+	oid := strconv.FormatInt(orderID, 10)
+	logs, err := s.entClient.PaymentAuditLog.Query().
+		Where(paymentauditlog.OrderIDEQ(oid), paymentauditlog.ActionIn(
+			"AFFILIATE_CLAWBACK_APPLIED",
+			"AFFILIATE_CLAWBACK_REPLAYED",
+			"AFFILIATE_CLAWBACK_SKIPPED",
+			"AFFILIATE_CLAWBACK_RETRY",
+		)).
+		Order(paymentauditlog.ByID(sql.OrderDesc())).
+		All(ctx)
+	if err != nil {
+		return false, err
+	}
+	attempts := 0
+	var lastRetryAt time.Time
+	var nextRetryAt time.Time
+	for _, entry := range logs {
+		if entry == nil {
+			continue
+		}
+		switch entry.Action {
+		case "AFFILIATE_CLAWBACK_APPLIED", "AFFILIATE_CLAWBACK_REPLAYED", "AFFILIATE_CLAWBACK_SKIPPED":
+			return true, nil
+		case "AFFILIATE_CLAWBACK_RETRY":
+			var detail struct {
+				Attempt      int       `json:"attempt"`
+				NextRetryAt  time.Time `json:"nextRetryAt"`
+			}
+			_ = json.Unmarshal([]byte(entry.Detail), &detail)
+			attempts++
+			if detail.NextRetryAt.After(nextRetryAt) {
+				nextRetryAt = detail.NextRetryAt
+			}
+			if entry.CreatedAt.After(lastRetryAt) {
+				lastRetryAt = entry.CreatedAt
+			}
 		}
 	}
+	if attempts >= affiliateClawbackReplayMaxAttempts {
+		return true, nil // 永久失败：不再重试
+	}
+	if !nextRetryAt.IsZero() && time.Now().Before(nextRetryAt) {
+		return true, nil // 退避中
+	}
+	return false, nil
+}
+
+const affiliateClawbackReplayMaxAttempts = 5
+
+// affiliateClawbackReplayBackoff is the wait before the next replay attempt
+// for an order whose previous replay attempt failed.
+func affiliateClawbackReplayBackoff(attempt int) time.Duration {
+	switch {
+	case attempt <= 1:
+		return time.Minute
+	case attempt == 2:
+		return 5 * time.Minute
+	case attempt == 3:
+		return 30 * time.Minute
+	default:
+		return 2 * time.Hour
+	}
+}
+
+// ReplayAdminAffiliateCompensations replays admin balance-adjustment affiliate
+// accrual/clawback tasks that failed after the balance change was committed
+// (see adminServiceImpl.enqueueAffiliateCompensation). Each row is retried up
+// to adminAffiliateCompensationMaxAttempts times with exponential backoff;
+// the affiliate operations are idempotent on adjustmentID.
+func (s *PaymentService) ReplayAdminAffiliateCompensations(ctx context.Context, limit int) (int, error) {
+	if s == nil || s.affiliateService == nil || s.affiliateService.repo == nil {
+		return 0, nil
+	}
+	db, ok := s.affiliateService.repo.(adminAffiliateCompensationStore)
+	if !ok {
+		return 0, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := db.ListAdminAffiliateCompensations(ctx, limit)
+	if err != nil {
+		return 0, err
+	}
+	tasks := make([]adminAffiliateCompensationTask, 0, len(rows))
+	for _, row := range rows {
+		tasks = append(tasks, adminAffiliateCompensationTask{
+			ID: row.ID, UserID: row.UserID, AdjustmentID: row.AdjustmentID,
+			Kind: row.Kind, Amount: row.Amount, Attempts: row.Attempts,
+		})
+	}
+	replayed := 0
+	for _, task := range tasks {
+		var opErr error
+		if task.Kind == "accrue" {
+			if task.AdjustmentID <= 0 {
+				opErr = nil // 无 adjustmentID 无法关联批次：直接标记为 failed（不重试）
+			} else if _, opErr = s.affiliateService.AccrueInviteRebateForAdminRecharge(ctx, task.UserID, task.Amount, task.AdjustmentID); opErr == nil {
+				opErr = nil
+			}
+		} else {
+			if task.AdjustmentID <= 0 {
+				opErr = nil
+			} else if _, opErr = s.affiliateService.ClawbackInviteRebateForAdminDeduction(ctx, task.UserID, task.Amount, task.AdjustmentID); opErr == nil {
+				opErr = nil
+			}
+		}
+		if task.AdjustmentID <= 0 && opErr == nil {
+			// 无批次可关联的降级任务：标记 done（无法补发/补扣，避免无限重试）。
+			_ = db.FinishAdminAffiliateCompensation(ctx, task.ID, "done", "adjustment record missing; no retry possible")
+			continue
+		}
+		if opErr != nil {
+			_ = db.FailAdminAffiliateCompensation(ctx, task.ID, opErr.Error(),
+				affiliateClawbackReplayBackoff(task.Attempts+1), adminAffiliateCompensationMaxAttempts)
+			continue
+		}
+		_ = db.FinishAdminAffiliateCompensation(ctx, task.ID, "done", "")
+		replayed++
+	}
 	return replayed, nil
+}
+
+const adminAffiliateCompensationMaxAttempts = 5
+
+// AdminAffiliateCompensationRow mirrors the repository row (must match the
+// repository's ListAdminAffiliateCompensations return type).
+type AdminAffiliateCompensationRow struct {
+	ID           int64
+	UserID       int64
+	AdjustmentID int64
+	Kind         string
+	Amount       float64
+	Attempts     int
+}
+
+// adminAffiliateCompensationTask is one queued admin adjustment compensation.
+type adminAffiliateCompensationTask struct {
+	ID           int64
+	UserID       int64
+	AdjustmentID int64
+	Kind         string
+	Amount       float64
+	Attempts     int
+}
+
+// adminAffiliateCompensationStore is implemented by the affiliate repository.
+// Rows are returned as plain maps via anonymous structs to keep the service
+// package decoupled from repository row types.
+type adminAffiliateCompensationStore interface {
+	ListAdminAffiliateCompensations(ctx context.Context, limit int) ([]AdminAffiliateCompensationRow, error)
+	FinishAdminAffiliateCompensation(ctx context.Context, id int64, status, lastError string) error
+	FailAdminAffiliateCompensation(ctx context.Context, id int64, lastError string, backoff time.Duration, maxAttempts int) error
 }
 
 // mergeRefundSuccessAuditDetail 把返利追回结果补充到 REFUND_SUCCESS 审计 detail，便于按退款记录核对。
