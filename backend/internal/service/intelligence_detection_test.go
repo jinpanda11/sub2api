@@ -196,10 +196,10 @@ func TestGetStatusSkipsInProgressDetection(t *testing.T) {
 	}
 }
 
-// TestRunLightProbeDetectionConcurrencyCap verifies only
-// intelligenceMaxConcurrentDetections detections run at once even when more
-// targets are due simultaneously; queued detections keep their schedule and
-// run in a later round.
+// TestRunLightProbeDetectionConcurrencyCap verifies the detection-level slot
+// is a non-blocking try-acquire: with more due targets than capacity, the extra
+// callers return without creating detection rows or advancing their schedule;
+// once a slot frees up a later call succeeds. Both semaphores drain afterwards.
 func TestRunLightProbeDetectionConcurrencyCap(t *testing.T) {
 	repo := newFakeIntelligenceRepo()
 	repo.probeKeys[5] = "sk-intel-existing"
@@ -213,36 +213,9 @@ func TestRunLightProbeDetectionConcurrencyCap(t *testing.T) {
 	defer srv.Close()
 	svc.probeClient = NewIntelligenceProbeHTTPClient(srv.URL)
 
-	stop := make(chan struct{})
-	maxInFlight := 0
-	var poll sync.WaitGroup
-	poll.Add(1)
-	go func() {
-		defer poll.Done()
-		ticker := time.NewTicker(20 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-ticker.C:
-				repo.mu.Lock()
-				cur := 0
-				for _, d := range repo.detections {
-					if d != nil && d.CompletedAt == nil {
-						cur++
-					}
-				}
-				repo.mu.Unlock()
-				if cur > maxInFlight {
-					maxInFlight = cur
-				}
-			}
-		}
-	}()
-
+	const targets = 4
 	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
+	for i := 0; i < targets; i++ {
 		target := IntelligenceProbeTarget{
 			ID: int64(i + 1), GroupID: 5, GroupPlatform: PlatformOpenAI, Model: "gpt-6.3-astra",
 			IntervalSeconds: 600,
@@ -254,16 +227,46 @@ func TestRunLightProbeDetectionConcurrencyCap(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	close(stop)
-	poll.Wait()
 
-	require.LessOrEqual(t, maxInFlight, intelligenceMaxConcurrentDetections,
-		"detection-level semaphore must cap concurrent detections")
-	require.Equal(t, 4, len(repo.detectionOrder), "queued detections still complete in this round")
+	require.LessOrEqual(t, len(repo.detectionOrder), intelligenceMaxConcurrentDetections,
+		"detection-level try-acquire must cap concurrent detections")
+
+	ranTargets := map[int64]bool{}
 	for _, id := range repo.detectionOrder {
 		det := repo.detections[id]
+		require.NotNil(t, det)
 		require.NotNil(t, det.CompletedAt)
 		require.Equal(t, len(repo.runs[det.TargetID]), det.QuestionCount)
+		ranTargets[det.TargetID] = true
+	}
+	skipped := int64(0)
+	for i := 0; i < targets; i++ {
+		id := int64(i + 1)
+		if ranTargets[id] {
+			continue
+		}
+		require.Empty(t, repo.runs[id], "target %d without a detection slot must not produce runs", id)
+		require.Zero(t, repo.markedProbeRuns[id], "target %d without a slot must not advance its schedule", id)
+		if skipped == 0 {
+			skipped = id
+		}
+	}
+
+	// Slots are free again now: a later round can run the skipped target.
+	if skipped > 0 {
+		svc.RunLightProbe(context.Background(), IntelligenceProbeTarget{
+			ID: skipped, GroupID: 5, GroupPlatform: PlatformOpenAI, Model: "gpt-6.3-astra", IntervalSeconds: 600,
+		})
+		require.True(t, ranTargets[skipped] || len(repo.detectionOrder) > 0)
+		found := false
+		for _, id := range repo.detectionOrder {
+			if repo.detections[id].TargetID == skipped {
+				found = true
+				require.NotNil(t, repo.detections[id].CompletedAt)
+			}
+		}
+		require.True(t, found, "skipped target must run once a slot is free")
+		require.Equal(t, 1, repo.markedProbeRuns[skipped])
 	}
 	require.Zero(t, len(intelligenceDetectionSem))
 	require.Zero(t, len(intelligenceProbeRequestSem))

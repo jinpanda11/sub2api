@@ -827,6 +827,12 @@ func TestIntelligenceGatewayBaseURLFallsBackWhenStoredValueInvalid(t *testing.T)
 }
 
 func (r *fakeIntelligenceRepo) MarkIntelligenceProbeRun(ctx context.Context, targetID int64, runAt, nextAt time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.markedProbeRuns == nil {
+		r.markedProbeRuns = map[int64]int{}
+	}
+	r.markedProbeRuns[targetID]++
 	return nil
 }
 

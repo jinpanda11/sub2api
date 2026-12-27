@@ -14,10 +14,12 @@ import (
 const (
 	intelligenceRunnerLockKey      = "intelligence:runner"
 	// 一次推理检测 = 50 题 × 每题最长 intelligenceProbeReasoningTimeout(120s)，
-	// 检测内并发 8；同时进行的检测数受 intelligenceMaxConcurrentDetections(2) 限制，
-	// 全局请求槽 intelligenceMaxConcurrentProbeRequests(16)。多目标同时到期的最坏
-	// 耗时 = 2×50=100 题 ÷ 16 槽 ≈ ceil(100/16)=7 波 × 120s ≈ 14 分钟 < 20 分钟；
-	// 其余到期目标顺延到下一轮（next_probe_at 不变，ListDue 仍会取到），不丢。
+	// 检测内并发 8；同时进行的检测数受 intelligenceMaxConcurrentDetections(2) 限制
+	// （runDueProbes 的非阻塞 try-acquire 保证同进程最多 2 个在跑；多实例部署由
+	// leader 锁保证单实例调度），全局请求槽 intelligenceMaxConcurrentProbeRequests(16)。
+	// 最坏耗时 = 2 个在跑检测 × 50 题 = 100 题 ÷ 16 槽 ≈ ceil(100/16)=7 波 × 120s
+	// ≈ 14 分钟 < 20 分钟周期；本轮没拿到槽位的到期目标不建检测行、不推进
+	// next_probe_at，由后续 tick 的 ListDue 自然再取，不丢也不会被截断成假故障。
 	// 周期与 leader 锁必须容纳单轮最坏耗时，否则在途检测会被 ctx 取消；动画/审计
 	// 轮询与检测同轮并发执行且不依赖检测完成，不会被饿死。
 	intelligenceRunnerLockTTL      = 25 * time.Minute

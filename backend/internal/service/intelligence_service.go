@@ -1313,9 +1313,9 @@ func intelligenceAnimationIdleTimeout() time.Duration {
 // next_probe_at advances by interval_seconds from this run's start.
 func (s *IntelligenceService) RunLightProbe(ctx context.Context, target IntelligenceProbeTarget) {
 	started := s.clock()
-	// 检测级并发上限：同时最多 intelligenceMaxConcurrentDetections 个检测在跑，
-	// 使多目标同时到期的最坏总耗时落在单轮周期预算内（见 intelligence_runner.go）。
-	// 槽位获取失败（ctx 取消）时不建检测行、不推进调度，目标留给下一轮。
+	// 检测级并发上限：同时最多 intelligenceMaxConcurrentDetections 个检测在跑。
+	// 非阻塞尝试获取：拿不到槽位（或 ctx 已取消）直接 return，不建检测行、不推进
+	// 调度；该目标保持原 next_probe_at，由下一轮 ListDue 自然再取（见 runner 注释的最坏耗时推导）。
 	if !acquireIntelligenceDetectionSlot(ctx) {
 		logger.LegacyPrintf("service.intelligence", "[Intelligence] detection concurrency limit reached; defer target=%d to next cycle", target.ID)
 		return
@@ -1447,8 +1447,11 @@ const intelligenceMaxConcurrentDetections = 2
 
 var intelligenceDetectionSem = make(chan struct{}, intelligenceMaxConcurrentDetections)
 
+// acquireIntelligenceDetectionSlot 是非阻塞的尝试获取：槽位已满立即返回
+// false，调用方（RunLightProbe）直接 return——不建检测行、不推进 next_probe_at，
+// 到期目标由 ListDueIntelligenceProbeTargets 在后续 tick 自然再取，不丢。
+// 先检查取消是为了让已取消的 ctx 与"槽满"一样走提前返回路径。
 func acquireIntelligenceDetectionSlot(ctx context.Context) bool {
-	// 先检查取消：select 在两个分支都就绪时随机选择，避免已取消的 ctx 仍抢到槽位。
 	select {
 	case <-ctx.Done():
 		return false
@@ -1457,7 +1460,7 @@ func acquireIntelligenceDetectionSlot(ctx context.Context) bool {
 	select {
 	case intelligenceDetectionSem <- struct{}{}:
 		return true
-	case <-ctx.Done():
+	default:
 		return false
 	}
 }

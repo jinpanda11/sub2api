@@ -38,6 +38,7 @@ type fakeIntelligenceRepo struct {
 	disabledGroups    map[int64]bool
 	detections        map[int64]*IntelligenceDetection
 	detectionOrder    []int64
+	markedProbeRuns   map[int64]int
 	probeRequests     int
 	nextID            int64
 	failCreate        error
