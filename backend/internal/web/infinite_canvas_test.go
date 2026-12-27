@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -63,6 +64,40 @@ func TestInfiniteCanvasHandlerServesEmbeddedAppSameOrigin(t *testing.T) {
 		if !strings.Contains(csp, "'unsafe-eval'") {
 			t.Fatalf("canvas CSP must allow 'unsafe-eval' for provider scripts: %s", csp)
 		}
+		if !cspDirectiveHasValue(csp, "connect-src", "data:") || !cspDirectiveHasValue(csp, "connect-src", "blob:") {
+			t.Fatalf("canvas CSP connect-src must allow data:/blob: for generated image blobs: %s", csp)
+		}
+		if !cspDirectiveHasValue(csp, "img-src", "data:") || !cspDirectiveHasValue(csp, "img-src", "blob:") {
+			t.Fatalf("canvas CSP img-src must allow data:/blob: for generated image blobs: %s", csp)
+		}
+	})
+
+	t.Run("embedded build decodes data URLs without fetch", func(t *testing.T) {
+		entries, err := fs.ReadDir(infiniteCanvasEmbedded, "canvas_dist/assets")
+		if err != nil {
+			t.Fatalf("read embedded canvas assets: %v", err)
+		}
+		foundRuntime := false
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".js") {
+				continue
+			}
+			data, err := fs.ReadFile(infiniteCanvasEmbedded, "canvas_dist/assets/"+entry.Name())
+			if err != nil {
+				t.Fatalf("read embedded canvas asset %s: %v", entry.Name(), err)
+			}
+			body := string(data)
+			if !strings.Contains(body, "ImageResponseError") {
+				continue
+			}
+			foundRuntime = true
+			if !strings.Contains(body, "Invalid data URL") || !strings.Contains(body, "data:/i.test") {
+				t.Fatalf("embedded canvas runtime %s is missing direct data URL decoding; rebuild canvas_dist", entry.Name())
+			}
+		}
+		if !foundRuntime {
+			t.Fatal("embedded canvas runtime bundle not found")
+		}
 	})
 
 	t.Run("serves built static files", func(t *testing.T) {
@@ -115,6 +150,22 @@ func TestInfiniteCanvasHandlerServesEmbeddedAppSameOrigin(t *testing.T) {
 			t.Fatalf("status = %d body = %q", rec.Code, rec.Body.String())
 		}
 	})
+}
+
+func cspDirectiveHasValue(policy, directive, value string) bool {
+	for _, rawDirective := range strings.Split(policy, ";") {
+		fields := strings.Fields(strings.TrimSpace(rawDirective))
+		if len(fields) == 0 || !strings.EqualFold(fields[0], directive) {
+			continue
+		}
+		for _, field := range fields[1:] {
+			if field == value {
+				return true
+			}
+		}
+		return false
+	}
+	return false
 }
 
 func TestInfiniteCanvasHandlerDisabledReturnsNotInstalled(t *testing.T) {

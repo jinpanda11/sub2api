@@ -141,7 +141,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	}
 	if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite &&
 		service.IsExplicitImageGenerationIntentValidated("/v1/responses", reqModel, body) &&
-		!service.GroupAllowsImageGeneration(apiKey.Group) {
+		imageGenerationPermissionDenied(apiKey) {
 		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
 		h.responsesErrorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return

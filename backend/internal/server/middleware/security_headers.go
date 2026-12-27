@@ -172,8 +172,60 @@ func AllowSameOriginCanvasEmbedHeaders(header http.Header) {
 		if !directiveHasValue(relaxed, "script-src", "'unsafe-eval'") {
 			relaxed = addToDirective(relaxed, "script-src", "'unsafe-eval'")
 		}
+		// Infinite Canvas 会把生图结果 data: URL 转为 Blob、并读取 blob: 预览/下载，
+		// 需要 connect-src 放行 data:/blob:（同时确保图片展示允许 data:/blob:）。
+		for _, directive := range []string{"connect-src", "img-src"} {
+			for _, value := range []string{"data:", "blob:"} {
+				relaxed = ensureCanvasDirectiveValue(relaxed, directive, value)
+			}
+		}
 		header.Add("Content-Security-Policy", relaxed)
 	}
+}
+
+// ensureCanvasDirectiveValue appends value to directive without narrowing custom
+// policies that omit the directive: browsers fall back to default-src in that
+// case, so the new directive inherits default-src sources first.
+func ensureCanvasDirectiveValue(policy, directive, value string) string {
+	if directiveHasValue(policy, directive, value) {
+		return policy
+	}
+	if _, ok := cspDirectiveEnd(policy, directive); ok {
+		return addToDirective(policy, directive, value)
+	}
+	sources := directiveSources(policy, "default-src")
+	if len(sources) == 0 {
+		return policy
+	}
+	values := make([]string, 0, len(sources)+1)
+	for _, source := range sources {
+		if !strings.EqualFold(source, "'none'") {
+			values = append(values, source)
+		}
+	}
+	values = append(values, value)
+	return appendCSPDirective(policy, directive, values...)
+}
+
+func directiveSources(policy, directive string) []string {
+	for _, raw := range strings.Split(policy, ";") {
+		fields := strings.Fields(strings.TrimSpace(raw))
+		if len(fields) > 0 && strings.EqualFold(fields[0], directive) {
+			return fields[1:]
+		}
+	}
+	return nil
+}
+
+func appendCSPDirective(policy, directive string, values ...string) string {
+	trimmed := strings.TrimSpace(policy)
+	if trimmed != "" && !strings.HasSuffix(trimmed, ";") {
+		trimmed += ";"
+	}
+	if trimmed != "" {
+		trimmed += " "
+	}
+	return trimmed + directive + " " + strings.Join(values, " ") + ";"
 }
 
 func allowSameOriginFrameAncestors(policy string) string {
@@ -234,7 +286,7 @@ func enhanceCSPPolicy(policy string) string {
 func directiveHasValue(policy, directive, value string) bool {
 	for _, rawDirective := range strings.Split(policy, ";") {
 		fields := strings.Fields(strings.TrimSpace(rawDirective))
-		if len(fields) == 0 || fields[0] != directive {
+		if len(fields) == 0 || !strings.EqualFold(fields[0], directive) {
 			continue
 		}
 		for _, field := range fields[1:] {
@@ -271,7 +323,7 @@ func cspDirectiveEnd(policy, directive string) (int, bool) {
 			end = start + relativeEnd
 		}
 		fields := strings.Fields(policy[start:end])
-		if len(fields) > 0 && fields[0] == directive {
+		if len(fields) > 0 && strings.EqualFold(fields[0], directive) {
 			return end, true
 		}
 		if end == len(policy) {
