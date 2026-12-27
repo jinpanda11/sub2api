@@ -38,7 +38,7 @@ export default {
         stateTitle: 'State',
         stateDesc: 'Uses the lower of the latest 50 and 24h pass rates: 98%+ stable, 90%+ fluctuating, below 90% high risk. Five consecutive request failures show request error; fewer than 10 probes show observing.',
         animationTitle: 'Animation task',
-        animationDesc: 'Periodically asks the model for a looping SVG animation of a pelican riding a bicycle. The output must actually move (pedaling, spinning wheels, etc.); a static SVG is rejected. The page runs the generated code directly to display the animation. Every model gets the same prompt. For visual comparison only; excluded from pass rate and service score.'
+        animationDesc: 'Periodically asks the model to draw an SVG of a pelican riding a bicycle that moves. The page runs the generated code directly to display the animation; a static SVG without animation is rejected. Every model gets the same prompt. For visual comparison only; excluded from pass rate and service score.'
       },
       card: {
         passRate: 'Pass rate',

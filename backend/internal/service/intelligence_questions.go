@@ -45,7 +45,7 @@ var legacyIntelligenceQuestions = []intelligenceQuestion{
 const (
 	intelligenceQuestionRound   = 10 * time.Minute
 	intelligenceReasoningPrompt = "请解答下面的推理题。请先独立思考，最后单独一行只写：最终答案：<你的答案>。\n\n题目：%s"
-	intelligenceAnimationPrompt = "请生成可直接运行的单文件 HTML，使用内联 SVG 绘制鹈鹕骑自行车的二维循环动画。画面必须真正动起来，不能输出静止的 SVG：鹈鹕双腿要交替踩踏、自行车车轮要持续旋转、身体和翅膀要有随骑行产生的起伏，并形成自然无缝的循环。请使用浏览器原生支持的 SMIL（<animate>/<animateTransform>）或 CSS @keyframes 实现动画（也可配合 requestAnimationFrame），动画必须自动播放并持续循环，不要依赖用户点击；不要只做颜色或透明度变化。画面以鹈鹕和自行车为主体，展示清晰的身体结构、踩踏动作和车轮转动，配合协调的背景、配色与层次。请输出完整 HTML，样式和动画代码放在 <style> 或内联 SVG 中，不要依赖任何外部资源，不要代码围栏或解释文字。"
+	intelligenceAnimationPrompt = "生成一个骑自行车的鹈鹕的 SVG，会动的的，你不需要任何测试，画出来就行"
 )
 
 // intelligenceRound selects the round bucket and question shared by all
