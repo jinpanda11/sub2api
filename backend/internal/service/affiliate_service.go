@@ -357,6 +357,8 @@ func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64)
 	} else {
 		availableQuota = roundTo(availableQuota, 8)
 	}
+	effectiveRate := s.resolveRebateRatePercent(ctx, summary)
+	effectiveLevel2 := math.Min(s.resolveLevel2RatePercent(ctx), math.Max(0, 100-effectiveRate))
 	return &AffiliateDetail{
 		UserID:                           summary.UserID,
 		AffCode:                          summary.AffCode,
@@ -368,8 +370,8 @@ func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64)
 		AffFrozenQuota:                   summary.AffFrozenQuota,
 		AffHistoryQuota:                  summary.AffHistoryQuota,
 		AffClawedBackQuota:               summary.AffClawedBackQuota,
-		EffectiveRebateRatePercent:       s.resolveRebateRatePercent(ctx, summary),
-		EffectiveRebateRateLevel2Percent: s.resolveLevel2RatePercent(ctx),
+		EffectiveRebateRatePercent:       effectiveRate,
+		EffectiveRebateRateLevel2Percent: effectiveLevel2,
 		Invitees:                         invitees,
 		Level2Invitees:                   level2Invitees,
 	}, nil
@@ -504,10 +506,6 @@ func (s *AffiliateService) accrueInviteRebates(
 	// 一级返利
 	rate1 := s.resolveRebateRatePercent(ctx, inviterSummary)
 	rebate1 := roundTo(baseRechargeAmount*(rate1/100), 8)
-	rebate1, err = s.truncateAffiliateRebateByCap(ctx, inviterID, inviteeUserID, rebate1, perInviteeCap)
-	if err != nil {
-		return result, err
-	}
 	if rebate1 > 0 {
 		entries = append(entries, AffiliateAccrualEntry{
 			InviterID:     inviterID,
@@ -523,17 +521,14 @@ func (s *AffiliateService) accrueInviteRebates(
 	}
 
 	// 二级返利：X -> P -> G，只到两跳；防自返/重复
-	if rate2 := s.resolveLevel2RatePercent(ctx); rate2 > 0 && inviterSummary.InviterID != nil {
+	// 二级比例按实际一级比例（含专属覆盖）截断，保证一级+二级合计不超过 100%。
+	if rate2 := math.Min(s.resolveLevel2RatePercent(ctx), math.Max(0, 100-rate1)); rate2 > 0 && inviterSummary.InviterID != nil {
 		grandInviterID := *inviterSummary.InviterID
 		if grandInviterID > 0 && grandInviterID != inviteeUserID && grandInviterID != inviterID {
 			if _, err := s.repo.EnsureUserAffiliate(ctx, grandInviterID); err != nil {
 				return result, err
 			}
 			rebate2 := roundTo(baseRechargeAmount*(rate2/100), 8)
-			rebate2, err = s.truncateAffiliateRebateByCap(ctx, grandInviterID, inviteeUserID, rebate2, perInviteeCap)
-			if err != nil {
-				return result, err
-			}
 			if rebate2 > 0 {
 				via := inviterID
 				entries = append(entries, AffiliateAccrualEntry{
@@ -574,26 +569,6 @@ func (s *AffiliateService) accrueInviteRebates(
 	return result, nil
 }
 
-// truncateAffiliateRebateByCap 按「返利获得人 + 充值来源用户」的净累计返利截断本次返利。
-func (s *AffiliateService) truncateAffiliateRebateByCap(ctx context.Context, inviterID, inviteeUserID int64, rebate, perInviteeCap float64) (float64, error) {
-	if rebate <= 0 {
-		return 0, nil
-	}
-	if perInviteeCap <= 0 {
-		return rebate, nil
-	}
-	existing, err := s.repo.GetAccruedRebateFromInvitee(ctx, inviterID, inviteeUserID)
-	if err != nil {
-		return 0, err
-	}
-	if existing >= perInviteeCap {
-		return 0, nil
-	}
-	if remaining := perInviteeCap - existing; rebate > remaining {
-		rebate = roundTo(remaining, 8)
-	}
-	return rebate, nil
-}
 
 // ClawbackInviteRebateForOrder 在支付订单退款成功终态追回该订单实际入账的一级/二级返利。
 func (s *AffiliateService) ClawbackInviteRebateForOrder(ctx context.Context, orderID int64, refundAmount, orderAmount float64) (AffiliateClawbackResult, error) {
@@ -810,6 +785,12 @@ func (s *AffiliateService) AdminSetUserRebateRate(ctx context.Context, userID in
 	if err := validateExclusiveRate(ratePercent); err != nil {
 		return err
 	}
+	// 专属一级比例 + 全局二级比例合计不得超过 100%（二级按实际一级截断兜底）。
+	if ratePercent != nil {
+		if rate2 := s.resolveLevel2RatePercent(ctx); rate2 > 0 && *ratePercent+rate2 > AffiliateRebateRateMax {
+			return infraerrors.BadRequest("INVALID_RATE", "exclusive level-1 rate plus level-2 rate must not exceed 100%")
+		}
+	}
 	return s.repo.SetUserRebateRate(ctx, userID, ratePercent)
 }
 
@@ -820,6 +801,11 @@ func (s *AffiliateService) AdminBatchSetUserRebateRate(ctx context.Context, user
 	}
 	if err := validateExclusiveRate(ratePercent); err != nil {
 		return err
+	}
+	if ratePercent != nil {
+		if rate2 := s.resolveLevel2RatePercent(ctx); rate2 > 0 && *ratePercent+rate2 > AffiliateRebateRateMax {
+			return infraerrors.BadRequest("INVALID_RATE", "exclusive level-1 rate plus level-2 rate must not exceed 100%")
+		}
 	}
 	cleaned := make([]int64, 0, len(userIDs))
 	for _, uid := range userIDs {

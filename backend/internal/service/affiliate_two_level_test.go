@@ -61,20 +61,45 @@ func (r *affiliateTwoLevelRepoStub) BindInviter(context.Context, int64, int64) (
 }
 
 func (r *affiliateTwoLevelRepoStub) AccrueQuotas(_ context.Context, entries []AffiliateAccrualEntry, adminLot *AffiliateAdminRechargeLot) ([]float64, error) {
-	r.entries = append(r.entries, entries...)
-	if adminLot != nil {
-		cp := *adminLot
-		r.adminLots = append(r.adminLots, &cp)
-	}
+	// 模拟仓储在同一事务内按净累计返利截断单人上限（生产实现见 affiliate_repo.go）。
 	applied := make([]float64, len(entries))
 	for i, entry := range entries {
-		applied[i] = entry.Amount
+		amount := entry.Amount
+		if entry.PerInviteeCap > 0 {
+			existing := r.accruedByPair[[2]int64{entry.InviterID, entry.InviteeUserID}]
+			if existing >= entry.PerInviteeCap {
+				amount = 0
+			} else if remaining := entry.PerInviteeCap - existing; amount > remaining {
+				amount = remaining
+			}
+		}
+		if amount <= 0 {
+			continue
+		}
+		entryCopy := entry
+		entryCopy.Amount = amount
+		r.entries = append(r.entries, entryCopy)
+		r.recordAccrued(entry, amount)
+		applied[i] = amount
+	}
+	if adminLot != nil && len(r.entries) > 0 {
+		cp := *adminLot
+		r.adminLots = append(r.adminLots, &cp)
 	}
 	return applied, nil
 }
 
 func (r *affiliateTwoLevelRepoStub) GetAccruedRebateFromInvitee(_ context.Context, inviterID, inviteeUserID int64) (float64, error) {
 	return r.accruedByPair[[2]int64{inviterID, inviteeUserID}], nil
+}
+
+// recordAccrued maintains the stub's running per-pair net accrual so the cap
+// truncation in AccrueQuotas sees previous entries (mirrors the ledger SUM).
+func (r *affiliateTwoLevelRepoStub) recordAccrued(entry AffiliateAccrualEntry, amount float64) {
+	if r.accruedByPair == nil {
+		r.accruedByPair = map[[2]int64]float64{}
+	}
+	r.accruedByPair[[2]int64{entry.InviterID, entry.InviteeUserID}] += amount
 }
 
 func (r *affiliateTwoLevelRepoStub) ClawbackForOrder(_ context.Context, orderID int64, refundAmount, orderAmount float64) (*AffiliateClawbackResult, error) {

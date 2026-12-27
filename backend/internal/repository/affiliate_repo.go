@@ -213,6 +213,19 @@ func (r *affiliateRepository) AccrueQuotas(ctx context.Context, entries []servic
 
 	err := r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
 		if adminLot != nil && adminLot.AdjustmentID > 0 {
+			// 同一 adjustmentID 的并发入账用 advisory lock 串行化，再检查批次是否已存在，
+			// 避免两个事务同时通过 EXISTS 检查后双发返利。
+			lockRows, err := txClient.QueryContext(txCtx, `SELECT pg_advisory_xact_lock($1)`, adminLot.AdjustmentID)
+			if err != nil {
+				return fmt.Errorf("lock affiliate admin lot: %w", err)
+			}
+			if err := lockRows.Err(); err != nil {
+				_ = lockRows.Close()
+				return err
+			}
+			if err := lockRows.Close(); err != nil {
+				return err
+			}
 			exists, err := queryAffiliateBool(txCtx, txClient,
 				`SELECT EXISTS(SELECT 1 FROM user_affiliate_admin_recharge_lots WHERE adjustment_id = $1)`,
 				adminLot.AdjustmentID)
@@ -291,6 +304,15 @@ WHERE user_id = $1
 			sourceType := entry.SourceType
 			if sourceType == "" {
 				sourceType = service.AffiliateSourceLegacy
+			}
+
+			// 与追回侧对称：被软删除的受益人不再入账（否则账本净额与追回策略不一致）。
+			deleted, err := queryAffiliateBool(txCtx, txClient, `SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND deleted_at IS NOT NULL)`, entry.InviterID)
+			if err != nil {
+				return fmt.Errorf("query affiliate accrual beneficiary: %w", err)
+			}
+			if deleted {
+				continue
 			}
 
 			// freezeHours > 0: add to frozen quota; == 0: add to available quota directly
@@ -498,7 +520,16 @@ WHERE user_id = $4`,
 		if partAmount <= 0 {
 			return nil
 		}
-		_, err := client.ExecContext(ctx, `
+		eventKey := eventKeyPrefix + ":" + suffix
+		// 幂等：同一 event_key 已存在时视为已处理，避免唯一索引冲突导致重试失败。
+		exists, err := queryAffiliateBool(ctx, client, `SELECT EXISTS(SELECT 1 FROM user_affiliate_ledger WHERE event_key = $1 AND action = 'clawback')`, eventKey)
+		if err != nil {
+			return fmt.Errorf("check affiliate clawback event key: %w", err)
+		}
+		if exists {
+			return nil
+		}
+		_, err = client.ExecContext(ctx, `
 INSERT INTO user_affiliate_ledger (
     user_id, action, amount, source_user_id, source_order_id,
     rebate_level, via_user_id, source_type, source_ref_id, event_key,
@@ -519,7 +550,7 @@ VALUES (
 			nullableInt64Arg(source.ViaUserID),
 			source.SourceType,
 			nullableInt64Arg(source.SourceRefID),
-			eventKeyPrefix+":"+suffix,
+			eventKey,
 			frozenValue,
 			balance,
 			newQuota,
@@ -545,8 +576,13 @@ VALUES (
 	return affiliateRoundTo(amount, 8), nil
 }
 
-// ClawbackForOrder 按订单实际入账流水追回返利：部分退款按比例累计，全额退款扣完；
-// 只处理升级后 source_type='payment_order' 的流水，历史 legacy 流水不追溯。
+// ClawbackForOrder 按订单实际入账流水追回返利，refundAmount 是「累计已退款金额」：
+// 目标追回额 = 入账额 * refundAmount / orderAmount，与已追回额取差值再扣（部分退款
+// 累计、重复调用幂等）。只处理升级后 source_type='payment_order' 的流水，历史 legacy 流水不追溯。
+//
+// 注意：当前 PrepareRefund 只允许 COMPLETED/REFUND_REQUESTED/REFUND_FAILED 状态的订单发起
+// 退款（不含 PARTIALLY_REFUNDED），所以 count>1 的累计路径在管理端流程中尚不可达（一次性
+// 全额退款即为终态）；此处语义按累计设计，便于后续放开部分退款时直接复用。
 func (r *affiliateRepository) ClawbackForOrder(ctx context.Context, orderID int64, refundAmount, orderAmount float64) (*service.AffiliateClawbackResult, error) {
 	result := &service.AffiliateClawbackResult{}
 	if orderID <= 0 || refundAmount <= 0 || orderAmount <= 0 {

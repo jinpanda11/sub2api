@@ -608,6 +608,11 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 		}()
 	}
 
+	// 调整记录创建失败时（adjustmentID=0）返利/追回确实无法关联批次：降级为记录告警，
+	// 不再静默（L-9）；管理员可通过日志定位后重试余额调整（幂等）。
+	if balanceDiff != 0 && adjustmentID == 0 && s.affiliateService != nil {
+		logger.LegacyPrintf("service.admin", "WARN affiliate skipped: balance adjustment record missing: user_id=%d diff=%.8f", userID, balanceDiff)
+	}
 	if balanceDiff > 0 && operation == "add" && s.settingService != nil && s.affiliateService != nil && adjustmentID > 0 {
 		if s.settingService.IsAffiliateAdminRechargeEnabled(ctx) {
 			result, err := s.affiliateService.AccrueInviteRebateForAdminRecharge(ctx, userID, balanceDiff, adjustmentID)
@@ -621,6 +626,8 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 		result, err := s.affiliateService.ClawbackInviteRebateForAdminDeduction(ctx, userID, -balanceDiff, adjustmentID)
 		if err != nil {
 			logger.LegacyPrintf("service.admin", "affiliate clawback failed for admin deduction: user_id=%d amount=%.8f err=%v", userID, -balanceDiff, err)
+			// 与退款追回一致：失败的扣减追回返回可重试错误（余额已调整，追回可由重试/补偿补扣，幂等）。
+			return user, fmt.Errorf("affiliate clawback failed for admin deduction: %w", err)
 		} else if result.Total > 0 {
 			logger.LegacyPrintf("service.admin", "affiliate rebate clawed back for admin deduction: user_id=%d amount=%.8f clawback=%.8f (level1=%.8f level2=%.8f)", userID, -balanceDiff, result.Total, result.Level1, result.Level2)
 		}

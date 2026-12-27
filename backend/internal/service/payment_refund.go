@@ -551,6 +551,7 @@ func (s *PaymentService) applyAffiliateClawbackForRefund(ctx context.Context, or
 		slog.Error("affiliate clawback failed after refund", "orderID", order.ID, "error", err)
 		s.writeAuditLog(ctx, order.ID, "AFFILIATE_CLAWBACK_FAILED", "system", map[string]any{
 			"refundAmount": refundAmount,
+			"orderAmount":  order.Amount,
 			"error":        err.Error(),
 		})
 		s.mergeRefundSuccessAuditDetail(ctx, order.ID, map[string]any{
@@ -584,6 +585,104 @@ func (s *PaymentService) applyAffiliateClawbackForRefund(ctx context.Context, or
 		"level2Clawback": result.Level2,
 		"totalClawback":  result.Total,
 	})
+}
+
+// ReplayRefundAffiliateClawback 重放某订单上次失败的返利追回（读 AFFILIATE_CLAWBACK_FAILED
+// 审计取回 refundAmount/orderAmount，幂等重入；成功写 AFFILIATE_CLAWBACK_REPLAYED）。
+func (s *PaymentService) ReplayRefundAffiliateClawback(ctx context.Context, orderID int64) (AffiliateClawbackResult, error) {
+	var result AffiliateClawbackResult
+	if s == nil || s.affiliateService == nil || s.entClient == nil || orderID <= 0 {
+		return result, nil
+	}
+	logs, err := s.GetOrderAuditLogs(ctx, orderID)
+	if err != nil {
+		return result, err
+	}
+	var refundAmount, orderAmount float64
+	for _, entry := range logs {
+		if entry == nil || entry.Action != "AFFILIATE_CLAWBACK_FAILED" {
+			continue
+		}
+		var detail struct {
+			RefundAmount float64 `json:"refundAmount"`
+			OrderAmount  float64 `json:"orderAmount"`
+		}
+		_ = json.Unmarshal([]byte(entry.Detail), &detail)
+		if detail.RefundAmount > 0 && detail.OrderAmount > 0 {
+			refundAmount, orderAmount = detail.RefundAmount, detail.OrderAmount
+		}
+	}
+	if refundAmount <= 0 || orderAmount <= 0 {
+		return result, nil
+	}
+	result, err = s.affiliateService.ClawbackInviteRebateForOrder(ctx, orderID, refundAmount, orderAmount)
+	if err != nil {
+		return result, err
+	}
+	if result.Total > 0 {
+		s.writeAuditLog(ctx, orderID, "AFFILIATE_CLAWBACK_REPLAYED", "system", map[string]any{
+			"refundAmount":   refundAmount,
+			"level1Clawback": result.Level1,
+			"level2Clawback": result.Level2,
+			"totalClawback":  result.Total,
+		})
+	}
+	return result, nil
+}
+
+// ReplayFailedRefundAffiliateClawbacks scans recent AFFILIATE_CLAWBACK_FAILED
+// audit entries that have no later APPLIED/REPLAYED entry and replays them.
+// It is the persistent compensation path for refund-time clawback failures
+// (the immediate path retries 3 times quickly and otherwise records the
+// failure). Returns the number of orders replayed successfully.
+func (s *PaymentService) ReplayFailedRefundAffiliateClawbacks(ctx context.Context, limit int) (int, error) {
+	if s == nil || s.entClient == nil || s.affiliateService == nil {
+		return 0, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	logs, err := s.entClient.PaymentAuditLog.Query().
+		Where(paymentauditlog.ActionEQ("AFFILIATE_CLAWBACK_FAILED")).
+		Order(paymentauditlog.ByCreatedAt(sql.OrderDesc()), paymentauditlog.ByID(sql.OrderDesc())).
+		Limit(limit * 4).
+		All(ctx)
+	if err != nil {
+		return 0, err
+	}
+	replayed := 0
+	seen := map[string]bool{}
+	for _, entry := range logs {
+		if entry == nil || seen[entry.OrderID] {
+			continue
+		}
+		seen[entry.OrderID] = true
+		orderID, parseErr := strconv.ParseInt(entry.OrderID, 10, 64)
+		if parseErr != nil || orderID <= 0 {
+			continue
+		}
+		// 已有成功（APPLIED/REPLAYED）记录则跳过。
+		handled, hErr := s.entClient.PaymentAuditLog.Query().
+			Where(
+				paymentauditlog.OrderIDEQ(entry.OrderID),
+				paymentauditlog.ActionIn("AFFILIATE_CLAWBACK_APPLIED", "AFFILIATE_CLAWBACK_REPLAYED"),
+			).Count(ctx)
+		if hErr != nil {
+			continue
+		}
+		if handled > 0 {
+			continue
+		}
+		if _, rErr := s.ReplayRefundAffiliateClawback(ctx, orderID); rErr != nil {
+			slog.Error("affiliate clawback replay failed", "orderID", orderID, "error", rErr)
+			continue
+		}
+		replayed++
+		if replayed >= limit {
+			break
+		}
+	}
+	return replayed, nil
 }
 
 // mergeRefundSuccessAuditDetail 把返利追回结果补充到 REFUND_SUCCESS 审计 detail，便于按退款记录核对。
