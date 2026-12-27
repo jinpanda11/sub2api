@@ -41,7 +41,9 @@ func sanitizeIntelligenceAnimationHTML(raw string) (html string, hasSVG, hasAnim
 		strings.Contains(clean, "<set ") ||
 		strings.Contains(clean, "<set>")
 	hasCSS := intelligenceHasActiveCSSAnimation(clean)
-	hasJS := intelligenceJSAnimationCallRe.MatchString(clean)
+	// JavaScript 动画检测只作用于 <script> 块内容与 on* 事件属性值，
+	// 避免可见文本中的撇号/URL 被当作 JS 字符串或注释而吞掉后续标记。
+	hasJS := intelligenceJSAnimationCallRe.MatchString(intelligenceExtractJSContexts(doc))
 	hasAnimation = hasSMIL || hasCSS || hasJS
 	return doc, true, hasAnimation, true
 }
@@ -56,8 +58,37 @@ var (
 
 func intelligenceStripMarkupComments(s string) string {
 	s = intelligenceHTMLCommentRe.ReplaceAllString(s, " ")
-	s = intelligenceCSSCommentRe.ReplaceAllString(s, " ")
-	return intelligenceStripJSStringsAndComments(s)
+	return intelligenceCSSCommentRe.ReplaceAllString(s, " ")
+}
+
+// intelligenceExtractJSContexts returns the JS-bearing parts of the document
+// for animation-call detection: the bodies of <script> blocks and the values
+// of on* event attributes (e.g. onload="..."). Strings and comments inside
+// those contexts are stripped so mere mentions of setTimeout( do not count.
+// Visible text elsewhere (apostrophes, URLs) is never interpreted as JS.
+var (
+	intelligenceScriptBlockRe   = regexp.MustCompile(`(?is)<script\b[^>]*>(.*?)</script\s*>`)
+	intelligenceEventAttrRe     = regexp.MustCompile(`(?i)\bon[a-z]+\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
+)
+
+func intelligenceExtractJSContexts(doc string) string {
+	var b strings.Builder
+	for _, match := range intelligenceScriptBlockRe.FindAllStringSubmatch(doc, -1) {
+		if len(match) > 1 {
+			b.WriteString(intelligenceStripJSStringsAndComments(match[1]))
+			b.WriteByte('\n')
+		}
+	}
+	for _, match := range intelligenceEventAttrRe.FindAllStringSubmatch(doc, -1) {
+		for _, group := range match[1:] {
+			if group != "" {
+				b.WriteString(intelligenceStripJSStringsAndComments(group))
+				b.WriteByte('\n')
+				break
+			}
+		}
+	}
+	return b.String()
 }
 
 // intelligenceStripJSStringsAndComments removes JS string literals, template

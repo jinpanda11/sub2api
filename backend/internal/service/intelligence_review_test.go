@@ -80,6 +80,7 @@ func TestIntelligenceUpdateTargetModelChangeResetsScheduleAndBaseline(t *testing
 func TestIntelligenceDeleteTargetDisablesProbeKeyWhenGroupBecomesEmpty(t *testing.T) {
 	repo := newFakeIntelligenceRepo()
 	repo.probeKeys[5] = "sk-intel-group-5"
+	repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 	repo.targets = []IntelligenceProbeTarget{
 		{ID: 1, GroupID: 5, Model: "a"},
 		{ID: 2, GroupID: 5, Model: "b"},
@@ -134,6 +135,7 @@ func TestIntelligenceArtifactRenderToken(t *testing.T) {
 func TestIntelligenceSubmitAuditDoneImmediatelyPolls(t *testing.T) {
 	repo := newFakeIntelligenceRepo()
 	repo.probeKeys[5] = "sk-intel-existing"
+	repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 	svc := newTestIntelligenceService(repo)
 	svc.gatewayBaseURLOverride = "https://sub2api.example"
 	var polls int
@@ -173,6 +175,7 @@ func TestIntelligenceSubmitAuditTransientCooldownAndBackoff(t *testing.T) {
 	t.Run("503 sets cooldown and short retry", func(t *testing.T) {
 		repo := newFakeIntelligenceRepo()
 		repo.probeKeys[5] = "sk-intel-existing"
+		repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 		svc := newTestIntelligenceService(repo)
 		svc.gatewayBaseURLOverride = "https://sub2api.example"
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -199,6 +202,7 @@ func TestIntelligenceSubmitAuditTransientCooldownAndBackoff(t *testing.T) {
 	t.Run("consecutive 5xx failures back off and record at threshold", func(t *testing.T) {
 		repo := newFakeIntelligenceRepo()
 		repo.probeKeys[5] = "sk-intel-existing"
+		repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 		svc := newTestIntelligenceService(repo)
 		svc.now = func() time.Time { return time.Now().UTC() }
 		svc.gatewayBaseURLOverride = "https://sub2api.example"
@@ -610,6 +614,7 @@ func TestIntelligenceAuditBaseURLSettingIsSeparateFromSiteURL(t *testing.T) {
 func TestIntelligenceSubmitAuditUsesDedicatedAuditBaseURL(t *testing.T) {
 	repo := newFakeIntelligenceRepo()
 	repo.probeKeys[5] = "sk-intel-existing"
+	repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 	settingRepo := &intelligenceSettingRepoStub{values: map[string]string{
 		SettingKeyFrontendURL:              "https://site.example/",
 		SettingKeyIntelligenceAuditBaseURL: "https://audit.example",
@@ -659,6 +664,7 @@ func (r *fakeIntelligenceRepo) InsertIntelligenceProbeArtifact(ctx context.Conte
 func TestIntelligenceRunAnimationProbeRejectsStaticSVG(t *testing.T) {
 	repo := newFakeIntelligenceRepo()
 	repo.probeKeys[5] = "sk-intel-existing"
+	repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 	svc := newTestIntelligenceService(repo)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -734,6 +740,7 @@ func (r *fakeIntelligenceRepo) MarkIntelligenceProbeRun(ctx context.Context, tar
 func TestIntelligenceRunLightProbeUsesChanshuiQuestion(t *testing.T) {
 	repo := newFakeIntelligenceRepo()
 	repo.probeKeys[5] = "sk-intel-existing"
+	repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 	svc := newTestIntelligenceService(repo)
 	_, question := intelligenceRound(svc.clock())
 	require.NotNil(t, question.Chanshui)

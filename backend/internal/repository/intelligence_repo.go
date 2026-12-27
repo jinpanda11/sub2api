@@ -767,30 +767,37 @@ func (r *intelligenceRepository) PruneIntelligenceData(ctx context.Context, befo
 // DisableExpiredIntelligenceProbeKeys marks expired internal probe API keys as
 // disabled so they no longer linger as "active" rows; called periodically by
 // the intelligence runner. Only touches keys owned by the reserved probe user.
-func (r *intelligenceRepository) DisableExpiredIntelligenceProbeKeys(ctx context.Context) (int64, error) {
-	res, err := r.db.ExecContext(ctx, `
+func (r *intelligenceRepository) DisableExpiredIntelligenceProbeKeys(ctx context.Context) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, `
 		UPDATE api_keys k
 		SET status = 'disabled', updated_at = NOW()
 		FROM users u
 		WHERE k.user_id = u.id
 			AND LOWER(u.email) = LOWER($1) AND LOWER(u.username) = LOWER($2) AND u.notes = $3
 			AND k.status = 'active' AND k.deleted_at IS NULL
-			AND k.expires_at IS NOT NULL AND k.expires_at <= NOW()`,
+			AND k.expires_at IS NOT NULL AND k.expires_at <= NOW()
+		RETURNING k.key`,
 		service.IntelligenceProbeUserEmail,
 		service.IntelligenceProbeUsername,
 		service.IntelligenceProbeUserMarker)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	affected, _ := res.RowsAffected()
-	return affected, nil
+	defer func() { _ = rows.Close() }()
+	keys := make([]string, 0)
+	for rows.Next() {
+		var key string
+		if scanErr := rows.Scan(&key); scanErr != nil {
+			return nil, scanErr
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
 }
 
-func (r *intelligenceRepository) FindIntelligenceProbeAPIKey(ctx context.Context, groupID int64) (int64, string, bool, error) {
-	var id int64
-	var key string
-	err := r.db.QueryRowContext(ctx, `
-		SELECT k.id, k.key
+func (r *intelligenceRepository) FindIntelligenceProbeAPIKey(ctx context.Context, groupID int64) (id int64, key string, expiresAt time.Time, found bool, err error) {
+	err = r.db.QueryRowContext(ctx, `
+		SELECT k.id, k.key, k.expires_at
 		FROM api_keys k
 		JOIN users u ON u.id = k.user_id
 		WHERE LOWER(u.email) = LOWER($1) AND LOWER(u.username) = LOWER($2) AND u.notes = $3
@@ -804,14 +811,14 @@ func (r *intelligenceRepository) FindIntelligenceProbeAPIKey(ctx context.Context
 		service.IntelligenceProbeUserMarker,
 		groupID,
 		probeKeyName(groupID),
-	).Scan(&id, &key)
+	).Scan(&id, &key, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, "", false, nil
+		return 0, "", time.Time{}, false, nil
 	}
 	if err != nil {
-		return 0, "", false, err
+		return 0, "", time.Time{}, false, err
 	}
-	return id, key, true, nil
+	return id, key, expiresAt, true, nil
 }
 
 func probeKeyName(groupID int64) string {

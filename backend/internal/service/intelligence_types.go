@@ -314,8 +314,8 @@ type IntelligenceRepository interface {
 	CacheRatesIntelligence24h(ctx context.Context, groupIDs []int64, since time.Time, excludeUserID int64) (map[int64]IntelligenceCacheRate, error)
 	PruneIntelligenceData(ctx context.Context, before time.Time) error
 
-	FindIntelligenceProbeAPIKey(ctx context.Context, groupID int64) (id int64, key string, found bool, err error)
-	DisableExpiredIntelligenceProbeKeys(ctx context.Context) (int64, error)
+	FindIntelligenceProbeAPIKey(ctx context.Context, groupID int64) (id int64, key string, expiresAt time.Time, found bool, err error)
+	DisableExpiredIntelligenceProbeKeys(ctx context.Context) ([]string, error)
 
 	CreateIntelligenceAuditJob(ctx context.Context, job *IntelligenceAuditJob) error
 	UpdateIntelligenceAuditJobSubmitted(ctx context.Context, id int64, auditID, pollURL, status string, expiresAt int64, keyFingerprint string) error

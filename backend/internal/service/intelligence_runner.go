@@ -147,6 +147,7 @@ func (r *IntelligenceRunnerService) RunOnce(ctx context.Context) {
 	r.pollActiveAudits(ctx)
 	r.submitDueAudit(ctx)
 	r.replayFailedAffiliateClawbacks(ctx)
+	r.disableExpiredProbeKeys(ctx)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -165,6 +166,7 @@ func (r *IntelligenceRunnerService) RunOnce(ctx context.Context) {
 // refund time. Implemented by *PaymentService (ReplayRefundAffiliateClawback).
 type affiliateClawbackReplayer interface {
 	ReplayFailedRefundAffiliateClawbacks(ctx context.Context, limit int) (int, error)
+	ReplayAdminAffiliateCompensations(ctx context.Context, limit int) (int, error)
 }
 
 // SetAffiliateClawbackReplayer injects the optional refund-clawback replayer.
@@ -180,6 +182,9 @@ func (r *IntelligenceRunnerService) replayFailedAffiliateClawbacks(ctx context.C
 	}
 	if _, err := r.affiliateClawbackReplayer.ReplayFailedRefundAffiliateClawbacks(ctx, 50); err != nil {
 		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] replay failed affiliate clawbacks error: %v", err)
+	}
+	if _, err := r.affiliateClawbackReplayer.ReplayAdminAffiliateCompensations(ctx, 50); err != nil {
+		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] replay admin affiliate compensations error: %v", err)
 	}
 }
 
@@ -294,12 +299,37 @@ func (r *IntelligenceRunnerService) maybePrune(ctx context.Context) {
 	if err := r.svc.repo.PruneIntelligenceData(pruneCtx, now.Add(-intelligenceRetention)); err != nil && !errors.Is(err, context.Canceled) {
 		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] prune error: %v", err)
 	}
-	// 过期探针 Key 仍保持 active 会让网关鉴权走完整缓存路径；定期禁用已过期的
-	// 探针 Key，避免残留（新 key 由 EnsureProbeAPIKey 在下次探测时创建）。
-	if disabled, err := r.svc.repo.DisableExpiredIntelligenceProbeKeys(pruneCtx); err != nil {
+}
+
+// disableExpiredProbeKeys runs on every cycle (not gated by the 24h prune
+// interval): expired probe keys are marked disabled and their auth cache
+// entries invalidated so gateway auth stops rejecting them via stale cache
+// entries. New keys are created lazily by EnsureProbeAPIKey.
+func (r *IntelligenceRunnerService) disableExpiredProbeKeys(ctx context.Context) {
+	if r == nil || r.svc == nil || r.svc.repo == nil {
+		return
+	}
+	keys, err := r.svc.repo.DisableExpiredIntelligenceProbeKeys(ctx)
+	if err != nil {
 		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] disable expired probe keys error: %v", err)
-	} else if disabled > 0 {
-		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] disabled %d expired probe keys", disabled)
+		return
+	}
+	if len(keys) == 0 {
+		return
+	}
+	r.svc.invalidateProbeKeyAuthCache(ctx, keys)
+	logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] disabled %d expired probe keys", len(keys))
+}
+
+// invalidateProbeKeyAuthCache drops cached auth entries for disabled probe keys.
+func (s *IntelligenceService) invalidateProbeKeyAuthCache(ctx context.Context, keys []string) {
+	if s == nil || s.apiKeyCacheInvalidator == nil || len(keys) == 0 {
+		return
+	}
+	invalidateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	for _, key := range keys {
+		s.apiKeyCacheInvalidator.InvalidateAuthCacheByKey(invalidateCtx, key)
 	}
 }
 

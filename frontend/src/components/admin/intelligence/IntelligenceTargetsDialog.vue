@@ -41,6 +41,13 @@
         >
           {{ t('admin.intelligence.settings.auditBaseUrlRejected', { reason: auditSettings.audit_base_url_reject_reason || '' }) }}
         </p>
+        <p
+          v-if="auditSettings?.site_url_rejected"
+          class="mt-1.5 text-[11px] text-amber-700 dark:text-amber-400"
+          data-testid="intelligence-settings-site-url-rejected"
+        >
+          {{ t('admin.intelligence.settings.siteUrlRejected', { reason: auditSettings.site_url_reject_reason || '' }) }}
+        </p>
         <p v-if="settingsError" class="mt-1.5 text-[11px] text-rose-600 dark:text-rose-400">{{ settingsError }}</p>
       </div>
 

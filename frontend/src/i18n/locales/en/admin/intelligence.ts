@@ -19,6 +19,7 @@ export default {
         auditBaseUrlPlaceholder: 'https://your-sub2api.example.com',
         auditBaseUrlHint: 'HTTPS entry used by chanshui to reach this site for standard audits; it must share the Site URL origin or belong to an origin allowed by deployment config (http://localhost is allowed for local debugging). Leave empty to fall back to Site URL. This does not affect password reset links in emails.',
         auditBaseUrlRejected: 'The stored audit callback URL failed validation ({reason}) and the site URL is being used instead.',
+        siteUrlRejected: 'The site URL failed audit callback validation ({reason}); standard audits cannot be submitted.',
         save: 'Save',
         saved: 'Standard audit settings saved',
         invalidUrl: 'Enter a valid http(s) URL, or leave empty to use Site URL',

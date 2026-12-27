@@ -133,18 +133,22 @@ func newChanshuiAuditClient() *chanshuiAuditClient {
 func intelligenceGuardedTransport() *http.Transport {
 	base := http.DefaultTransport.(*http.Transport).Clone()
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	// 解析一次并校验全部候选 IP，然后直接拨号到已验证的 IP（不再二次解析），
+	// 避免 DNS rebinding 的 TOCTOU；TLS 握手的 ServerName 仍由 http.Transport 按
+	// 原始 URL hostname 设置（base.DialContext 返回已建立的 TCP 连接，TLS 在之上
+	// 由 Transport 自己的 TLSClientConfig 用请求 hostname 完成）。
 	base.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		host, _, err := net.SplitHostPort(addr)
+		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
 			return nil, err
 		}
 		host = strings.TrimSuffix(strings.ToLower(host), ".")
-		allowLoopback := chanshuiAllowPrivate() && (host == "localhost" || host == "127.0.0.1" || host == "::1")
+		allowLoopback := chanshuiAllowPrivate()
 		if ip := net.ParseIP(host); ip != nil {
-			if err := validateResolvedAuditIP(ip, allowLoopback); err != nil {
+			if err := validateResolvedAuditIP(ip, allowLoopback && ip.IsLoopback()); err != nil {
 				return nil, err
 			}
-			return dialer.DialContext(ctx, network, addr)
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
 		}
 		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 		if err != nil {
@@ -153,12 +157,27 @@ func intelligenceGuardedTransport() *http.Transport {
 		if len(ips) == 0 {
 			return nil, errors.New("无法解析 chanshui 服务地址")
 		}
+		var firstErr error
 		for _, ip := range ips {
-			if err := validateResolvedAuditIP(ip.IP, allowLoopback); err != nil {
-				return nil, err
+			loopback := ip.IP.IsLoopback() && (host == "localhost" || allowLoopback)
+			if err := validateResolvedAuditIP(ip.IP, loopback); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			if firstErr == nil {
+				firstErr = dialErr
 			}
 		}
-		return dialer.DialContext(ctx, network, addr)
+		if firstErr == nil {
+			firstErr = errors.New("无法连接 chanshui 服务地址")
+		}
+		return nil, firstErr
 	}
 	return base
 }
@@ -465,10 +484,23 @@ func classifyIntelligenceFingerprint(expectedModel, topModel string, fingerprint
 	}
 	confidenceReached, hasConfidenceReached := fingerprint["confidence_reached"].(bool)
 	lowConfidence := asBool(fingerprint["low_confidence"])
-	topProb := asFloat(fingerprint["top_prob"])
+	topProb, probValid := intelligenceClampRatio(fingerprint["top_prob"])
+	if !probValid {
+		// 缺失/非法/越界 top_prob：无法按概率判定置信度。若显式 confidence_reached
+		// 已给出则沿用其值；否则归类为 inconclusive（与落库值一致）。
+		if !hasConfidenceReached {
+			return IntelligenceFingerprintInconclusive
+		}
+	}
 	confident := confidenceReached
 	if !hasConfidenceReached {
 		confident = topProb >= 0.90
+	}
+	// 越界的 top_prob（如 5.0）即便 confidence_reached=true 也不可信 -> inconclusive。
+	if rawTop, ok := fingerprint["top_prob"]; ok && rawTop != nil {
+		if _, valid := intelligenceClampRatio(rawTop); !valid {
+			return IntelligenceFingerprintInconclusive
+		}
 	}
 	if lowConfidence || !confident {
 		return IntelligenceFingerprintInconclusive

@@ -424,7 +424,7 @@ describe('AnimationPreview', () => {
       created_at: '2026-12-26T05:10:00Z',
     }
     mocks.artifact
-      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=1.expired' })
+      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=7.1.expired' })
       .mockRejectedValueOnce(new Error('network'))
     const meta = {
       id: 8,
@@ -467,8 +467,8 @@ describe('AnimationPreview', () => {
       created_at: '2026-12-26T05:10:00Z',
     }
     mocks.artifact
-      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=1.first' })
-      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=2.second' })
+      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=7.1.first' })
+      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=7.2.second' })
     const meta = {
       id: 8,
       run_id: 9,
@@ -515,7 +515,7 @@ describe('AnimationPreview', () => {
         created_at: '2026-12-26T05:10:00Z',
       }
       mocks.artifact
-        .mockResolvedValueOnce({ ...base, render_url: `/api/v1/intelligence/artifacts/8/render?token=${nowSec + 1800}.first` })
+        .mockResolvedValueOnce({ ...base, render_url: `/api/v1/intelligence/artifacts/8/render?token=7.${nowSec + 1800}.first` })
         .mockResolvedValueOnce({ ...base, render_url: `/api/v1/intelligence/artifacts/8/render?token=${nowSec + 1800}.second` })
       const meta = {
         id: 8,

@@ -235,10 +235,12 @@ func (s *IntelligenceService) EnsureProbeAPIKey(ctx context.Context, groupID int
 	}
 	s.probeKeyMu.Lock()
 	defer s.probeKeyMu.Unlock()
-	if id, key, found, err := s.repo.FindIntelligenceProbeAPIKey(ctx, groupID); err != nil {
+	if id, key, exp, found, err := s.repo.FindIntelligenceProbeAPIKey(ctx, groupID); err != nil {
 		return "", err
 	} else if found && id > 0 && key != "" {
-		if exp := s.probeKeyExpiresAt(ctx, id); exp.IsZero() || exp.Sub(s.clock()) >= require {
+		// 剩余有效期不足（临近过期）时轮换到新 key；旧 key 保持 active 直到自然过期，
+		// 不打断在途请求（网关仍会在过期后拒绝旧 key）。
+		if !exp.IsZero() && exp.Sub(s.clock()) >= require {
 			return key, nil
 		}
 		// 剩余有效期不足：轮换到新 key（旧 key 在过期前仍可用）。
@@ -273,12 +275,6 @@ func (s *IntelligenceService) EnsureProbeAPIKey(ctx context.Context, groupID int
 		return key, nil
 	}
 	return "", errors.New("failed to create intelligence probe key")
-}
-
-// probeKeyExpiresAt returns the expiry of a stored probe key, or the zero time
-// when unknown (the repository's Find already filters expired keys).
-func (s *IntelligenceService) probeKeyExpiresAt(_ context.Context, _ int64) time.Time {
-	return time.Time{}
 }
 
 func (s *IntelligenceService) probeUserID(ctx context.Context) int64 {
@@ -1446,6 +1442,10 @@ type IntelligenceSettings struct {
 	// site URL. Admins should surface AuditBaseURLRejectReason.
 	AuditBaseURLRejected     bool   `json:"audit_base_url_rejected"`
 	AuditBaseURLRejectReason string `json:"audit_base_url_reject_reason,omitempty"`
+	// SiteURLRejected is true when the configured site URL is not a valid
+	// audit callback either; its reason is exposed for admins.
+	SiteURLRejected     bool   `json:"site_url_rejected"`
+	SiteURLRejectReason string `json:"site_url_reject_reason,omitempty"`
 }
 
 func (s *IntelligenceService) GetSettings(ctx context.Context) *IntelligenceSettings {
@@ -1455,6 +1455,8 @@ func (s *IntelligenceService) GetSettings(ctx context.Context) *IntelligenceSett
 		ChanshuiBaseURL:          s.chanshui.serviceURL(),
 		AuditBaseURLRejected:     diag.StoredRejected,
 		AuditBaseURLRejectReason: diag.StoredRejectWhy,
+		SiteURLRejected:          diag.SiteURLRejected,
+		SiteURLRejectReason:      diag.SiteURLRejectWhy,
 	}
 	if s.settingService != nil {
 		settings.AuditBaseURL = s.settingService.GetStoredIntelligenceAuditBaseURL(ctx)

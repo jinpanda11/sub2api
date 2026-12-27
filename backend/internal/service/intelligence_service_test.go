@@ -25,6 +25,7 @@ type fakeIntelligenceRepo struct {
 	auditResults      map[int64]*IntelligenceAuditResult
 	auditJobs         map[int64]*IntelligenceAuditJob
 	probeKeys         map[int64]string
+	probeKeyExpiries  map[int64]time.Time
 	auditIQs          map[int64][]int
 	insertedResults   []*IntelligenceAuditResult
 	createdJobs       []*IntelligenceAuditJob
@@ -47,7 +48,8 @@ func newFakeIntelligenceRepo() *fakeIntelligenceRepo {
 		artifacts:       map[int64]*IntelligenceProbeArtifact{},
 		auditResults:    map[int64]*IntelligenceAuditResult{},
 		auditJobs:       map[int64]*IntelligenceAuditJob{},
-		probeKeys:       map[int64]string{},
+		probeKeys:        map[int64]string{},
+		probeKeyExpiries: map[int64]time.Time{},
 		auditIQs:        map[int64][]int{},
 		baselineUpdates: map[int64]float64{},
 		disabledGroups:  map[int64]bool{},
@@ -309,12 +311,12 @@ func (r *fakeIntelligenceRepo) GetLatestIntelligenceAuditJobs(ctx context.Contex
 	return out, nil
 }
 
-func (r *fakeIntelligenceRepo) FindIntelligenceProbeAPIKey(ctx context.Context, groupID int64) (int64, string, bool, error) {
+func (r *fakeIntelligenceRepo) FindIntelligenceProbeAPIKey(ctx context.Context, groupID int64) (int64, string, time.Time, bool, error) {
 	key, ok := r.probeKeys[groupID]
 	if !ok {
-		return 0, "", false, nil
+		return 0, "", time.Time{}, false, nil
 	}
-	return 1, key, true, nil
+	return 1, key, r.probeKeyExpiries[groupID], true, nil
 }
 
 func (r *fakeIntelligenceRepo) CreateIntelligenceAuditJob(ctx context.Context, job *IntelligenceAuditJob) error {
@@ -409,8 +411,8 @@ func (r *fakeIntelligenceRepo) HasActiveIntelligenceAuditJob(ctx context.Context
 	return job.Status == IntelligenceAuditStatusSubmitting || job.Status == IntelligenceAuditStatusQueued || job.Status == IntelligenceAuditStatusRunning, nil
 }
 
-func (r *fakeIntelligenceRepo) DisableExpiredIntelligenceProbeKeys(ctx context.Context) (int64, error) {
-	return 0, nil
+func (r *fakeIntelligenceRepo) DisableExpiredIntelligenceProbeKeys(ctx context.Context) ([]string, error) {
+	return nil, nil
 }
 
 func (r *fakeIntelligenceRepo) CountRecentIntelligenceAuditFailures(ctx context.Context, targetID int64, since time.Time) (int, error) {
@@ -678,6 +680,9 @@ func TestIntelligenceProbeIdentityAndKey(t *testing.T) {
 	apiKeyRepo := &fakeIntelligenceAPIKeyRepo{}
 	apiKeyRepo.onCreate = func(key *APIKey) {
 		repo.probeKeys[*key.GroupID] = key.Key
+		if key.ExpiresAt != nil {
+			repo.probeKeyExpiries[*key.GroupID] = *key.ExpiresAt
+		}
 	}
 	svc := NewIntelligenceService(repo, userRepo, apiKeyRepo, &fakeIntelligenceGroupRepo{}, nil, "http://127.0.0.1:1")
 
@@ -718,6 +723,7 @@ func TestIntelligenceProbeIdentityAndKey(t *testing.T) {
 func TestIntelligenceSubmitAudit(t *testing.T) {
 	repo := newFakeIntelligenceRepo()
 	repo.probeKeys[5] = "sk-intel-existing"
+	repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 	svc := newTestIntelligenceService(repo)
 	svc.gatewayBaseURLOverride = "https://sub2api.example"
 	var received map[string]any
@@ -754,6 +760,7 @@ func TestIntelligenceSubmitAuditRateLimitAndMissingGateway(t *testing.T) {
 	t.Run("429 returns cooldown and schedules short retry", func(t *testing.T) {
 		repo := newFakeIntelligenceRepo()
 		repo.probeKeys[5] = "sk-intel-existing"
+		repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 		svc := newTestIntelligenceService(repo)
 		svc.gatewayBaseURLOverride = "https://sub2api.example"
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -866,6 +873,7 @@ func TestIntelligenceRunnerSubmitsAtMostOneAuditPerMinute(t *testing.T) {
 	repo := newFakeIntelligenceRepo()
 	repo.auditJobs = map[int64]*IntelligenceAuditJob{}
 	repo.probeKeys[5] = "sk-intel-existing"
+	repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 	target := IntelligenceProbeTarget{
 		ID: 1, GroupID: 5, GroupPlatform: PlatformOpenAI, Model: "gpt-6.3-astra",
 		Enabled: true, AuditEnabled: true, AuditIntervalSeconds: 86400,

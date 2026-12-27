@@ -186,3 +186,158 @@ func TestReviewIntelligenceJudgeHalfCreditDoesNotPass(t *testing.T) {
 	}
 	require.True(t, found, "no half-credit socks question found in 300 seeds")
 }
+
+// TestReviewIntelligenceAnimationKeepsSMILAfterApostropheOrURLText exposes a
+// regression of the JS-stripper fix: the stripper runs over the whole HTML
+// document, so a single apostrophe or "//" in visible text swallows the rest
+// of the markup and hides a real SMIL <animate> element.
+// EXPECTED TO FAIL until the stripper is scoped to <script> blocks (or made
+// quote/comment aware per context).
+func TestReviewIntelligenceAnimationKeepsSMILAfterApostropheOrURLText(t *testing.T) {
+	cases := []string{
+		`<svg><text>it's fine</text><animate attributeName="cx" values="0;10" dur="1s" repeatCount="indefinite"/></svg>`,
+		`<svg><text>see http://x</text><animate attributeName="cx" values="0;10" dur="1s" repeatCount="indefinite"/></svg>`,
+	}
+	for _, raw := range cases {
+		_, hasSVG, hasAnimation, ok := sanitizeIntelligenceAnimationHTML(raw)
+		require.Truef(t, ok, "raw=%s", raw)
+		require.Truef(t, hasSVG, "raw=%s", raw)
+		require.Truef(t, hasAnimation, "real SMIL animation must not be hidden by text content: %s", raw)
+	}
+}
+
+// TestReviewIntelligenceProbeKeyProactiveRotation exposes the M-5 gap: the
+// repository interface does not return an expiry and probeKeyExpiresAt is a
+// stub returning the zero time, so EnsureProbeAPIKey always considers the
+// remaining lifetime sufficient and never rotates a near-expiry key (the
+// minRemaining argument passed by SubmitAudit is effectively ignored).
+// EXPECTED TO FAIL until the real expiry is loaded and compared.
+func TestReviewIntelligenceProbeKeyProactiveRotation(t *testing.T) {
+	repo := newFakeIntelligenceRepo()
+	apiKeyRepo := &fakeIntelligenceAPIKeyRepo{}
+	apiKeyRepo.onCreate = func(key *APIKey) {
+		repo.probeKeys[*key.GroupID] = key.Key
+	}
+	svc := NewIntelligenceService(repo, &fakeIntelligenceUserRepo{}, apiKeyRepo, &fakeIntelligenceGroupRepo{}, nil, "http://127.0.0.1:1")
+	now := time.Date(2026, 12, 26, 4, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return now }
+
+	first, err := svc.EnsureProbeAPIKey(context.Background(), 5)
+	require.NoError(t, err)
+	// The key TTL is 24h; 23h50m later only 10 minutes remain, less than the
+	// 2h requested for an audit submission, so a fresh key must be issued.
+	now = now.Add(23*time.Hour + 50*time.Minute)
+	second, err := svc.EnsureProbeAPIKey(context.Background(), 5, 2*time.Hour)
+	require.NoError(t, err)
+	require.NotEqual(t, first, second, "near-expiry probe key must be rotated when remaining lifetime is below the requirement")
+}
+
+func TestReviewIntelligenceRenderTokenBindingAndSecretDerivation(t *testing.T) {
+	require.NotEqual(t, []byte("jwt-secret"), deriveIntelligenceRenderSecret("jwt-secret"))
+	require.Equal(t, deriveIntelligenceRenderSecret("jwt-secret"), deriveIntelligenceRenderSecret(" jwt-secret "))
+	require.NotEqual(t, deriveIntelligenceRenderSecret("jwt-secret"), deriveIntelligenceRenderSecret("other-secret"))
+	require.Nil(t, deriveIntelligenceRenderSecret("   "))
+
+	repo := newFakeIntelligenceRepo()
+	base := time.Date(2026, 12, 26, 4, 0, 0, 0, time.UTC)
+	user := &User{ID: 7, Role: RoleUser}
+	userRepo := &fakeIntelligenceUserRepo{users: map[int64]*User{7: user}}
+	groupRepo := &fakeIntelligenceGroupRepo{activeGroups: []Group{
+		{ID: 5, Name: "public", Platform: PlatformOpenAI, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard},
+	}}
+	svc := NewIntelligenceService(repo, userRepo, &fakeIntelligenceAPIKeyRepo{}, groupRepo, nil, "http://127.0.0.1:1")
+	svc.now = func() time.Time { return base }
+	svc.SetRenderSecret("jwt-secret")
+	repo.targets = []IntelligenceProbeTarget{{ID: 1, GroupID: 5, Model: "m", Enabled: true}}
+	repo.artifacts[8] = &IntelligenceProbeArtifact{ID: 8, TargetID: 1, RunID: 2, Model: "m", HTML: "<svg></svg>"}
+
+	artifact, err := svc.GetArtifactForUser(context.Background(), 7, 8)
+	require.NoError(t, err)
+	token := strings.SplitN(artifact.RenderURL, "token=", 2)[1]
+	parts := strings.Split(token, ".")
+	require.Len(t, parts, 3)
+	require.Equal(t, "7", parts[0], "token must be bound to the requesting user id")
+
+	_, err = svc.ResolveArtifactRender(context.Background(), 8, token)
+	require.NoError(t, err)
+
+	// Re-binding the same signature to user 0 (admin) or another user must fail.
+	for _, userPart := range []string{"0", "8"} {
+		tampered := append([]string(nil), parts...)
+		tampered[0] = userPart
+		_, err = svc.ResolveArtifactRender(context.Background(), 8, strings.Join(tampered, "."))
+		require.ErrorIs(t, err, ErrIntelligenceRenderTokenInvalid)
+	}
+
+	// Model change invalidates the artifact for render too.
+	repo.targets[0].Model = "m-new"
+	_, err = svc.ResolveArtifactRender(context.Background(), 8, token)
+	require.ErrorIs(t, err, ErrIntelligenceArtifactNotFound)
+	repo.targets[0].Model = "m"
+
+	// Losing access to the target group invalidates the bound token.
+	groupRepo.activeGroups = nil
+	_, err = svc.ResolveArtifactRender(context.Background(), 8, token)
+	require.ErrorIs(t, err, ErrIntelligenceArtifactNotFound)
+}
+
+func TestReviewIntelligenceAuditNumericClamp(t *testing.T) {
+	target := &IntelligenceProbeTarget{ID: 1, GroupID: 5, Model: "m"}
+	invalid := &chanshuiAuditReport{ID: "a-invalid", Status: IntelligenceAuditStatusDone, Verdict: map[string]any{
+		"iq":          map[string]any{"score": 150.0, "complete": true},
+		"fingerprint": map[string]any{"top_model": "m", "top_prob": 5.0, "confidence_reached": true},
+		"total":       map[string]any{"score": -1.0},
+		"integrity":   map[string]any{"score": 101.0, "coverage": 200.0},
+	}}
+	res := buildIntelligenceAuditResult(target, invalid, nil)
+	require.Nil(t, res.IQScore)
+	require.False(t, res.IQComplete)
+	require.Nil(t, res.FingerprintProb)
+	require.Nil(t, res.TotalScore)
+	require.Nil(t, res.IntegrityScore)
+	require.Nil(t, res.IntegrityCoverage)
+
+	valid := &chanshuiAuditReport{ID: "a-valid", Status: IntelligenceAuditStatusDone, Verdict: map[string]any{
+		"iq":          map[string]any{"score": 100.0, "complete": true},
+		"fingerprint": map[string]any{"top_model": "m", "top_prob": 1.0, "confidence_reached": true},
+		"total":       map[string]any{"score": 0.0},
+		"integrity":   map[string]any{"score": 100.0, "coverage": 100.0},
+	}}
+	ok := buildIntelligenceAuditResult(target, valid, nil)
+	require.NotNil(t, ok.IQScore)
+	require.Equal(t, 100, *ok.IQScore)
+	require.True(t, ok.IQComplete)
+	require.NotNil(t, ok.FingerprintProb)
+	require.InDelta(t, 1.0, *ok.FingerprintProb, 1e-9)
+	require.NotNil(t, ok.TotalScore)
+	require.Equal(t, 0, *ok.TotalScore)
+	require.NotNil(t, ok.IntegrityScore)
+	require.Equal(t, 100, *ok.IntegrityScore)
+	require.NotNil(t, ok.IntegrityCoverage)
+	require.InDelta(t, 100.0, *ok.IntegrityCoverage, 1e-9)
+}
+
+func TestReviewIntelligenceChanshuiBaseURLValidation(t *testing.T) {
+	t.Setenv("INTELLIGENCE_CHANSHUI_ALLOW_PRIVATE", "")
+	require.NoError(t, validateChanshuiBaseURL(""))
+	require.NoError(t, validateChanshuiBaseURL("https://chanshui.cc"))
+	require.NoError(t, validateChanshuiBaseURL("https://audit.example.com"))
+	for _, raw := range []string{
+		"http://chanshui.cc",
+		"http://audit.example.com",
+		"https://user:pass@audit.example.com",
+		"https://audit.example.com?x=1",
+		"https://audit.example.com#frag",
+		"https://10.0.0.1",
+		"https://192.168.1.1",
+		"https://169.254.169.254",
+		"javascript:alert(1)",
+	} {
+		require.Errorf(t, validateChanshuiBaseURL(raw), "expected invalid: %s", raw)
+	}
+
+	t.Setenv("INTELLIGENCE_CHANSHUI_ALLOW_PRIVATE", "1")
+	require.NoError(t, validateChanshuiBaseURL("http://127.0.0.1:8080"))
+	require.NoError(t, validateChanshuiBaseURL("http://localhost:8080"))
+	require.NoError(t, validateChanshuiBaseURL("https://10.0.0.1"))
+}

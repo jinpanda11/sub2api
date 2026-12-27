@@ -176,6 +176,8 @@ export interface IntelligenceSettings {
   chanshui_base_url: string
   audit_base_url_rejected?: boolean
   audit_base_url_reject_reason?: string
+  site_url_rejected?: boolean
+  site_url_reject_reason?: string
 }
 
 export interface IntelligenceSettingsInput {
