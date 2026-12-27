@@ -315,12 +315,14 @@ type IntelligenceRepository interface {
 	PruneIntelligenceData(ctx context.Context, before time.Time) error
 
 	FindIntelligenceProbeAPIKey(ctx context.Context, groupID int64) (id int64, key string, found bool, err error)
+	DisableExpiredIntelligenceProbeKeys(ctx context.Context) (int64, error)
 
 	CreateIntelligenceAuditJob(ctx context.Context, job *IntelligenceAuditJob) error
 	UpdateIntelligenceAuditJobSubmitted(ctx context.Context, id int64, auditID, pollURL, status string, expiresAt int64, keyFingerprint string) error
 	UpdateIntelligenceAuditJobStatus(ctx context.Context, id int64, status, errorMessage string) error
 	FinishIntelligenceAuditJob(ctx context.Context, id int64, status, errorMessage string, completedAt time.Time) error
 	ListActiveIntelligenceAuditJobs(ctx context.Context) ([]IntelligenceAuditJob, error)
+	HasActiveIntelligenceAuditJob(ctx context.Context, targetID int64, model string) (bool, error)
 	CountRecentIntelligenceAuditFailures(ctx context.Context, targetID int64, since time.Time) (int, error)
 	GetLatestIntelligenceAuditJob(ctx context.Context, targetID int64) (*IntelligenceAuditJob, error)
 	InsertIntelligenceAuditResult(ctx context.Context, result *IntelligenceAuditResult) error

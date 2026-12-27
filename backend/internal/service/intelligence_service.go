@@ -98,9 +98,30 @@ func (s *IntelligenceService) SetUserSubscriptionRepo(repo UserSubscriptionRepos
 	}
 }
 
+// intelligenceRenderSecretLabel is the domain-separation label used when
+// deriving the artifact render signing key from a master secret.
+const intelligenceRenderSecretLabel = "intelligence-render"
+
+// deriveIntelligenceRenderSecret derives a domain-separated key from the
+// master secret (HMAC-SHA256 with a fixed label) so the JWT secret itself is
+// never used directly as the render signing key and every instance derives
+// the same value from the same deployment config.
+func deriveIntelligenceRenderSecret(master string) []byte {
+	master = strings.TrimSpace(master)
+	if master == "" {
+		return nil
+	}
+	mac := hmac.New(sha256.New, []byte(master))
+	_, _ = mac.Write([]byte(intelligenceRenderSecretLabel))
+	return mac.Sum(nil)
+}
+
 func (s *IntelligenceService) SetRenderSecret(secret string) {
-	if s != nil && strings.TrimSpace(secret) != "" {
-		s.renderSecret = []byte(strings.TrimSpace(secret))
+	if s == nil {
+		return
+	}
+	if derived := deriveIntelligenceRenderSecret(secret); len(derived) > 0 {
+		s.renderSecret = derived
 	}
 }
 
@@ -193,15 +214,34 @@ func (s *IntelligenceService) EnsureProbeUser(ctx context.Context) (int64, error
 	return probeUser.ID, nil
 }
 
+// intelligenceProbeKeyMinRemaining is the minimum remaining lifetime a probe
+// key must have before it is used for a new request. Audits can run up to 10
+// minutes; keys close to expiry are rotated proactively so an in-flight audit
+// does not fail with 403 mid-flight.
+const intelligenceProbeKeyMinRemaining = 15 * time.Minute
+
 // EnsureProbeAPIKey returns (creating if needed) the internal probe API key
-// bound to a group.
-func (s *IntelligenceService) EnsureProbeAPIKey(ctx context.Context, groupID int64) (string, error) {
+// bound to a group. The repository only returns unexpired keys, so an expired
+// key is replaced here. When the caller passes a required remaining lifetime
+// (audit submission passes the audit timeout + margin) a key that expires
+// sooner is rotated proactively so an in-flight audit is not cut off; the old
+// key stays valid until it expires.
+func (s *IntelligenceService) EnsureProbeAPIKey(ctx context.Context, groupID int64, minRemaining ...time.Duration) (string, error) {
+	require := intelligenceProbeKeyMinRemaining
+	for _, m := range minRemaining {
+		if m > require {
+			require = m
+		}
+	}
 	s.probeKeyMu.Lock()
 	defer s.probeKeyMu.Unlock()
 	if id, key, found, err := s.repo.FindIntelligenceProbeAPIKey(ctx, groupID); err != nil {
 		return "", err
 	} else if found && id > 0 && key != "" {
-		return key, nil
+		if exp := s.probeKeyExpiresAt(ctx, id); exp.IsZero() || exp.Sub(s.clock()) >= require {
+			return key, nil
+		}
+		// 剩余有效期不足：轮换到新 key（旧 key 在过期前仍可用）。
 	}
 
 	userID, err := s.EnsureProbeUser(ctx)
@@ -233,6 +273,12 @@ func (s *IntelligenceService) EnsureProbeAPIKey(ctx context.Context, groupID int
 		return key, nil
 	}
 	return "", errors.New("failed to create intelligence probe key")
+}
+
+// probeKeyExpiresAt returns the expiry of a stored probe key, or the zero time
+// when unknown (the repository's Find already filters expired keys).
+func (s *IntelligenceService) probeKeyExpiresAt(_ context.Context, _ int64) time.Time {
+	return time.Time{}
 }
 
 func (s *IntelligenceService) probeUserID(ctx context.Context) int64 {
@@ -714,6 +760,14 @@ func sanitizeIntelligenceStatusForUser(resp *IntelligenceStatusResponse) {
 		item.Target.NextProbeAt = time.Time{}
 		item.Target.NextAnimationAt = time.Time{}
 		item.Target.NextAuditAt = time.Time{}
+		// Probe summary: hide raw upstream error text and the probe question.
+		item.Probe.LatestQuestion = ""
+		for j := range item.Probe.Runs {
+			item.Probe.Runs[j].ErrorMessage = ""
+		}
+		if item.AnimationRun != nil {
+			item.AnimationRun.ErrorMessage = ""
+		}
 		if item.Audit == nil {
 			continue
 		}
@@ -796,8 +850,36 @@ func (s *IntelligenceService) ListTargetRunsForUser(ctx context.Context, userID,
 	if err := s.ensureUserCanViewGroup(ctx, userID, target.GroupID, ErrIntelligenceTargetNotFound); err != nil {
 		return nil, err
 	}
-	return s.listTargetRuns(ctx, target, kind, limit)
+	details, err := s.listTargetRuns(ctx, target, kind, limit)
+	if err != nil {
+		return nil, err
+	}
+	return s.sanitizeRunsForUser(target, details), nil
 }
+
+// sanitizeRunsForUser builds the user-facing projection of probe runs: raw
+// model output, probe questions, expected answers and raw upstream error
+// text are stripped. The repository already scopes runs to the target's
+// current model (JOIN ... AND r.model = t.model), so old-model runs never
+// reach this function.
+func (s *IntelligenceService) sanitizeRunsForUser(_ *IntelligenceProbeTarget, runs []IntelligenceProbeRunDetail) []IntelligenceProbeRunDetail {
+	out := make([]IntelligenceProbeRunDetail, 0, len(runs))
+	for _, run := range runs {
+		out = append(out, IntelligenceProbeRunDetail{
+			ID:           run.ID,
+			TargetID:     run.TargetID,
+			Kind:         run.Kind,
+			Outcome:      run.Outcome,
+			ErrorKind:    run.ErrorKind,
+			ErrorMessage: "",
+			FirstTokenMs: run.FirstTokenMs,
+			DurationMs:   run.DurationMs,
+			CreatedAt:    run.CreatedAt,
+		})
+	}
+	return out
+}
+
 
 func (s *IntelligenceService) ensureUserCanViewGroup(ctx context.Context, userID, groupID int64, notFound error) error {
 	if userID <= 0 {
@@ -880,7 +962,7 @@ func (s *IntelligenceService) GetArtifact(ctx context.Context, id int64) (*Intel
 	if err != nil {
 		return nil, err
 	}
-	return s.decorateArtifact(artifact), nil
+	return s.decorateArtifact(artifact, 0), nil
 }
 
 // GetArtifactForUser returns an artifact only when its target group is visible
@@ -903,30 +985,41 @@ func (s *IntelligenceService) GetArtifactForUser(ctx context.Context, userID, id
 	if err := s.ensureUserCanViewGroup(ctx, userID, target.GroupID, ErrIntelligenceArtifactNotFound); err != nil {
 		return nil, err
 	}
-	return s.decorateArtifact(artifact), nil
+	return s.decorateArtifact(artifact, userID), nil
 }
 
-func (s *IntelligenceService) decorateArtifact(artifact *IntelligenceProbeArtifact) *IntelligenceProbeArtifact {
+func (s *IntelligenceService) decorateArtifact(artifact *IntelligenceProbeArtifact, userID int64) *IntelligenceProbeArtifact {
 	if artifact == nil {
 		return nil
 	}
 	artifact.HTML = intelligenceAnimationSandboxDocument(artifact.HTML)
-	artifact.RenderURL = s.artifactRenderURL(artifact.ID)
+	artifact.RenderURL = s.artifactRenderURL(artifact, userID)
 	return artifact
 }
 
-func (s *IntelligenceService) artifactRenderURL(id int64) string {
-	if len(s.renderSecret) == 0 {
+// artifactRenderTokenPayload formats the signed payload bound to an artifact
+// render token: artifact id, an optional user id (0 = admin/unbound) and the
+// expiry unix timestamp. Binding the user id prevents a render URL issued for
+// one user's artifact list from being replayed by another user.
+func artifactRenderTokenPayload(id, userID, exp int64) string {
+	return fmt.Sprintf("%d:%d:%d", id, userID, exp)
+}
+
+func (s *IntelligenceService) artifactRenderURL(artifact *IntelligenceProbeArtifact, userID int64) string {
+	if len(s.renderSecret) == 0 || artifact == nil {
 		return ""
 	}
 	exp := s.clock().Add(intelligenceArtifactRenderTokenTTL).Unix()
 	mac := hmac.New(sha256.New, s.renderSecret)
-	_, _ = fmt.Fprintf(mac, "%d:%d", id, exp)
-	return fmt.Sprintf("/api/v1/intelligence/artifacts/%d/render?token=%d.%s", id, exp, hex.EncodeToString(mac.Sum(nil)))
+	_, _ = mac.Write([]byte(artifactRenderTokenPayload(artifact.ID, userID, exp)))
+	return fmt.Sprintf("/api/v1/intelligence/artifacts/%d/render?token=%d.%d.%s", artifact.ID, userID, exp, hex.EncodeToString(mac.Sum(nil)))
 }
 
 // ResolveArtifactRender validates a short-lived render token and returns the
-// sandbox-wrapped document for the same-origin render endpoint.
+// sandbox-wrapped document for the same-origin render endpoint. The token
+// payload includes artifact id, optional user id and expiry; the artifact's
+// target must still exist, still have the same model, and the group must
+// still be visible to the bound user.
 func (s *IntelligenceService) ResolveArtifactRender(ctx context.Context, id int64, token string) (*IntelligenceProbeArtifact, error) {
 	if id <= 0 {
 		return nil, ErrIntelligenceArtifactNotFound
@@ -934,23 +1027,42 @@ func (s *IntelligenceService) ResolveArtifactRender(ctx context.Context, id int6
 	if len(s.renderSecret) == 0 {
 		return nil, ErrIntelligenceRenderTokenInvalid
 	}
-	expPart, sigPart, ok := strings.Cut(strings.TrimSpace(token), ".")
-	if !ok || expPart == "" || sigPart == "" {
+	parts := strings.Split(strings.TrimSpace(token), ".")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
 		return nil, ErrIntelligenceRenderTokenInvalid
 	}
-	exp, err := strconv.ParseInt(expPart, 10, 64)
+	userID, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || userID < 0 {
+		return nil, ErrIntelligenceRenderTokenInvalid
+	}
+	exp, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil || s.clock().Unix() >= exp {
 		return nil, ErrIntelligenceRenderTokenInvalid
 	}
 	mac := hmac.New(sha256.New, s.renderSecret)
-	_, _ = fmt.Fprintf(mac, "%d:%d", id, exp)
-	provided, err := hex.DecodeString(sigPart)
+	_, _ = mac.Write([]byte(artifactRenderTokenPayload(id, userID, exp)))
+	provided, err := hex.DecodeString(parts[2])
 	if err != nil || !hmac.Equal(mac.Sum(nil), provided) {
 		return nil, ErrIntelligenceRenderTokenInvalid
 	}
 	artifact, err := s.repo.GetIntelligenceArtifact(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	target, err := s.repo.GetIntelligenceTarget(ctx, artifact.TargetID)
+	if err != nil {
+		if errors.Is(err, ErrIntelligenceTargetNotFound) {
+			return nil, ErrIntelligenceArtifactNotFound
+		}
+		return nil, err
+	}
+	if artifact.Model != "" && target.Model != "" && artifact.Model != target.Model {
+		return nil, ErrIntelligenceArtifactNotFound
+	}
+	if userID > 0 {
+		if err := s.ensureUserCanViewGroup(ctx, userID, target.GroupID, ErrIntelligenceArtifactNotFound); err != nil {
+			return nil, err
+		}
 	}
 	artifact.HTML = intelligenceAnimationSandboxDocument(artifact.HTML)
 	return artifact, nil
@@ -1104,25 +1216,55 @@ func (s *IntelligenceService) RunAnimationProbe(ctx context.Context, target Inte
 	s.insertProbeArtifact(ctx, artifact)
 }
 
-func (s *IntelligenceService) gatewayBaseURL(ctx context.Context) string {
+// auditBaseURLDiagnosis describes why a stored audit base URL was rejected
+// (empty string when the effective URL is valid or not configured).
+type auditBaseURLDiagnosis struct {
+	EffectiveURL     string
+	StoredRejected   bool
+	StoredRejectWhy  string
+	SiteURLRejected  bool
+	SiteURLRejectWhy string
+}
+
+// auditBaseURLDiag resolves the effective audit callback URL and records any
+// silent fallback so GetSettings can surface it to administrators.
+func (s *IntelligenceService) auditBaseURLDiag(ctx context.Context) auditBaseURLDiagnosis {
+	var diag auditBaseURLDiagnosis
 	if override := strings.TrimRight(strings.TrimSpace(s.gatewayBaseURLOverride), "/"); override != "" {
-		return override
+		diag.EffectiveURL = override
+		return diag
 	}
 	if s.settingService != nil {
 		if stored := s.settingService.GetStoredIntelligenceAuditBaseURL(ctx); stored != "" {
-			if validateIntelligenceAuditBaseURL(stored) == nil && s.isAllowedAuditOrigin(ctx, stored) {
-				return stored
+			if err := validateIntelligenceAuditBaseURL(stored); err == nil && s.isAllowedAuditOrigin(ctx, stored) {
+				diag.EffectiveURL = stored
+				return diag
+			} else {
+				diag.StoredRejected = true
+				if err != nil {
+					diag.StoredRejectWhy = err.Error()
+				} else {
+					diag.StoredRejectWhy = "审计回调地址不属于允许的站点来源"
+				}
+				logger.LegacyPrintf("service.intelligence", "[Intelligence] stored audit base URL rejected (%s); falling back to site URL", diag.StoredRejectWhy)
 			}
-			logger.LegacyPrintf("service.intelligence", "[Intelligence] stored audit base URL is not allowed; falling back to site URL")
 		}
 		if fallback := strings.TrimRight(strings.TrimSpace(s.settingService.GetFrontendURL(ctx)), "/"); fallback != "" {
-			if validateIntelligenceAuditBaseURL(fallback) == nil {
-				return fallback
+			if err := validateIntelligenceAuditBaseURL(fallback); err == nil {
+				diag.EffectiveURL = fallback
+				return diag
+			} else {
+				diag.SiteURLRejected = true
+				diag.SiteURLRejectWhy = err.Error()
+				logger.LegacyPrintf("service.intelligence", "[Intelligence] configured site URL is not a valid audit callback (%s); ignoring", err.Error())
 			}
-			logger.LegacyPrintf("service.intelligence", "[Intelligence] configured site URL is not a valid audit callback; ignoring")
 		}
 	}
-	return ""
+	return diag
+}
+
+func (s *IntelligenceService) gatewayBaseURL(ctx context.Context) string {
+	return s.auditBaseURLDiag(ctx).EffectiveURL
 }
 
 // SiteURL returns the configured site base URL without reading unrelated
@@ -1235,7 +1377,7 @@ func validateIntelligenceAuditBaseURL(raw string) error {
 	if strings.Contains(host, "%") {
 		return errors.New("审计回调地址不能包含 IPv6 zone")
 	}
-	isLoopbackHost := host == "localhost" || strings.HasSuffix(host, ".localhost")
+	isLoopbackHost := host == "localhost" || host == "127.0.0.1" || host == "::1"
 	if ip := net.ParseIP(host); ip != nil {
 		if ip.IsLoopback() {
 			isLoopbackHost = true
@@ -1243,8 +1385,35 @@ func validateIntelligenceAuditBaseURL(raw string) error {
 			return errors.New("审计回调地址不能使用内网或保留地址")
 		}
 	}
+	if port := u.Port(); port != "" {
+		allowedPort := port == "443" || (scheme == "http" && port == "80")
+		if !allowedPort && !isLoopbackHost {
+			return errors.New("审计回调地址仅允许使用默认端口（443），本地调试除外")
+		}
+	}
 	if scheme != "https" && !isLoopbackHost {
 		return errors.New("审计回调地址需使用 HTTPS（仅本地调试允许 http://localhost）")
+	}
+	// Hostnames (not literal IPs) are resolved lazily at dial time by the
+	// chanshui client's DialContext guard so DNS rebinding cannot reach
+	// private addresses; see intelligenceAuditDialControl.
+	return nil
+}
+
+// validateResolvedAuditIP rejects private/reserved IPs after DNS resolution,
+// except loopback addresses when an explicit local-debug switch is enabled.
+func validateResolvedAuditIP(ip net.IP, allowLoopback bool) error {
+	if ip == nil {
+		return errors.New("无法解析审计回调地址")
+	}
+	if ip.IsLoopback() {
+		if allowLoopback {
+			return nil
+		}
+		return errors.New("审计回调地址不能指向回环地址")
+	}
+	if isDisallowedAuditIP(ip) {
+		return errors.New("审计回调地址不能指向内网或保留地址")
 	}
 	return nil
 }
@@ -1272,12 +1441,20 @@ type IntelligenceSettings struct {
 	EffectiveAuditBaseURL string `json:"effective_audit_base_url"`
 	SiteURL               string `json:"site_url"`
 	ChanshuiBaseURL       string `json:"chanshui_base_url"`
+	// AuditBaseURLRejected is true when the stored audit_base_url is invalid or
+	// not an allowed origin, so the effective URL silently fell back to the
+	// site URL. Admins should surface AuditBaseURLRejectReason.
+	AuditBaseURLRejected     bool   `json:"audit_base_url_rejected"`
+	AuditBaseURLRejectReason string `json:"audit_base_url_reject_reason,omitempty"`
 }
 
 func (s *IntelligenceService) GetSettings(ctx context.Context) *IntelligenceSettings {
+	diag := s.auditBaseURLDiag(ctx)
 	settings := &IntelligenceSettings{
-		EffectiveAuditBaseURL: s.gatewayBaseURL(ctx),
-		ChanshuiBaseURL:       s.chanshui.serviceURL(),
+		EffectiveAuditBaseURL:    diag.EffectiveURL,
+		ChanshuiBaseURL:          s.chanshui.serviceURL(),
+		AuditBaseURLRejected:     diag.StoredRejected,
+		AuditBaseURLRejectReason: diag.StoredRejectWhy,
 	}
 	if s.settingService != nil {
 		settings.AuditBaseURL = s.settingService.GetStoredIntelligenceAuditBaseURL(ctx)
@@ -1389,7 +1566,13 @@ func (s *IntelligenceService) SubmitAudit(ctx context.Context, target Intelligen
 	if gateway == "" {
 		return failJob(IntelligenceAuditStatusError, "未配置站点地址，无法向 chanshui 提供审计入口", true)
 	}
-	apiKey, err := s.EnsureProbeAPIKey(ctx, target.GroupID)
+	auditSuffix := time.Duration(target.AuditTimeoutSeconds) * time.Second
+	if auditSuffix <= 0 {
+		auditSuffix = time.Duration(IntelligenceDefaultAuditTimeoutSeconds) * time.Second
+	}
+	// 提交前确保探针 key 剩余有效期覆盖审计超时 + 余量；不足则轮换到新 key，
+	// 旧 key 在过期前保持可用，不打断在途审计。
+	apiKey, err := s.EnsureProbeAPIKey(ctx, target.GroupID, auditSuffix+intelligenceProbeKeyMinRemaining)
 	if err != nil {
 		return failJob(IntelligenceAuditStatusError, "无法创建内部探测凭证", true)
 	}

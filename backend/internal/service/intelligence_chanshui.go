@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 )
 
 const (
@@ -43,20 +47,120 @@ type chanshuiAuditClient struct {
 	client  *http.Client
 }
 
+// IntelligenceChanshuiAllowPrivateEnv is the explicit debug switch that
+// allows INTELLIGENCE_CHANSHUI_URL to point at a loopback/private address
+// (for local development or tests). Production must leave it unset.
+const IntelligenceChanshuiAllowPrivateEnv = "INTELLIGENCE_CHANSHUI_ALLOW_PRIVATE"
+
+// chanshuiAllowPrivate reports whether the explicit local-debug switch is on.
+func chanshuiAllowPrivate() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(IntelligenceChanshuiAllowPrivateEnv)))
+	return v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
+// validateChanshuiBaseURL validates an explicitly configured chanshui base
+// URL: https only (http allowed only for loopback with the debug switch), no
+// userinfo/query/fragment, and no private/loopback/link-local literal IPs
+// unless the debug switch is on. The default base URL is always allowed.
+func validateChanshuiBaseURL(raw string) error {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return nil
+	}
+	if trimmed == IntelligenceDefaultChanshuiBaseURL {
+		return nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !u.IsAbs() || u.Host == "" {
+		return errors.New("chanshui 服务地址需为完整的 http(s) URL")
+	}
+	if u.User != nil {
+		return errors.New("chanshui 服务地址不能包含用户信息")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("chanshui 服务地址不能包含查询参数或片段")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && scheme != "http" {
+		return errors.New("chanshui 服务地址仅支持 http(s)")
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return errors.New("chanshui 服务地址缺少主机名")
+	}
+	if strings.Contains(host, "%") {
+		return errors.New("chanshui 服务地址不能包含 IPv6 zone")
+	}
+	allowPrivate := chanshuiAllowPrivate()
+	isLoopbackHost := host == "localhost" || host == "127.0.0.1" || host == "::1"
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() {
+			isLoopbackHost = true
+		} else if isDisallowedAuditIP(ip) && !allowPrivate {
+			return errors.New("chanshui 服务地址不能使用内网或保留地址")
+		}
+	}
+	if scheme != "https" && !(isLoopbackHost && allowPrivate) {
+		return errors.New("chanshui 服务地址需使用 HTTPS")
+	}
+	return nil
+}
+
 func newChanshuiAuditClient() *chanshuiAuditClient {
 	baseURL := strings.TrimSpace(os.Getenv(IntelligenceChanshuiBaseURLEnv))
 	if baseURL == "" {
 		baseURL = IntelligenceDefaultChanshuiBaseURL
 	}
+	if err := validateChanshuiBaseURL(baseURL); err != nil {
+		// 无效配置：记录告警并回退默认地址，避免误配内网/明文地址生效。
+		logger.LegacyPrintf("service.intelligence", "[Intelligence] invalid %s=%q rejected (%v); using default %s",
+			IntelligenceChanshuiBaseURLEnv, baseURL, err, IntelligenceDefaultChanshuiBaseURL)
+		baseURL = IntelligenceDefaultChanshuiBaseURL
+	}
 	return &chanshuiAuditClient{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		client: &http.Client{
-			Timeout: 30 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
+			Timeout:       30 * time.Second,
+			Transport:    intelligenceGuardedTransport(),
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
+}
+
+// intelligenceGuardedTransport returns an http.RoundTripper whose dialer
+// re-checks every resolved IP address before connecting, so DNS names
+// cannot resolve to private/loopback/link-local addresses (DNS rebinding).
+func intelligenceGuardedTransport() *http.Transport {
+	base := http.DefaultTransport.(*http.Transport).Clone()
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	base.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		host = strings.TrimSuffix(strings.ToLower(host), ".")
+		allowLoopback := chanshuiAllowPrivate() && (host == "localhost" || host == "127.0.0.1" || host == "::1")
+		if ip := net.ParseIP(host); ip != nil {
+			if err := validateResolvedAuditIP(ip, allowLoopback); err != nil {
+				return nil, err
+			}
+			return dialer.DialContext(ctx, network, addr)
+		}
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		if len(ips) == 0 {
+			return nil, errors.New("无法解析 chanshui 服务地址")
+		}
+		for _, ip := range ips {
+			if err := validateResolvedAuditIP(ip.IP, allowLoopback); err != nil {
+				return nil, err
+			}
+		}
+		return dialer.DialContext(ctx, network, addr)
+	}
+	return base
 }
 
 func (c *chanshuiAuditClient) serviceURL() string {
@@ -287,33 +391,40 @@ func buildIntelligenceAuditResult(
 
 	if iq, ok := verdict["iq"].(map[string]any); ok {
 		if score, exists := iq["score"]; exists && score != nil {
-			v := int(asFloat(score))
-			result.IQScore = &v
+			if v, valid := intelligenceClampScore(score); valid {
+				result.IQScore = &v
+			}
 		}
-		result.IQComplete = asBool(iq["complete"])
+		result.IQComplete = asBool(iq["complete"]) && result.IQScore != nil
 	}
 	if fingerprint, ok := verdict["fingerprint"].(map[string]any); ok {
 		topModel := intelligenceString(fingerprint["top_model"])
 		result.FingerprintTopModel = topModel
-		prob := asFloat(fingerprint["top_prob"])
-		probPtr := prob
-		result.FingerprintProb = &probPtr
+		if prob, exists := fingerprint["top_prob"]; exists && prob != nil {
+			if v, valid := intelligenceClampRatio(prob); valid {
+				probPtr := v
+				result.FingerprintProb = &probPtr
+			}
+		}
 		result.FingerprintState = classifyIntelligenceFingerprint(target.Model, topModel, fingerprint, report.Probes)
 	}
 	if total, ok := verdict["total"].(map[string]any); ok {
 		if score, exists := total["score"]; exists && score != nil {
-			v := int(asFloat(score))
-			result.TotalScore = &v
+			if v, valid := intelligenceClampScore(score); valid {
+				result.TotalScore = &v
+			}
 		}
 	}
 	if integrity, ok := verdict["integrity"].(map[string]any); ok {
 		if score, exists := integrity["score"]; exists && score != nil {
-			v := int(asFloat(score))
-			result.IntegrityScore = &v
+			if v, valid := intelligenceClampScore(score); valid {
+				result.IntegrityScore = &v
+			}
 		}
 		if coverage, exists := integrity["coverage"]; exists && coverage != nil {
-			v := asFloat(coverage)
-			result.IntegrityCoverage = &v
+			if v, valid := intelligenceClampPercent(coverage); valid {
+				result.IntegrityCoverage = &v
+			}
 		}
 	}
 
@@ -404,6 +515,64 @@ func asFloat(v any) float64 {
 		return f
 	default:
 		return 0
+	}
+}
+
+// intelligenceClampScore validates a 0-100 audit score. Non-finite or
+// out-of-range values are rejected (valid=false) rather than silently clamped
+// to a misleading number; callers leave the field nil / incomplete.
+func intelligenceClampScore(v any) (int, bool) {
+	f, ok := asFiniteFloat(v)
+	if !ok || f < 0 || f > 100 {
+		return 0, false
+	}
+	return int(f), true
+}
+
+// intelligenceClampRatio validates a 0..1 ratio (probability/coverage).
+func intelligenceClampRatio(v any) (float64, bool) {
+	f, ok := asFiniteFloat(v)
+	if !ok || f < 0 || f > 1 {
+		return 0, false
+	}
+	return f, true
+}
+
+// intelligenceClampPercent validates a 0..100 percentage (integrity coverage
+// comes from chanshui as a percentage, e.g. 100 meaning full coverage).
+func intelligenceClampPercent(v any) (float64, bool) {
+	f, ok := asFiniteFloat(v)
+	if !ok || f < 0 || f > 100 {
+		return 0, false
+	}
+	return f, true
+}
+
+func asFiniteFloat(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return 0, false
+		}
+		return n, true
+	case float32:
+		f := float64(n)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return f, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return f, true
+	default:
+		return 0, false
 	}
 }
 

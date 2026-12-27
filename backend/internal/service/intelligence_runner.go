@@ -33,6 +33,10 @@ type IntelligenceRunnerService struct {
 	db         *sql.DB
 	instanceID string
 
+	// affiliateClawbackReplayer 可选：由 wire 注入，用于定期重放退款后失败的返利追回。
+	// 通过接口解耦，避免 intelligence 包直接依赖 PaymentService。
+	affiliateClawbackReplayer affiliateClawbackReplayer
+
 	startOnce  sync.Once
 	stopOnce   sync.Once
 	stopCh     chan struct{}
@@ -142,6 +146,7 @@ func (r *IntelligenceRunnerService) RunOnce(ctx context.Context) {
 	}
 	r.pollActiveAudits(ctx)
 	r.submitDueAudit(ctx)
+	r.replayFailedAffiliateClawbacks(ctx)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -154,6 +159,28 @@ func (r *IntelligenceRunnerService) RunOnce(ctx context.Context) {
 	}()
 	wg.Wait()
 	r.maybePrune(ctx)
+}
+
+// affiliateClawbackReplayer replays refund-affiliate clawbacks that failed at
+// refund time. Implemented by *PaymentService (ReplayRefundAffiliateClawback).
+type affiliateClawbackReplayer interface {
+	ReplayFailedRefundAffiliateClawbacks(ctx context.Context, limit int) (int, error)
+}
+
+// SetAffiliateClawbackReplayer injects the optional refund-clawback replayer.
+func (r *IntelligenceRunnerService) SetAffiliateClawbackReplayer(replayer affiliateClawbackReplayer) {
+	if r != nil {
+		r.affiliateClawbackReplayer = replayer
+	}
+}
+
+func (r *IntelligenceRunnerService) replayFailedAffiliateClawbacks(ctx context.Context) {
+	if r == nil || r.affiliateClawbackReplayer == nil {
+		return
+	}
+	if _, err := r.affiliateClawbackReplayer.ReplayFailedRefundAffiliateClawbacks(ctx, 50); err != nil {
+		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] replay failed affiliate clawbacks error: %v", err)
+	}
 }
 
 func (r *IntelligenceRunnerService) pollActiveAudits(ctx context.Context) {
@@ -192,7 +219,21 @@ func (r *IntelligenceRunnerService) submitDueAudit(ctx context.Context) {
 	if len(targets) == 0 {
 		return
 	}
-	target := targets[0]
+	// 在途检查：同一 target + model 已有 submitting/queued/running 任务时不重复提交，
+	// 避免慢提交跨调度周期时产生两个在途 job。
+	var target IntelligenceProbeTarget
+	for _, candidate := range targets {
+		if active, activeErr := r.svc.repo.HasActiveIntelligenceAuditJob(ctx, candidate.ID, candidate.Model); activeErr != nil {
+			logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] check active audit job target=%d error: %v", candidate.ID, activeErr)
+		} else if active {
+			continue
+		}
+		target = candidate
+		break
+	}
+	if target.ID == 0 {
+		return
+	}
 
 	r.mu.Lock()
 	// Re-check after listing; the gate is global across all targets because
@@ -252,6 +293,13 @@ func (r *IntelligenceRunnerService) maybePrune(ctx context.Context) {
 	defer cancel()
 	if err := r.svc.repo.PruneIntelligenceData(pruneCtx, now.Add(-intelligenceRetention)); err != nil && !errors.Is(err, context.Canceled) {
 		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] prune error: %v", err)
+	}
+	// 过期探针 Key 仍保持 active 会让网关鉴权走完整缓存路径；定期禁用已过期的
+	// 探针 Key，避免残留（新 key 由 EnsureProbeAPIKey 在下次探测时创建）。
+	if disabled, err := r.svc.repo.DisableExpiredIntelligenceProbeKeys(pruneCtx); err != nil {
+		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] disable expired probe keys error: %v", err)
+	} else if disabled > 0 {
+		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] disabled %d expired probe keys", disabled)
 	}
 }
 

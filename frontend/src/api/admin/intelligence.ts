@@ -174,6 +174,8 @@ export interface IntelligenceSettings {
   effective_audit_base_url: string
   site_url: string
   chanshui_base_url: string
+  audit_base_url_rejected?: boolean
+  audit_base_url_reject_reason?: string
 }
 
 export interface IntelligenceSettingsInput {

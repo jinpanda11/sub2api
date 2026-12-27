@@ -330,6 +330,7 @@ func (r *fakeIntelligenceRepo) UpdateIntelligenceAuditJobSubmitted(ctx context.C
 	for _, job := range r.createdJobs {
 		if job.ID == id {
 			job.AuditID, job.PollURL, job.Status, job.ExpiresAt, job.KeyFingerprint = auditID, pollURL, status, expiresAt, keyFingerprint
+			r.auditJobs[job.TargetID] = job
 			return nil
 		}
 	}
@@ -340,6 +341,7 @@ func (r *fakeIntelligenceRepo) UpdateIntelligenceAuditJobStatus(ctx context.Cont
 	for _, job := range r.createdJobs {
 		if job.ID == id {
 			job.Status, job.ErrorMessage = status, errorMessage
+			r.auditJobs[job.TargetID] = job
 			return nil
 		}
 	}
@@ -350,6 +352,7 @@ func (r *fakeIntelligenceRepo) FinishIntelligenceAuditJob(ctx context.Context, i
 	for _, job := range r.createdJobs {
 		if job.ID == id {
 			job.Status, job.ErrorMessage, job.CompletedAt = status, errorMessage, &completedAt
+			r.auditJobs[job.TargetID] = job
 			return nil
 		}
 	}
@@ -396,6 +399,18 @@ func (r *fakeIntelligenceRepo) ListIntelligenceAuditIQScores(ctx context.Context
 
 func (r *fakeIntelligenceRepo) ListActiveIntelligenceAuditJobs(ctx context.Context) ([]IntelligenceAuditJob, error) {
 	return nil, nil
+}
+
+func (r *fakeIntelligenceRepo) HasActiveIntelligenceAuditJob(ctx context.Context, targetID int64, model string) (bool, error) {
+	job := r.auditJobs[targetID]
+	if job == nil || job.Model != model || job.CompletedAt != nil {
+		return false, nil
+	}
+	return job.Status == IntelligenceAuditStatusSubmitting || job.Status == IntelligenceAuditStatusQueued || job.Status == IntelligenceAuditStatusRunning, nil
+}
+
+func (r *fakeIntelligenceRepo) DisableExpiredIntelligenceProbeKeys(ctx context.Context) (int64, error) {
+	return 0, nil
 }
 
 func (r *fakeIntelligenceRepo) CountRecentIntelligenceAuditFailures(ctx context.Context, targetID int64, since time.Time) (int, error) {
@@ -849,6 +864,7 @@ func TestEnsureProbeUserErrors(t *testing.T) {
 
 func TestIntelligenceRunnerSubmitsAtMostOneAuditPerMinute(t *testing.T) {
 	repo := newFakeIntelligenceRepo()
+	repo.auditJobs = map[int64]*IntelligenceAuditJob{}
 	repo.probeKeys[5] = "sk-intel-existing"
 	target := IntelligenceProbeTarget{
 		ID: 1, GroupID: 5, GroupPlatform: PlatformOpenAI, Model: "gpt-6.3-astra",
@@ -884,7 +900,13 @@ func TestIntelligenceRunnerSubmitsAtMostOneAuditPerMinute(t *testing.T) {
 	require.Equal(t, 1, len(repo.createdJobs))
 	require.Equal(t, 1, submissions)
 
-	// After the global gap, another audit can be submitted.
+	// After the global gap, another audit can be submitted (the first job is
+	// now done, so the in-flight guard no longer blocks).
+	if job := repo.auditJobs[1]; job != nil {
+		done := now
+		job.Status = IntelligenceAuditStatusDone
+		job.CompletedAt = &done
+	}
 	now = now.Add(31 * time.Second)
 	runner.now = func() time.Time { return now }
 	runner.RunOnce(context.Background())

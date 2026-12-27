@@ -18,6 +18,7 @@ export default {
         auditBaseUrl: '审计回调站点地址',
         auditBaseUrlPlaceholder: 'https://your-sub2api.example.com',
         auditBaseUrlHint: 'chanshui 执行标准审计时访问本站的入口，需使用 HTTPS 且与站点地址同源或属于部署配置允许的站点来源（本地调试可用 http://localhost）；留空则沿用系统设置中的站点地址。此项不影响邮件中的密码重置链接。',
+        auditBaseUrlRejected: '已保存的审计回调地址未通过校验（{reason}），当前已回退使用站点地址。',
         save: '保存',
         saved: '标准审计设置已保存',
         invalidUrl: '请输入有效的 http(s) 地址，或留空沿用站点地址',

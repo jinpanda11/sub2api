@@ -101,8 +101,9 @@ func TestIntelligenceArtifactRenderToken(t *testing.T) {
 	base := time.Date(2026, 12, 26, 4, 0, 0, 0, time.UTC)
 	svc := newTestIntelligenceService(repo)
 	svc.now = func() time.Time { return base }
+	repo.targets = []IntelligenceProbeTarget{{ID: 1, GroupID: 5, Model: "m"}}
 	repo.artifacts[8] = &IntelligenceProbeArtifact{
-		ID: 8, TargetID: 1, RunID: 2, HTML: "<svg><script>requestAnimationFrame(()=>{})</script></svg>",
+		ID: 8, TargetID: 1, RunID: 2, Model: "m", HTML: "<svg><script>requestAnimationFrame(()=>{})</script></svg>",
 	}
 
 	artifact, err := svc.GetArtifact(context.Background(), 8)

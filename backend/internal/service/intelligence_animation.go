@@ -56,7 +56,53 @@ var (
 
 func intelligenceStripMarkupComments(s string) string {
 	s = intelligenceHTMLCommentRe.ReplaceAllString(s, " ")
-	return intelligenceCSSCommentRe.ReplaceAllString(s, " ")
+	s = intelligenceCSSCommentRe.ReplaceAllString(s, " ")
+	return intelligenceStripJSStringsAndComments(s)
+}
+
+// intelligenceStripJSStringsAndComments removes JS string literals, template
+// literals and line/block comments before scanning for real animation calls.
+// This prevents a static SVG whose text happens to contain "setTimeout(" from
+// being accepted as animated.
+func intelligenceStripJSStringsAndComments(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	n := len(s)
+	for i := 0; i < n; i++ {
+		c := s[i]
+		switch {
+		case c == '"' || c == '\'' || c == '`':
+			quote := c
+			i++
+			for i < n {
+				if s[i] == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
+				if s[i] == quote {
+					break
+				}
+				i++
+			}
+			b.WriteByte(' ')
+		case c == '/' && i+1 < n && s[i+1] == '/':
+			i += 2
+			for i < n && s[i] != '\n' {
+				i++
+			}
+			b.WriteByte(' ')
+		case c == '/' && i+1 < n && s[i+1] == '*':
+			i += 2
+			for i+1 < n && !(s[i] == '*' && s[i+1] == '/') {
+				i++
+			}
+			i++
+			b.WriteByte(' ')
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 func intelligenceHasActiveCSSAnimation(lower string) bool {
