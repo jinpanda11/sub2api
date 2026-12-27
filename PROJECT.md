@@ -118,7 +118,7 @@
 - `sub2api-source/`：自有 fork 的源码工作副本；`origin` 为 `https://github.com/jinpanda11/sub2api.git`，`upstream` 为 `https://github.com/Wei-Shaw/sub2api.git`。
 - `infinite-canvas-source/`：自有无限画布 fork 的源码工作副本；`origin` 为 `https://github.com/jinpanda11/infinite-canvas.git`，上游为 `https://github.com/basketikun/infinite-canvas.git`。
 - 交接文档已随自有 `main` 提交；`AGENTS.md` 使用 `git add -f` 纳入版本控制。
-- 此前合并的 PR 分支可以删除；新开发仍从最新 `main` 建独立分支。
+- 此前合并的 PR 分支可以删除；新开发仍从最新 `main` 建独立分支。所有开发分支统一在 `sub2api-source` 中创建和切换，不使用 `git worktree add` 创建额外的 `sub2api-wt-*` 目录。
 
 ## 源码导览
 
