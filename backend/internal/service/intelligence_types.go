@@ -104,6 +104,9 @@ type IntelligenceProbeTarget struct {
 	NextProbeAt              time.Time  `json:"next_probe_at"`
 	LastAnimationAt          *time.Time `json:"last_animation_at"`
 	NextAnimationAt          time.Time  `json:"next_animation_at"`
+	// AnimationRetryPending 标记下一次动画探测是一次短退避重试（上一次 timeout 后
+	// 安排的 90s 重试）。持久化在目标行上，重启后语义不丢；执行完成后清零。
+	AnimationRetryPending bool `json:"-"`
 	LastAuditAt              *time.Time `json:"last_audit_at"`
 	NextAuditAt              time.Time  `json:"next_audit_at"`
 	CreatedAt                time.Time  `json:"created_at"`
@@ -295,7 +298,7 @@ type IntelligenceRepository interface {
 	ListDueIntelligenceAuditTargets(ctx context.Context, now time.Time, limit int) ([]IntelligenceProbeTarget, error)
 
 	MarkIntelligenceProbeRun(ctx context.Context, targetID int64, runAt, nextAt time.Time) error
-	MarkIntelligenceAnimationRun(ctx context.Context, targetID int64, runAt, nextAt time.Time) error
+	MarkIntelligenceAnimationRun(ctx context.Context, targetID int64, runAt, nextAt time.Time, retryPending bool) error
 	MarkIntelligenceAuditAttempt(ctx context.Context, targetID int64, runAt, nextAt time.Time) error
 
 	InsertIntelligenceProbeRun(ctx context.Context, run *IntelligenceProbeRun) (int64, error)

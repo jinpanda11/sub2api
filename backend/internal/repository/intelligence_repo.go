@@ -26,7 +26,7 @@ const intelligenceTargetSelect = `
 		t.audit_enabled, t.audit_interval_seconds, t.audit_sections, t.audit_protocol,
 		t.audit_timeout_seconds, t.baseline_iq_score,
 		t.last_probe_at, t.next_probe_at, t.last_animation_at, t.next_animation_at,
-		t.last_audit_at, t.next_audit_at, t.created_at, t.updated_at
+		t.last_audit_at, t.next_audit_at, t.animation_retry_pending, t.created_at, t.updated_at
 	FROM intelligence_probe_targets t
 	LEFT JOIN groups g ON g.id = t.group_id`
 
@@ -45,7 +45,7 @@ func scanIntelligenceTarget(row intelligenceTargetScanner) (*service.Intelligenc
 		&target.AuditEnabled, &target.AuditIntervalSeconds, &sectionsRaw, &target.AuditProtocol,
 		&target.AuditTimeoutSeconds, &baseline,
 		&lastProbe, &target.NextProbeAt, &lastAnimation, &target.NextAnimationAt,
-		&lastAudit, &target.NextAuditAt, &target.CreatedAt, &target.UpdatedAt,
+		&lastAudit, &target.NextAuditAt, &target.AnimationRetryPending, &target.CreatedAt, &target.UpdatedAt,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrIntelligenceTargetNotFound
@@ -158,6 +158,7 @@ func (r *intelligenceRepository) UpdateIntelligenceTargetWithSchedule(ctx contex
 			last_probe_at = CASE WHEN $16::boolean THEN NULL ELSE last_probe_at END,
 			last_animation_at = CASE WHEN $16::boolean THEN NULL ELSE last_animation_at END,
 			last_audit_at = CASE WHEN $16::boolean THEN NULL ELSE last_audit_at END,
+			animation_retry_pending = false,
 			updated_at = clock_timestamp()
 		WHERE id = $1`,
 		target.ID, target.Model, target.Enabled, target.IntervalSeconds,
@@ -188,6 +189,7 @@ func (r *intelligenceRepository) UpdateIntelligenceTargetSchedule(ctx context.Co
 			next_probe_at = COALESCE($2::timestamptz, next_probe_at),
 			next_animation_at = COALESCE($3::timestamptz, next_animation_at),
 			next_audit_at = COALESCE($4::timestamptz, next_audit_at),
+			animation_retry_pending = false,
 			updated_at = clock_timestamp()
 		WHERE id = $1`, targetID, nullableTimeArg(nextProbe), nullableTimeArg(nextAnimation), nullableTimeArg(nextAudit))
 	if err != nil {
@@ -362,11 +364,12 @@ func (r *intelligenceRepository) MarkIntelligenceProbeRun(ctx context.Context, t
 	return err
 }
 
-func (r *intelligenceRepository) MarkIntelligenceAnimationRun(ctx context.Context, targetID int64, runAt, nextAt time.Time) error {
+func (r *intelligenceRepository) MarkIntelligenceAnimationRun(ctx context.Context, targetID int64, runAt, nextAt time.Time, retryPending bool) error {
 	_, err := r.db.ExecContext(ctx, `
 		UPDATE intelligence_probe_targets
-		SET last_animation_at = $2, next_animation_at = $3, updated_at = clock_timestamp()
-		WHERE id = $1`, targetID, runAt, nextAt)
+		SET last_animation_at = $2, next_animation_at = $3,
+			animation_retry_pending = $4, updated_at = clock_timestamp()
+		WHERE id = $1`, targetID, runAt, nextAt, retryPending)
 	return err
 }
 

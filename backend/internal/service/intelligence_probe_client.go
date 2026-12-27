@@ -193,6 +193,48 @@ func (c *IntelligenceProbeHTTPClient) RunProbeWithOptions(
 		defer cancel()
 	}
 
+	// 分段模型的计时器在 Do（请求发出）之前就启动：首 token 超时覆盖
+	// “等待响应头 + 等待首个内容 token”整段；MaxDuration 兜底同样从头生效，
+	// 避免上游不返回响应头时永久挂起。
+	var (
+		firstTimer  *time.Timer
+		firstMu     sync.Mutex
+		firstDone   bool
+		safetyTimer *time.Timer
+	)
+	stopFirst := func() {
+		if opts.FirstTokenTimeout <= 0 {
+			return
+		}
+		firstMu.Lock()
+		defer firstMu.Unlock()
+		if !firstDone {
+			firstDone = true
+			if firstTimer != nil {
+				firstTimer.Stop()
+			}
+		}
+	}
+	if segmented {
+		if opts.FirstTokenTimeout > 0 {
+			firstTimer = time.AfterFunc(opts.FirstTokenTimeout, func() {
+				firstMu.Lock()
+				done := firstDone
+				firstMu.Unlock()
+				if !done {
+					cancelCause(context.DeadlineExceeded)
+				}
+			})
+			defer firstTimer.Stop()
+		}
+		if opts.MaxDuration > 0 {
+			safetyTimer = time.AfterFunc(opts.MaxDuration, func() {
+				cancelCause(context.DeadlineExceeded)
+			})
+			defer safetyTimer.Stop()
+		}
+	}
+
 	start := time.Now()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.baseURL+path, bytes.NewReader(rawBody))
 	if err != nil {
@@ -215,14 +257,16 @@ func (c *IntelligenceProbeHTTPClient) RunProbeWithOptions(
 	if !segmented {
 		return c.finishProbe(reqCtx, start, resp, protocol, maxResponseBytes, opts)
 	}
-	// 分段超时：首 token 计时从请求发出后开始（含等待响应头的时间）。
-	return c.finishProbeSegmented(ctx, reqCtx, cancelCause, start, resp, protocol, opts)
+	// 分段超时：首 token 计时已从请求发出时生效（见上方），这里只负责流阶段的
+	// 空闲计时与收尾。
+	return c.finishProbeSegmented(ctx, reqCtx, cancelCause, start, resp, protocol, opts, stopFirst)
 }
 
-// finishProbeSegmented runs the response phase with segmented timeouts: a
-// first-token timeout, a per-chunk idle timeout and a loose safety cap. All
-// three cancel the request context with context.DeadlineExceeded (via
-// cancelCause) so the error is classified as kind=timeout.
+// finishProbeSegmented finishes the response phase under the segmented model.
+// The first-token and safety timers were already started before the request
+// was sent (see RunProbeWithOptions); here only the inter-chunk idle monitor
+// and stream parsing remain. stopFirst halts the first-token timer on the
+// first content token.
 func (c *IntelligenceProbeHTTPClient) finishProbeSegmented(
 	parentCtx context.Context,
 	reqCtx context.Context,
@@ -231,39 +275,12 @@ func (c *IntelligenceProbeHTTPClient) finishProbeSegmented(
 	resp *http.Response,
 	protocol string,
 	opts IntelligenceProbeOptions,
+	stopFirst func(),
 ) IntelligenceProbeHTTPResult {
-	// 兜底安全上限，防止连接永久挂死；不是正常的超时口径。
-	if opts.MaxDuration > 0 {
-		safetyTimer := time.AfterFunc(opts.MaxDuration, func() {
-			cancelCause(context.DeadlineExceeded)
-		})
-		defer safetyTimer.Stop()
-	}
-	// 首 token 超时：到点仍未收到任何内容 token 则判 timeout。
-	var firstTimer *time.Timer
-	firstDone := false
-	if opts.FirstTokenTimeout > 0 {
-		firstTimer = time.AfterFunc(opts.FirstTokenTimeout, func() {
-			if !firstDone {
-				cancelCause(context.DeadlineExceeded)
-			}
-		})
-		defer firstTimer.Stop()
-	}
-	stopFirst := func() {
-		if !firstDone {
-			firstDone = true
-			if firstTimer != nil {
-				firstTimer.Stop()
-			}
-		}
-	}
-	// 空闲超时：流开始后相邻两个数据块之间空闲超过阈值则判 timeout。
-	// 空闲超时用一个监控 goroutine：每次 resetIdle 只写入最近一次数据块时间，
+	// 空闲超时用一个监控 goroutine：每次收到数据块重置时间戳，
 	// 避免 time.AfterFunc.Stop() 与回调竞争导致误取消。
 	var idleMu sync.Mutex
 	var idleLast time.Time
-	idleResetMarker := make(chan struct{}, 1)
 	resetIdle := func() {
 		if opts.IdleTimeout <= 0 {
 			return
@@ -271,18 +288,15 @@ func (c *IntelligenceProbeHTTPClient) finishProbeSegmented(
 		idleMu.Lock()
 		idleLast = time.Now()
 		idleMu.Unlock()
-		select {
-		case idleResetMarker <- struct{}{}:
-		default:
-		}
 	}
 	idleDone := make(chan struct{})
 	if opts.IdleTimeout > 0 {
 		go func() {
-			ticker := time.NewTicker(opts.IdleTimeout / 4)
-			if opts.IdleTimeout/4 < 5*time.Millisecond {
-				ticker.Reset(5 * time.Millisecond)
+			interval := opts.IdleTimeout / 4
+			if interval < 5*time.Millisecond {
+				interval = 5 * time.Millisecond
 			}
+			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
 			for {
 				select {

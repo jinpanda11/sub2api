@@ -641,8 +641,16 @@ func TestIntelligenceSubmitAuditUsesDedicatedAuditBaseURL(t *testing.T) {
 	require.Equal(t, "https://audit.example", received["base_url"])
 }
 
-func (r *fakeIntelligenceRepo) MarkIntelligenceAnimationRun(ctx context.Context, targetID int64, runAt, nextAt time.Time) error {
+func (r *fakeIntelligenceRepo) MarkIntelligenceAnimationRun(ctx context.Context, targetID int64, runAt, nextAt time.Time, retryPending bool) error {
 	r.markedAnimationNext = append(r.markedAnimationNext, nextAt)
+	r.markedAnimationRetry = append(r.markedAnimationRetry, retryPending)
+	// 模拟生产行为：把短退避标记持久化到目标行，后续 RunAnimationProbe 可见。
+	for i := range r.targets {
+		if r.targets[i].ID == targetID {
+			r.targets[i].AnimationRetryPending = retryPending
+			break
+		}
+	}
 	return nil
 }
 

@@ -1083,12 +1083,12 @@ func (s *IntelligenceService) insertProbeRun(ctx context.Context, run *Intellige
 	return id, err
 }
 
-func (s *IntelligenceService) markProbeRun(ctx context.Context, targetID int64, started, next time.Time, animation bool) {
+func (s *IntelligenceService) markProbeRun(ctx context.Context, targetID int64, started, next time.Time, animation bool, retryPending bool) {
 	writeCtx, cancel := intelligenceWriteContext(ctx)
 	defer cancel()
 	var err error
 	if animation {
-		err = s.repo.MarkIntelligenceAnimationRun(writeCtx, targetID, started, next)
+		err = s.repo.MarkIntelligenceAnimationRun(writeCtx, targetID, started, next, retryPending)
 	} else {
 		err = s.repo.MarkIntelligenceProbeRun(writeCtx, targetID, started, next)
 	}
@@ -1126,22 +1126,11 @@ func intelligenceAnimationIdleTimeout() time.Duration {
 	return intelligenceProbeAnimationIdleTimeout
 }
 
-// previousAnimationRunTimedOut reports whether the target's most recent
-// animation run was an error with ErrorKind=="timeout". If so, the current
-// run is the one short-retry attempt and must not schedule another one.
-func (s *IntelligenceService) previousAnimationRunTimedOut(ctx context.Context, targetID int64) bool {
-	latest, err := s.repo.GetLatestIntelligenceProbeRun(ctx, targetID, IntelligenceProbeKindAnimation)
-	if err != nil || latest == nil {
-		return false
-	}
-	return latest.Outcome == IntelligenceOutcomeError && latest.ErrorKind == intelligenceProbeTimeoutErrorKind
-}
-
 func (s *IntelligenceService) RunLightProbe(ctx context.Context, target IntelligenceProbeTarget) {
 	started := s.clock()
 	next := started.Add(time.Duration(target.IntervalSeconds) * time.Second)
 	defer func() {
-		s.markProbeRun(ctx, target.ID, started, next, false)
+		s.markProbeRun(ctx, target.ID, started, next, false, false)
 	}()
 
 	run := &IntelligenceProbeRun{
@@ -1185,22 +1174,25 @@ func (s *IntelligenceService) RunLightProbe(ctx context.Context, target Intellig
 	_, _ = s.insertProbeRun(ctx, run)
 }
 
-// RunAnimationProbe runs one animation (pelican) probe. Timeout failures are
-// retried once after intelligenceProbeAnimationRetryDelay (instead of waiting
-// the full animation_interval_seconds); a second timeout or any other failure
-// falls back to the normal interval. Whether the short retry is still owed is
-// derived from the most recent animation run record (no in-memory state):
-// the previous run must be an error with ErrorKind=="timeout" and its
-// CreatedAt/reschedule must be the short-retry one. Concretely, the short
-// retry is scheduled only when the previous animation run for this target was
-// a timeout, so at most one immediate retry happens per timeout.
+// RunAnimationProbe runs one animation (pelican) probe. A timeout failure is
+// retried once after intelligenceProbeAnimationRetryDelay instead of waiting
+// the full animation_interval_seconds. Whether this run is itself the owed
+// short retry is tracked persistently on the target row
+// (intelligence_probe_targets.animation_retry_pending, migration 262), so the
+// state survives restarts and cannot get stuck:
+//   - normal run times out            -> next = started+retryDelay, flag = true
+//   - owed retry fails (any reason)   -> next = started+interval, flag = false
+//   - any other outcome               -> next = started+interval, flag = false
+// Thus every fresh timeout earns exactly one short retry; later timeouts earn
+// another one again.
 func (s *IntelligenceService) RunAnimationProbe(ctx context.Context, target IntelligenceProbeTarget) {
 	started := s.clock()
-	next := started.Add(time.Duration(target.AnimationIntervalSeconds) * time.Second)
-	// 上一轮动画 run 若是 timeout，则是这次短退避重试（只重试一次）。
-	previousWasTimeout := s.previousAnimationRunTimedOut(ctx, target.ID)
+	intervalNext := started.Add(time.Duration(target.AnimationIntervalSeconds) * time.Second)
+	next := intervalNext
+	retryPending := false
+	isOwedShortRetry := target.AnimationRetryPending
 	defer func() {
-		s.markProbeRun(ctx, target.ID, started, next, true)
+		s.markProbeRun(ctx, target.ID, started, next, true, retryPending)
 	}()
 
 	run := &IntelligenceProbeRun{
@@ -1236,9 +1228,16 @@ func (s *IntelligenceService) RunAnimationProbe(ctx context.Context, target Inte
 		run.Outcome = IntelligenceOutcomeError
 		run.ErrorKind = result.ErrorKind
 		run.ErrorMessage = result.ErrorMessage
-		if result.ErrorKind == intelligenceProbeTimeoutErrorKind && !previousWasTimeout {
-			// timeout 失败：安排一次短退避重试（不等整个 animation interval）。
+		if result.ErrorKind == intelligenceProbeTimeoutErrorKind && !isOwedShortRetry {
+			// 普通 interval run timeout：安排一次短退避重试（不等整个 animation interval），
+			// 并在目标行上持久化"欠一次短重试"标记。
 			next = started.Add(intelligenceProbeAnimationRetryDelay)
+			retryPending = true
+		} else {
+			// 欠着的短重试再次失败（无论 timeout 还是其他错误）或非 timeout 失败：
+			// 回到正常 interval 并清除标记。
+			next = intervalNext
+			retryPending = false
 		}
 		_, _ = s.insertProbeRun(ctx, run)
 		return
@@ -1257,6 +1256,9 @@ func (s *IntelligenceService) RunAnimationProbe(ctx context.Context, target Inte
 	}
 	run.Outcome = IntelligenceOutcomePass
 	run.AnswerText = "SVG"
+	// 成功：清除可能残留的短重试标记，回到正常 interval。
+	next = intervalNext
+	retryPending = false
 	runID, insertErr := s.insertProbeRun(ctx, run)
 	if insertErr != nil {
 		return
