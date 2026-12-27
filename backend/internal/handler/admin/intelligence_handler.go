@@ -198,13 +198,19 @@ func (h *IntelligenceHandler) Runs(c *gin.Context) {
 			limit = parsed
 		}
 	}
+	detectionID, _ := strconv.ParseInt(c.Query("detection_id"), 10, 64)
 	var (
 		runs   []service.IntelligenceProbeRunDetail
 		runErr error
 	)
-	if isAdminIntelligenceRequest(c) {
+	switch {
+	case detectionID > 0 && isAdminIntelligenceRequest(c):
+		runs, runErr = h.svc.ListRunsByDetection(c.Request.Context(), detectionID, limit)
+	case detectionID > 0:
+		runs, runErr = h.svc.ListRunsByDetectionForUser(c.Request.Context(), currentIntelligenceUserID(c), detectionID, limit)
+	case isAdminIntelligenceRequest(c):
 		runs, runErr = h.svc.ListTargetRuns(c.Request.Context(), targetID, c.Query("kind"), limit)
-	} else {
+	default:
 		runs, runErr = h.svc.ListTargetRunsForUser(c.Request.Context(), currentIntelligenceUserID(c), targetID, c.Query("kind"), limit)
 	}
 	if runErr != nil {
@@ -212,6 +218,37 @@ func (h *IntelligenceHandler) Runs(c *gin.Context) {
 		return
 	}
 	response.Success(c, gin.H{"items": runs})
+}
+
+// Detections GET /intelligence/detections?target_id=1&limit=20
+// Returns detection headers (answered X/N etc.); user requests are scoped to
+// visible groups and stripped of the model name.
+func (h *IntelligenceHandler) Detections(c *gin.Context) {
+	targetID, err := strconv.ParseInt(c.Query("target_id"), 10, 64)
+	if err != nil || targetID <= 0 {
+		response.BadRequest(c, "invalid target id")
+		return
+	}
+	limit := 20
+	if raw := c.Query("limit"); raw != "" {
+		if parsed, parseErr := strconv.Atoi(raw); parseErr == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	var (
+		detections []service.IntelligenceDetection
+		listErr    error
+	)
+	if isAdminIntelligenceRequest(c) {
+		detections, listErr = h.svc.ListTargetDetections(c.Request.Context(), targetID, limit)
+	} else {
+		detections, listErr = h.svc.ListTargetDetectionsForUser(c.Request.Context(), currentIntelligenceUserID(c), targetID, limit)
+	}
+	if listErr != nil {
+		response.ErrorFrom(c, listErr)
+		return
+	}
+	response.Success(c, gin.H{"items": detections})
 }
 
 // Artifact GET /admin/intelligence/artifacts/:id

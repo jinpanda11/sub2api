@@ -3,49 +3,64 @@ package service
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntelligenceRoundIsStableWithinTenMinutes(t *testing.T) {
-	base := time.Date(2026, 12, 26, 4, 0, 0, 0, time.UTC)
-	roundA, questionA := intelligenceRound(base)
-	roundB, questionB := intelligenceRound(base.Add(9*time.Minute + 59*time.Second))
-	roundC, _ := intelligenceRound(base.Add(10 * time.Minute))
-
-	require.Equal(t, roundA, roundB)
-	require.Equal(t, questionA, questionB)
-	require.NotEqual(t, roundA, roundC)
-	require.NotEmpty(t, questionA.ID)
-	require.Contains(t, intelligenceReasoningPromptFor(questionA), questionA.Prompt)
-	require.Contains(t, intelligenceReasoningPromptFor(questionA), "最终答案")
-}
-
-func TestIntelligenceRoundUsesChanshuiBattery(t *testing.T) {
-	base := time.Date(2026, 12, 26, 4, 0, 0, 0, time.UTC)
+func TestGenerateIntelligenceDetectionQuestionsUniqueReproducible(t *testing.T) {
+	const count = IntelligenceDetectionQuestionCount
+	setA := generateIntelligenceDetectionQuestions(4242, count)
+	require.Len(t, setA, count)
 	seen := map[string]bool{}
-	for i := 0; i < 9; i++ {
-		_, q := intelligenceRound(base.Add(time.Duration(i*10) * time.Minute))
+	for _, q := range setA {
+		require.False(t, seen[q.Prompt], "duplicate prompt within one detection")
+		seen[q.Prompt] = true
 		require.NotNil(t, q.Chanshui)
 		require.NotEmpty(t, q.ID)
-		require.NotEmpty(t, q.Prompt)
 		require.NotEmpty(t, q.Expected)
-		require.Equal(t, q.Chanshui.Prompt, q.Prompt)
-		require.Equal(t, q.Chanshui.Answer, q.Expected)
 		require.Contains(t, q.Prompt, "最终答案")
-		seen[q.ID] = true
 	}
-	require.Len(t, seen, 9, "nine consecutive rounds should cover Q1-Q9")
+	// Same seed reproduces the exact same ordered set.
+	setB := generateIntelligenceDetectionQuestions(4242, count)
+	require.Equal(t, len(setA), len(setB))
+	for i := range setA {
+		require.Equal(t, setA[i].Prompt, setB[i].Prompt)
+		require.Equal(t, setA[i].Expected, setB[i].Expected)
+	}
+	// Different seeds produce different sets.
+	setC := generateIntelligenceDetectionQuestions(99, count)
+	differ := false
+	for i := range setA {
+		if setA[i].Prompt != setC[i].Prompt {
+			differ = true
+			break
+		}
+	}
+	require.True(t, differ)
 }
 
-func TestJudgeIntelligenceProbeAnswerUsesChanshuiJudge(t *testing.T) {
-	_, q := intelligenceRound(time.Date(2026, 12, 26, 4, 0, 0, 0, time.UTC))
-	require.NotNil(t, q.Chanshui)
-	passed, answer := judgeIntelligenceProbeAnswer(q, "思考过程\n最终答案: "+q.Expected)
-	require.True(t, passed, "answer=%q expected=%q", answer, q.Expected)
-	passed, _ = judgeIntelligenceProbeAnswer(q, "最终答案: definitely-wrong")
-	require.False(t, passed)
+func TestGenerateIntelligenceDetectionQuestionsBalancedEncodings(t *testing.T) {
+	const count = IntelligenceDetectionQuestionCount
+	set := generateIntelligenceDetectionQuestions(777, count)
+	counts := map[string]int{"hex": 0, "base64": 0, "url": 0}
+	for _, q := range set {
+		switch {
+		case strings.Contains(q.Prompt, "[HEX]"):
+			counts["hex"]++
+		case strings.Contains(q.Prompt, "[BASE64]"):
+			counts["base64"]++
+		case strings.Contains(q.Prompt, "[URL]"):
+			counts["url"]++
+		}
+	}
+	// BalancedEncodings keeps URL/Hex/Base64 roughly even inside every battery,
+	// so across ~6 batteries the three modes stay close to each other.
+	total := counts["hex"] + counts["base64"] + counts["url"]
+	require.GreaterOrEqual(t, total, count-2)
+	for mode, n := range counts {
+		require.Greater(t, n, 0, "encoding %s missing from detection set", mode)
+		require.Less(t, n, total/2+total/10, "encoding %s over-represented: %+v", mode, counts)
+	}
 }
 
 func TestJudgeIntelligenceAnswer(t *testing.T) {

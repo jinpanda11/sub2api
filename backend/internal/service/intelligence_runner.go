@@ -13,8 +13,13 @@ import (
 
 const (
 	intelligenceRunnerLockKey      = "intelligence:runner"
-	intelligenceRunnerLockTTL      = 15 * time.Minute
-	intelligenceRunnerCycleTimeout = 12 * time.Minute
+	// 一次推理检测 = 50 题 × 每题最长 intelligenceProbeReasoningTimeout(120s)，
+	// 检测内并发 8：最坏 ceil(50/8)=7 波 × 120s ≈ 14 分钟；多目标并行但全局探测
+	// 并发受 intelligenceMaxConcurrentProbeRequests 限制。周期与 leader 锁必须容纳
+	// 单轮最坏耗时，否则在途检测会被 ctx 取消；动画/审计轮询与检测同轮并发执行且
+	// 不依赖检测完成，不会被饿死。
+	intelligenceRunnerLockTTL      = 25 * time.Minute
+	intelligenceRunnerCycleTimeout = 20 * time.Minute
 	intelligenceRunnerTickInterval = 20 * time.Second
 	intelligenceRunnerWorkers      = 8
 	intelligenceRunnerProbeBatch   = 8

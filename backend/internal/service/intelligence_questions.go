@@ -7,8 +7,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 	"unicode"
 
 	"github.com/Wei-Shaw/sub2api/internal/intelligenceiq"
@@ -43,51 +41,51 @@ var legacyIntelligenceQuestions = []intelligenceQuestion{
 }
 
 const (
-	intelligenceQuestionRound   = 10 * time.Minute
 	intelligenceReasoningPrompt = "请解答下面的推理题。请先独立思考，最后单独一行只写：最终答案：<你的答案>。\n\n题目：%s"
 	intelligenceAnimationPrompt = "生成一个骑自行车的鹈鹕的 SVG，会动的的，你不需要任何测试，画出来就行"
 )
 
-// intelligenceRound selects the round bucket and question shared by all
-// targets probed in the same 10-minute window. Questions are generated from
-// chanshui's IQ battery (github.com/kiss-kedaya/chanshui) using the round
-// bucket as the deterministic seed; the 9 question types rotate across rounds.
-var (
-	intelligenceRoundCacheMu sync.Mutex
-	intelligenceRoundCache   = map[int64]intelligenceQuestion{}
-)
-
-func intelligenceRound(now time.Time) (int64, intelligenceQuestion) {
-	bucket := now.UTC().Unix() / int64(intelligenceQuestionRound/time.Second)
-	if bucket < 0 {
-		bucket = -bucket
+// generateIntelligenceDetectionQuestions builds a deterministic, unique
+// question set for ONE detection round from a seed. Questions come from
+// intelligenceiq.GenerateBattery batches (each batch balances URL/Hex/Base64
+// encodings across its 9 items); duplicate prompt+answer pairs are skipped so
+// every item in the set is distinct. The same seed always reproduces the same
+// set, which keeps detections debuggable and testable.
+func generateIntelligenceDetectionQuestions(seed int64, count int) []intelligenceQuestion {
+	if count <= 0 {
+		return nil
 	}
-	intelligenceRoundCacheMu.Lock()
-	if cached, ok := intelligenceRoundCache[bucket]; ok {
-		intelligenceRoundCacheMu.Unlock()
-		return bucket, cached
+	rng := rand.New(rand.NewSource(seed))
+	seen := make(map[string]struct{}, count*2)
+	out := make([]intelligenceQuestion, 0, count)
+	emptyStreak := 0
+	for len(out) < count && emptyStreak <= 4 {
+		battery := intelligenceiq.GenerateBattery(rng)
+		if len(battery) == 0 {
+			emptyStreak++
+			continue
+		}
+		added := false
+		for _, q := range battery {
+			key := q.Prompt + "\x00" + q.Answer
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			qc := q
+			out = append(out, intelligenceQuestion{ID: q.ID, Prompt: q.Prompt, Expected: q.Answer, Chanshui: &qc})
+			added = true
+			if len(out) >= count {
+				break
+			}
+		}
+		if added {
+			emptyStreak = 0
+		} else {
+			emptyStreak++
+		}
 	}
-	intelligenceRoundCacheMu.Unlock()
-
-	rng := rand.New(rand.NewSource(bucket))
-	battery := intelligenceiq.GenerateBattery(rng)
-	if len(battery) == 0 {
-		return bucket, intelligenceQuestion{}
-	}
-	q := battery[int(bucket%int64(len(battery)))]
-	question := intelligenceQuestion{
-		ID:       q.ID,
-		Prompt:   q.Prompt,
-		Expected: q.Answer,
-		Chanshui: &q,
-	}
-	intelligenceRoundCacheMu.Lock()
-	if len(intelligenceRoundCache) >= 64 {
-		intelligenceRoundCache = map[int64]intelligenceQuestion{}
-	}
-	intelligenceRoundCache[bucket] = question
-	intelligenceRoundCacheMu.Unlock()
-	return bucket, question
+	return out
 }
 
 // intelligenceRunQuestionPrompt returns the stored prompt, falling back to the

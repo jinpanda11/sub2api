@@ -1,6 +1,7 @@
 package service
 
 import (
+	"sync"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 
 type fakeIntelligenceRepo struct {
 	IntelligenceRepository
+	mu                sync.Mutex
 	targets           []IntelligenceProbeTarget
 	runs              map[int64][]IntelligenceProbeRun
 	dayStats          map[int64]IntelligenceProbeDayStats
@@ -34,6 +36,9 @@ type fakeIntelligenceRepo struct {
 	markedAnimationRetry []bool
 	baselineUpdates   map[int64]float64
 	disabledGroups    map[int64]bool
+	detections        map[int64]*IntelligenceDetection
+	detectionOrder    []int64
+	probeRequests     int
 	nextID            int64
 	failCreate        error
 	insertResultErr   error
@@ -55,6 +60,7 @@ func newFakeIntelligenceRepo() *fakeIntelligenceRepo {
 		auditIQs:        map[int64][]int{},
 		baselineUpdates: map[int64]float64{},
 		disabledGroups:  map[int64]bool{},
+		detections:      map[int64]*IntelligenceDetection{},
 		nextID:          1,
 	}
 }
@@ -930,7 +936,7 @@ func TestIntelligenceRunnerSubmitsAtMostOneAuditPerMinute(t *testing.T) {
 }
 
 func TestIntelligenceRunQuestionPromptFallback(t *testing.T) {
-	_, question := intelligenceRound(time.Now())
+	question := generateIntelligenceDetectionQuestions(time.Now().UnixNano(), 1)[0]
 	require.Equal(t, "小明有 3 个盒子", intelligenceRunQuestionPrompt(IntelligenceProbeRun{QuestionPrompt: "小明有 3 个盒子"}))
 	require.NotEmpty(t, intelligenceRunQuestionPrompt(IntelligenceProbeRun{QuestionPrompt: question.Prompt}))
 	require.NotContains(t, intelligenceRunQuestionPrompt(IntelligenceProbeRun{QuestionPrompt: question.Prompt}), "[URL]")

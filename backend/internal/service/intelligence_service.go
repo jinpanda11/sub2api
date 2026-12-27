@@ -38,6 +38,11 @@ const (
 	intelligenceProbeAnimationRetryDelay = 90 * time.Second
 	intelligenceProbeReasoningTokens     = 8192
 	intelligenceProbeKeyTTL              = 24 * time.Hour
+	// intelligenceDetectionWorkers 是一次检测内并发请求的模型数。
+	intelligenceDetectionWorkers = 8
+	// intelligenceMaxConcurrentProbeRequests 是全局探测请求并发上限，防止多目标
+	// 检测叠加打爆网关。
+	intelligenceMaxConcurrentProbeRequests = 16
 	intelligenceArtifactRenderTokenTTL   = 30 * time.Minute
 )
 
@@ -601,6 +606,97 @@ func (s *IntelligenceService) UpdateTarget(ctx context.Context, id int64, in Int
 	return s.repo.GetIntelligenceTarget(ctx, id)
 }
 
+// ListTargetDetections returns detection headers for one target, newest first.
+func (s *IntelligenceService) ListTargetDetections(ctx context.Context, targetID int64, limit int) ([]IntelligenceDetection, error) {
+	if targetID <= 0 {
+		return nil, infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET", "无效的检测目标")
+	}
+	if _, err := s.repo.GetIntelligenceTarget(ctx, targetID); err != nil {
+		return nil, err
+	}
+	return s.repo.ListTargetDetections(ctx, targetID, IntelligenceProbeKindReasoning, limit)
+}
+
+// ListTargetDetectionsForUser exposes detection headers only when the target's
+// group is visible to the user; the model name is stripped from the payload.
+func (s *IntelligenceService) ListTargetDetectionsForUser(ctx context.Context, userID, targetID int64, limit int) ([]IntelligenceDetection, error) {
+	if targetID <= 0 {
+		return nil, infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET", "无效的检测目标")
+	}
+	target, err := s.repo.GetIntelligenceTarget(ctx, targetID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureUserCanViewGroup(ctx, userID, target.GroupID, ErrIntelligenceTargetNotFound); err != nil {
+		return nil, err
+	}
+	detections, err := s.repo.ListTargetDetections(ctx, targetID, IntelligenceProbeKindReasoning, limit)
+	if err != nil {
+		return nil, err
+	}
+	for i := range detections {
+		detections[i].Model = ""
+	}
+	return detections, nil
+}
+
+// ListRunsByDetection returns the per-question detail rows of one detection.
+func (s *IntelligenceService) ListRunsByDetection(ctx context.Context, detectionID int64, limit int) ([]IntelligenceProbeRunDetail, error) {
+	if detectionID <= 0 {
+		return nil, infraerrors.BadRequest("INTELLIGENCE_INVALID_DETECTION", "无效的检测记录")
+	}
+	runs, err := s.repo.ListIntelligenceProbeRunsByDetection(ctx, detectionID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return mapProbeRunsToDetails(runs), nil
+}
+
+// ListRunsByDetectionForUser applies the same visibility and sanitization rules
+// as ListTargetRunsForUser.
+func (s *IntelligenceService) ListRunsByDetectionForUser(ctx context.Context, userID, detectionID int64, limit int) ([]IntelligenceProbeRunDetail, error) {
+	runs, err := s.repo.ListIntelligenceProbeRunsByDetection(ctx, detectionID, limit)
+	if err != nil {
+		return nil, err
+	}
+	if len(runs) == 0 {
+		return []IntelligenceProbeRunDetail{}, nil
+	}
+	target, err := s.repo.GetIntelligenceTarget(ctx, runs[0].TargetID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureUserCanViewGroup(ctx, userID, target.GroupID, ErrIntelligenceTargetNotFound); err != nil {
+		return nil, err
+	}
+	return s.sanitizeRunsForUser(target, mapProbeRunsToDetails(runs)), nil
+}
+
+// mapProbeRunsToDetails projects run rows to the runs API detail shape.
+func mapProbeRunsToDetails(runs []IntelligenceProbeRun) []IntelligenceProbeRunDetail {
+	out := make([]IntelligenceProbeRunDetail, 0, len(runs))
+	for _, run := range runs {
+		out = append(out, IntelligenceProbeRunDetail{
+			ID:             run.ID,
+			TargetID:       run.TargetID,
+			Kind:           run.Kind,
+			QuestionID:     run.QuestionID,
+			QuestionPrompt: intelligenceRunQuestionPrompt(run),
+			Outcome:        run.Outcome,
+			ErrorKind:      run.ErrorKind,
+			ErrorMessage:   run.ErrorMessage,
+			ExpectedAnswer: run.ExpectedAnswer,
+			AnswerText:     run.AnswerText,
+			RawResponse:    run.RawResponse,
+			FirstTokenMs:   run.FirstTokenMs,
+			DurationMs:     run.DurationMs,
+			DetectionID:    run.DetectionID,
+			CreatedAt:      run.CreatedAt,
+		})
+	}
+	return out
+}
+
 func (s *IntelligenceService) DeleteTarget(ctx context.Context, id int64) error {
 	keys, err := s.repo.DeleteIntelligenceTargetAndDisableProbeKeys(ctx, id)
 	if err != nil {
@@ -755,6 +851,10 @@ func (s *IntelligenceService) buildStatus(ctx context.Context, targets []Intelli
 	if err != nil {
 		return nil, err
 	}
+	detectionsByTarget, err := s.repo.ListRecentIntelligenceDetections(ctx, targetIDs, IntelligenceProbeKindReasoning, IntelligenceRecentDetections)
+	if err != nil {
+		return nil, err
+	}
 	auditsByTarget, err := s.repo.GetLatestIntelligenceAuditResults(ctx, targetIDs)
 	if err != nil {
 		return nil, err
@@ -773,6 +873,9 @@ func (s *IntelligenceService) buildStatus(ctx context.Context, targets []Intelli
 			cachePtr = &rateCopy
 		}
 		summary := summarizeIntelligenceProbes(runs, dayStats, cachePtr, now)
+		if dets := detectionsByTarget[target.ID]; len(dets) > 0 {
+			applyDetectionSummary(&summary, dets)
+		}
 		if len(runs) > 0 {
 			summary.LatestQuestion = intelligenceRunQuestionPrompt(runs[0])
 		}
@@ -828,6 +931,9 @@ func sanitizeIntelligenceStatusForUser(resp *IntelligenceStatusResponse) {
 	resp.GatewayConfigured = false
 	for i := range resp.Items {
 		item := &resp.Items[i]
+		if item.Probe.LatestDetection != nil {
+			item.Probe.LatestDetection.Model = ""
+		}
 		item.Target.AuditSections = nil
 		item.Target.AuditProtocol = ""
 		item.Target.AuditTimeoutSeconds = 0
@@ -949,6 +1055,7 @@ func (s *IntelligenceService) sanitizeRunsForUser(_ *IntelligenceProbeTarget, ru
 			ErrorMessage: "",
 			FirstTokenMs: run.FirstTokenMs,
 			DurationMs:   run.DurationMs,
+			DetectionID:  run.DetectionID,
 			CreatedAt:    run.CreatedAt,
 		})
 	}
@@ -1199,6 +1306,11 @@ func intelligenceAnimationIdleTimeout() time.Duration {
 	return intelligenceProbeAnimationIdleTimeout
 }
 
+// RunLightProbe executes ONE reasoning detection: a batch of
+// IntelligenceDetectionQuestionCount questions asked to the target, answered
+// X/N aggregated on an intelligence_probe_detections row with per-question
+// detail rows linked by detection_id. Scheduling semantics are unchanged:
+// next_probe_at advances by interval_seconds from this run's start.
 func (s *IntelligenceService) RunLightProbe(ctx context.Context, target IntelligenceProbeTarget) {
 	started := s.clock()
 	next := started.Add(time.Duration(target.IntervalSeconds) * time.Second)
@@ -1206,45 +1318,128 @@ func (s *IntelligenceService) RunLightProbe(ctx context.Context, target Intellig
 		s.markProbeRun(ctx, target.ID, started, next, false, false)
 	}()
 
-	run := &IntelligenceProbeRun{
-		TargetID: target.ID,
-		GroupID:  target.GroupID,
-		Model:    target.Model,
-		Kind:     IntelligenceProbeKindReasoning,
-	}
 	apiKey, err := s.EnsureProbeAPIKey(ctx, target.GroupID)
 	if err != nil {
-		run.Outcome = IntelligenceOutcomeError
-		run.ErrorKind = "probe_key"
-		run.ErrorMessage = "无法创建内部探测凭证"
+		run := &IntelligenceProbeRun{
+			TargetID: target.ID, GroupID: target.GroupID, Model: target.Model,
+			Kind: IntelligenceProbeKindReasoning, Outcome: IntelligenceOutcomeError,
+			ErrorKind: "probe_key", ErrorMessage: "无法创建内部探测凭证",
+		}
 		_, _ = s.insertProbeRun(ctx, run)
 		return
 	}
-	roundID, question := intelligenceRound(started)
-	run.QuestionID = fmt.Sprintf("%d:%s", roundID, question.ID)
-	run.QuestionPrompt = question.Prompt
-	run.ExpectedAnswer = question.Expected
-	prompt := intelligenceReasoningPromptFor(question)
-	result := s.probeClient.RunProbe(ctx, apiKey, target.Model, target.GroupPlatform, prompt,
-		intelligenceProbeReasoningTimeout, intelligenceProbeReasoningTokens, intelligenceProbeMaxReasoningResponseBytes)
-	run.FirstTokenMs = result.FirstTokenMs
-	run.DurationMs = result.DurationMs
-	run.RawResponse = result.RawResponse
-	if result.failed() {
-		run.Outcome = IntelligenceOutcomeError
-		run.ErrorKind = result.ErrorKind
-		run.ErrorMessage = result.ErrorMessage
+
+	// Deterministic seed stored on the detection row so any detection can be
+	// reproduced for debugging/tests.
+	seed := int64(started.UnixNano()) + target.ID*7919
+	detection := &IntelligenceDetection{
+		TargetID: target.ID, GroupID: target.GroupID, Model: target.Model,
+		Kind: IntelligenceProbeKindReasoning, Seed: seed,
+		QuestionCount: IntelligenceDetectionQuestionCount,
+	}
+	createCtx, cancelCreate := intelligenceWriteContext(ctx)
+	detectionID, createErr := s.repo.CreateIntelligenceDetection(createCtx, detection)
+	cancelCreate()
+	if createErr != nil {
+		logger.LegacyPrintf("service.intelligence", "[Intelligence] create detection failed target=%d error: %v", target.ID, createErr)
+		detectionID = 0
+	}
+	questions := generateIntelligenceDetectionQuestions(seed, detection.QuestionCount)
+
+	var mu sync.Mutex
+	correct, wrong, errs := 0, 0, 0
+	type indexedQuestion struct {
+		index int
+		item  intelligenceQuestion
+	}
+	items := make([]indexedQuestion, 0, len(questions))
+	for idx, q := range questions {
+		items = append(items, indexedQuestion{index: idx, item: q})
+	}
+	runWithWorkers(items, intelligenceDetectionWorkers, func(iq indexedQuestion) {
+		q := iq.item
+		run := &IntelligenceProbeRun{
+			TargetID:       target.ID,
+			GroupID:        target.GroupID,
+			Model:          target.Model,
+			Kind:           IntelligenceProbeKindReasoning,
+			QuestionID:     fmt.Sprintf("%d:%d:%s", detectionID, iq.index+1, q.ID),
+			QuestionPrompt: q.Prompt,
+			ExpectedAnswer: q.Expected,
+			DetectionID:    detectionID,
+		}
+		if !acquireIntelligenceProbeSlot(ctx) {
+			run.Outcome = IntelligenceOutcomeError
+			run.ErrorKind = "cancelled"
+			run.ErrorMessage = "探测调度被取消"
+			mu.Lock()
+			errs++
+			mu.Unlock()
+			_, _ = s.insertProbeRun(ctx, run)
+			return
+		}
+		result := s.probeClient.RunProbe(ctx, apiKey, target.Model, target.GroupPlatform,
+			intelligenceReasoningPromptFor(q),
+			intelligenceProbeReasoningTimeout, intelligenceProbeReasoningTokens, intelligenceProbeMaxReasoningResponseBytes)
+		releaseIntelligenceProbeSlot()
+		run.FirstTokenMs = result.FirstTokenMs
+		run.DurationMs = result.DurationMs
+		run.RawResponse = result.RawResponse
+		if result.failed() {
+			run.Outcome = IntelligenceOutcomeError
+			run.ErrorKind = result.ErrorKind
+			run.ErrorMessage = result.ErrorMessage
+			mu.Lock()
+			errs++
+			mu.Unlock()
+			_, _ = s.insertProbeRun(ctx, run)
+			return
+		}
+		passed, answer := judgeIntelligenceProbeAnswer(q, result.Text)
+		run.AnswerText = answer
+		if passed {
+			run.Outcome = IntelligenceOutcomePass
+		} else {
+			run.Outcome = IntelligenceOutcomeWrong
+		}
+		mu.Lock()
+		if passed {
+			correct++
+		} else {
+			wrong++
+		}
+		mu.Unlock()
 		_, _ = s.insertProbeRun(ctx, run)
-		return
+	})
+
+	if detectionID > 0 {
+		finishCtx, cancelFinish := intelligenceWriteContext(ctx)
+		if err := s.repo.FinishIntelligenceDetection(finishCtx, detectionID, correct, wrong, errs,
+			time.Since(started).Milliseconds(), s.clock()); err != nil {
+			logger.LegacyPrintf("service.intelligence", "[Intelligence] finish detection=%d error: %v", detectionID, err)
+		}
+		cancelFinish()
 	}
-	passed, answer := judgeIntelligenceProbeAnswer(question, result.Text)
-	run.AnswerText = answer
-	if passed {
-		run.Outcome = IntelligenceOutcomePass
-	} else {
-		run.Outcome = IntelligenceOutcomeWrong
+}
+
+// acquireIntelligenceProbeSlot blocks until a global probe request slot frees
+// up or ctx is done; releaseIntelligenceProbeSlot hands it back.
+var intelligenceProbeRequestSem = make(chan struct{}, intelligenceMaxConcurrentProbeRequests)
+
+func acquireIntelligenceProbeSlot(ctx context.Context) bool {
+	select {
+	case intelligenceProbeRequestSem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
 	}
-	_, _ = s.insertProbeRun(ctx, run)
+}
+
+func releaseIntelligenceProbeSlot() {
+	select {
+	case <-intelligenceProbeRequestSem:
+	default:
+	}
 }
 
 // RunAnimationProbe runs one animation (pelican) probe. A timeout failure is
