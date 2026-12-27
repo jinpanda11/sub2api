@@ -539,7 +539,11 @@ func (r *fakeIntelligenceAPIKeyRepo) Create(ctx context.Context, key *APIKey) er
 }
 
 func newTestIntelligenceService(repo *fakeIntelligenceRepo) *IntelligenceService {
-	svc := NewIntelligenceService(repo, &fakeIntelligenceUserRepo{}, &fakeIntelligenceAPIKeyRepo{}, &fakeIntelligenceGroupRepo{}, nil, "http://127.0.0.1:1")
+	// 默认提供一个活跃分组（ID 5），使 SubmitAudit/UpdateTarget 的分组预检可通过；
+	// 需要特殊分组的用例会显式覆盖 groupRepo。
+	svc := NewIntelligenceService(repo, &fakeIntelligenceUserRepo{}, &fakeIntelligenceAPIKeyRepo{},
+		&fakeIntelligenceGroupRepo{group: &Group{ID: 5, Name: "Codex", Platform: PlatformOpenAI, Status: StatusActive}},
+		nil, "http://127.0.0.1:1")
 	svc.now = func() time.Time { return time.Date(2026, 12, 26, 4, 0, 0, 0, time.UTC) }
 	return svc
 }
@@ -728,6 +732,7 @@ func TestIntelligenceSubmitAudit(t *testing.T) {
 	repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 	svc := newTestIntelligenceService(repo)
 	svc.gatewayBaseURLOverride = "https://sub2api.example"
+	svc.groupRepo = &fakeIntelligenceGroupRepo{group: &Group{ID: 5, Name: "Codex", Platform: PlatformOpenAI, Status: StatusActive}}
 	var received map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/api/v1/audits", r.URL.Path)

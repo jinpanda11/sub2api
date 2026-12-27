@@ -272,6 +272,8 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	scheduledTestHandler := admin.NewScheduledTestHandler(scheduledTestService)
 	intelligenceRepository := repository.NewIntelligenceRepository(db)
 	intelligenceService := service.ProvideIntelligenceService(intelligenceRepository, userRepository, apiKeyRepository, groupRepository, userSubscriptionRepository, apiKeyService, settingService, configConfig)
+	// 手工注入（wire 不管理该跨服务依赖）：智力检测目标/审计预检复用网关的模型可用性诊断。
+	intelligenceService.SetModelAvailabilityDiagnoser(gatewayService)
 	intelligenceHandler := admin.NewIntelligenceHandler(intelligenceService, configConfig)
 	channelHandler := admin.NewChannelHandler(channelService, billingService, pricingService)
 	channelMonitorHandler := admin.NewChannelMonitorHandler(channelMonitorService)

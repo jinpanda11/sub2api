@@ -620,7 +620,7 @@ func TestIntelligenceSubmitAuditUsesDedicatedAuditBaseURL(t *testing.T) {
 		SettingKeyIntelligenceAuditBaseURL: "https://audit.example",
 	}}
 	settingSvc := NewSettingService(settingRepo, &config.Config{})
-	svc := NewIntelligenceService(repo, &fakeIntelligenceUserRepo{}, &fakeIntelligenceAPIKeyRepo{}, &fakeIntelligenceGroupRepo{}, settingSvc, "http://127.0.0.1:1")
+	svc := NewIntelligenceService(repo, &fakeIntelligenceUserRepo{}, &fakeIntelligenceAPIKeyRepo{}, &fakeIntelligenceGroupRepo{group: &Group{ID: 5, Name: "Codex", Platform: PlatformOpenAI, Status: StatusActive}}, settingSvc, "http://127.0.0.1:1")
 	svc.SetAllowedAuditOrigins([]string{"https://audit.example"})
 	var received map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

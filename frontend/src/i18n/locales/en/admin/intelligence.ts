@@ -77,6 +77,10 @@ export default {
         viewQuestions: 'View questions & answers',
         latestQuestion: 'Latest question: {question}',
         probes: 'Section details',
+        auditErrorHints: {
+          allowlist: 'The model is not in the group model allowlist; enable it in group settings or use an allowed model.',
+          modelMapping: 'No account in this group supports the model via model_mapping; check the group accounts.'
+        },
         noAuditYet: 'No standard audit yet',
         cacheIncluded: '24h cache rate {rate}',
         cacheOmitted: 'No real requests in 24h; cache rate omitted',

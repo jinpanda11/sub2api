@@ -211,7 +211,16 @@
                       </span>
                     </td>
                     <td class="px-3 py-2 tabular-nums text-gray-500 dark:text-gray-400">{{ probe.ms ?? '—' }}</td>
-                    <td class="max-w-[360px] truncate px-3 py-2 text-rose-600 dark:text-rose-400" :title="probe.error">{{ probe.error || '' }}</td>
+                    <td class="px-3 py-2 text-rose-600 dark:text-rose-400">
+                      <div class="max-w-[420px] whitespace-pre-wrap break-words" data-testid="probe-error-text">{{ probe.error || '' }}</div>
+                      <div
+                        v-if="probeErrorHint(probe.error)"
+                        class="mt-1 text-[11px] text-amber-700 dark:text-amber-400"
+                        data-testid="probe-error-hint"
+                      >
+                        {{ probeErrorHint(probe.error) }}
+                      </div>
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -241,7 +250,7 @@ import {
   type IntelligenceStatusResponse
 } from '@/api/admin/intelligence'
 import { extractApiErrorMessage } from '@/utils/apiError'
-import { formatIntelligenceTime } from '@/utils/intelligenceFormat'
+import { formatIntelligenceTime, probeErrorHintKey } from '@/utils/intelligenceFormat'
 
 const { t, locale } = useI18n()
 const appStore = useAppStore()
@@ -289,6 +298,13 @@ async function load(quiet = false) {
       void load(nextQuiet)
     }
   }
+}
+
+// probeErrorHint maps known upstream rejection texts to a friendly Chinese hint.
+// Keeps the raw error visible above; only adds guidance.
+function probeErrorHint(error?: string): string {
+  const key = probeErrorHintKey(error)
+  return key ? t(`admin.intelligence.auditErrorHints.${key}`) : ''
 }
 
 function startEdit(target: IntelligenceProbeTarget) {

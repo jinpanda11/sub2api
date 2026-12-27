@@ -77,6 +77,10 @@ export default {
         viewQuestions: '查看题目与答案',
         latestQuestion: '最近题目：{question}',
         probes: '板块详情',
+        auditErrorHints: {
+          allowlist: '模型不在分组模型白名单内，请在分组设置中放行该模型或改用白名单内的模型。',
+          modelMapping: '分组账号的 model_mapping 不支持该模型，请检查分组内账号配置。'
+        },
         noAuditYet: '暂无标准审计结果',
         cacheIncluded: '24h 缓存率 {rate}',
         cacheOmitted: '24h 无真实请求，缓存率不计入',

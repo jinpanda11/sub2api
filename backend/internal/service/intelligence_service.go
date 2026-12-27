@@ -69,6 +69,9 @@ type IntelligenceService struct {
 	probeKeyMu             sync.Mutex
 	renderSecret           []byte
 	allowedAuditOrigins    []string
+	// modelAvailabilityDiagnoser 可选：用于创建/更新目标与提交审计前的账号模型
+	// 支持预检。nil 时跳过该校验（保守放行）。
+	modelAvailabilityDiagnoser ModelAvailabilityDiagnoser
 	// gatewayBaseURLOverride is used by tests when no SettingService is wired.
 	gatewayBaseURLOverride string
 }
@@ -135,6 +138,57 @@ func (s *IntelligenceService) SetAPIKeyCacheInvalidator(invalidator APIKeyAuthCa
 	if s != nil {
 		s.apiKeyCacheInvalidator = invalidator
 	}
+}
+
+// SetModelAvailabilityDiagnoser 注入账号模型可用性诊断器（由 GatewayService 实现）。
+func (s *IntelligenceService) SetModelAvailabilityDiagnoser(diagnoser ModelAvailabilityDiagnoser) {
+	if s != nil {
+		s.modelAvailabilityDiagnoser = diagnoser
+	}
+}
+
+// precheckTargetForGroup 在持久化目标或提交审计前校验分组侧可行性，返回可读的
+// 400 错误（INTELLIGENCE_INVALID_TARGET）：
+//   - 分组模型白名单未命中目标模型；
+//   - 显式审计协议与分组平台应使用的协议不一致（auto 解析后总是一致）；
+//   - 诊断器存在且池内有账号但无账号支持该模型（检查 model_mapping）。
+//
+// 池内没有账号（!HasAccountsInPool）在创建/更新时只记录不拒绝（账号可能稍后添加）；
+// 调用方（SubmitAudit）可对这种情况单独 failJob。
+func (s *IntelligenceService) precheckTargetForGroup(ctx context.Context, group *Group, model string) error {
+	if group == nil || !group.IsActive() {
+		return infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET", "分组不存在或已停用")
+	}
+	if group.ModelAllowlistEnabled() && !group.ModelAllowlist.Allows(model) {
+		return infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET",
+			fmt.Sprintf("模型 %q 不在分组 %q 的模型白名单内", model, group.Name))
+	}
+	if s.modelAvailabilityDiagnoser != nil {
+		groupID := group.ID
+		diag := s.modelAvailabilityDiagnoser.DiagnoseModelAvailabilityForPlatform(ctx, &groupID, model, group.Platform)
+		if diag.HasAccountsInPool && !diag.HasModelSupport {
+			return infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET",
+				fmt.Sprintf("分组 %q 下没有支持模型 %q 的账号（请检查账号 model_mapping）", group.Name, model))
+		}
+		if !diag.HasAccountsInPool {
+			logger.LegacyPrintf("service.intelligence", "[Intelligence] precheck: group %d has no enabled accounts for model %q", group.ID, model)
+		}
+	}
+	return nil
+}
+
+// precheckTargetProtocol 校验显式审计协议与分组平台的兼容性。
+func precheckTargetProtocol(group *Group, protocol string) error {
+	p := strings.ToLower(strings.TrimSpace(protocol))
+	if p == "" || p == "auto" {
+		return nil
+	}
+	expected := auditProtocolForPlatform(group.Platform)
+	if p != expected {
+		return infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET",
+			fmt.Sprintf("分组平台 %s 的标准审计应使用 %s 协议（当前配置为 %s）", group.Platform, expected, p))
+	}
+	return nil
 }
 
 func (s *IntelligenceService) SetAllowedAuditOrigins(origins []string) {
@@ -430,6 +484,12 @@ func (s *IntelligenceService) CreateTarget(ctx context.Context, in IntelligenceP
 	if err := validateIntelligenceTarget(target); err != nil {
 		return nil, err
 	}
+	if err := s.precheckTargetForGroup(ctx, group, target.Model); err != nil {
+		return nil, err
+	}
+	if err := precheckTargetProtocol(group, target.AuditProtocol); err != nil {
+		return nil, err
+	}
 	if err := s.repo.CreateIntelligenceTarget(ctx, target); err != nil {
 		return nil, err
 	}
@@ -445,6 +505,13 @@ func (s *IntelligenceService) UpdateTarget(ctx context.Context, id int64, in Int
 	if err != nil {
 		return nil, err
 	}
+	// 重新读取分组并刷新名称/平台：分组平台变化后目标里不能残留旧值。
+	group, gErr := s.groupRepo.GetByID(ctx, existing.GroupID)
+	if gErr != nil || group == nil {
+		return nil, infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET", "分组不存在或已停用")
+	}
+	existing.GroupName = group.Name
+	existing.GroupPlatform = group.Platform
 	now := s.clock()
 	var nextProbe, nextAnimation, nextAudit *time.Time
 	modelChanged := false
@@ -520,6 +587,12 @@ func (s *IntelligenceService) UpdateTarget(ctx context.Context, id int64, in Int
 		nextAudit = &now
 	}
 	if err := validateIntelligenceTarget(existing); err != nil {
+		return nil, err
+	}
+	if err := s.precheckTargetForGroup(ctx, group, existing.Model); err != nil {
+		return nil, err
+	}
+	if err := precheckTargetProtocol(group, existing.AuditProtocol); err != nil {
 		return nil, err
 	}
 	if err := s.repo.UpdateIntelligenceTargetWithSchedule(ctx, existing, nextProbe, nextAnimation, nextAudit, modelChanged); err != nil {
@@ -1624,6 +1697,35 @@ func (s *IntelligenceService) SubmitAudit(ctx context.Context, target Intelligen
 			s.recordAuditError(ctx, target, "job-"+strconv.FormatInt(job.ID, 10), message)
 		}
 		return job, 0, nil
+	}
+
+	// 提交前预检：分组不存在/停用、白名单未命中、显式协议与平台不一致、
+	// 账号池无可用账号或无账号支持该模型时不向 chanshui 提交，直接记录可读错误。
+	// 预检失败沿用 markAuditAttempt 已写入的 next（started+AuditIntervalSeconds），
+	// 不走 transient backoff，避免短周期重复提交。
+	group, gErr := s.groupRepo.GetByID(ctx, target.GroupID)
+	if gErr != nil || group == nil || !group.IsActive() {
+		return failJob(IntelligenceAuditStatusError, "分组不存在或已停用，无法提交标准审计", true)
+	}
+	if group.ModelAllowlistEnabled() && !group.ModelAllowlist.Allows(target.Model) {
+		return failJob(IntelligenceAuditStatusError,
+			fmt.Sprintf("模型 %q 不在分组 %q 的模型白名单内", target.Model, group.Name), true)
+	}
+	if p := strings.ToLower(strings.TrimSpace(target.AuditProtocol)); p != "" && p != "auto" && p != auditProtocolForPlatform(group.Platform) {
+		return failJob(IntelligenceAuditStatusError,
+			fmt.Sprintf("分组平台 %s 的标准审计应使用 %s 协议（当前配置为 %s）", group.Platform, auditProtocolForPlatform(group.Platform), p), true)
+	}
+	if s.modelAvailabilityDiagnoser != nil {
+		groupID := target.GroupID
+		diag := s.modelAvailabilityDiagnoser.DiagnoseModelAvailabilityForPlatform(ctx, &groupID, target.Model, group.Platform)
+		if !diag.HasAccountsInPool {
+			return failJob(IntelligenceAuditStatusError,
+				fmt.Sprintf("分组 %q 内没有可用账号", group.Name), true)
+		}
+		if !diag.HasModelSupport {
+			return failJob(IntelligenceAuditStatusError,
+				fmt.Sprintf("分组 %q 的账号 model_mapping 不支持模型 %q", group.Name, target.Model), true)
+		}
 	}
 
 	gateway := s.gatewayBaseURL(ctx)
