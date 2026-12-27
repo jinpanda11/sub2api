@@ -757,7 +757,8 @@ func (s *adminServiceImpl) invalidateOpenAIVideoOptInCache() {
 }
 
 type adminRechargeAffiliateAccruer interface {
-	AccrueInviteRebate(ctx context.Context, inviteeUserID int64, baseRechargeAmount float64) (float64, error)
+	AccrueInviteRebateForAdminRecharge(ctx context.Context, inviteeUserID int64, baseRechargeAmount float64, adjustmentID int64) (AffiliateAccrualResult, error)
+	ClawbackInviteRebateForAdminDeduction(ctx context.Context, userID int64, deductAmount float64, adjustmentID int64) (AffiliateClawbackResult, error)
 }
 
 type userGroupRateBatchReader interface {

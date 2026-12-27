@@ -163,7 +163,10 @@ function renderTokenExpiryMs(url: string): number | null {
   try {
     const parsed = new URL(url, typeof window !== 'undefined' ? window.location.origin : 'http://localhost')
     const token = parsed.searchParams.get('token') || ''
-    const exp = Number(token.split('.')[0])
+    // Server token format: "<userID>.<exp>.<sig>" (userID 0 = admin/unbound).
+    // Legacy/simple tokens ("<exp>.<sig>") are tolerated by falling back to [0].
+    const parts = token.split('.')
+    const exp = Number(parts.length >= 3 ? parts[1] : parts[0])
     return Number.isFinite(exp) && exp > 0 ? exp * 1000 : null
   } catch {
     return null

@@ -1308,6 +1308,29 @@ describe("admin SettingsView payment visible method controls", () => {
     );
   });
 
+  it("submits the level 2 affiliate rebate rate setting", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      affiliate_enabled: true,
+      affiliate_rebate_rate: 10,
+      affiliate_rebate_rate_level2: 5,
+    });
+
+    const wrapper = mountView();
+
+    await flushPromises();
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        affiliate_rebate_rate: 10,
+        affiliate_rebate_rate_level2: 5,
+      }),
+    );
+  });
+
   it("submits Anthropic cache TTL injection gateway setting", async () => {
     getSettings.mockResolvedValueOnce({
       ...baseSettingsResponse,

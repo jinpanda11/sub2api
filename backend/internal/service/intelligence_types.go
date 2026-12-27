@@ -35,6 +35,8 @@ const (
 	IntelligenceMaxAuditTimeoutSeconds          = 600
 
 	IntelligenceRecentWindow        = 50
+	// IntelligenceDetectionQuestionCount 是一次推理检测的题数（一次检测做 50 道题）。
+	IntelligenceDetectionQuestionCount = 50
 	IntelligenceDayWindow           = 24 * time.Hour
 	IntelligenceMinObserveRuns      = 10
 	IntelligenceConsecutiveFailures = 5
@@ -104,6 +106,9 @@ type IntelligenceProbeTarget struct {
 	NextProbeAt              time.Time  `json:"next_probe_at"`
 	LastAnimationAt          *time.Time `json:"last_animation_at"`
 	NextAnimationAt          time.Time  `json:"next_animation_at"`
+	// AnimationRetryPending 标记下一次动画探测是一次短退避重试（上一次 timeout 后
+	// 安排的 90s 重试）。持久化在目标行上，重启后语义不丢；执行完成后清零。
+	AnimationRetryPending bool `json:"-"`
 	LastAuditAt              *time.Time `json:"last_audit_at"`
 	NextAuditAt              time.Time  `json:"next_audit_at"`
 	CreatedAt                time.Time  `json:"created_at"`
@@ -169,6 +174,7 @@ type IntelligenceProbeRunDetail struct {
 	RawResponse    string    `json:"raw_response"`
 	FirstTokenMs   *int      `json:"first_token_ms"`
 	DurationMs     int       `json:"duration_ms"`
+	DetectionID    int64     `json:"detection_id,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 }
 
@@ -189,7 +195,28 @@ type IntelligenceProbeRun struct {
 	RawResponse    string    `json:"raw_response"`
 	FirstTokenMs   *int      `json:"first_token_ms"`
 	DurationMs     int       `json:"duration_ms"`
+	DetectionID    int64     `json:"detection_id,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
+}
+
+// IntelligenceDetection aggregates one reasoning detection round: a batch of
+// questions asked to the target in a single run, with the answered-correct
+// tally (CorrectCount/QuestionCount). Detail rows live in
+// intelligence_probe_runs with detection_id linking them back.
+type IntelligenceDetection struct {
+	ID            int64      `json:"id"`
+	TargetID      int64      `json:"target_id"`
+	GroupID       int64      `json:"group_id"`
+	Model         string     `json:"model"`
+	Kind          string     `json:"kind"`
+	Seed          int64      `json:"seed"`
+	QuestionCount int        `json:"question_count"`
+	CorrectCount  int        `json:"correct_count"`
+	WrongCount    int        `json:"wrong_count"`
+	ErrorCount    int        `json:"error_count"`
+	DurationMs    int64      `json:"duration_ms"`
+	CreatedAt     time.Time  `json:"created_at"`
+	CompletedAt   *time.Time `json:"completed_at,omitempty"`
 }
 
 // IntelligenceProbeArtifact is a sanitized animation HTML artifact.
@@ -295,13 +322,18 @@ type IntelligenceRepository interface {
 	ListDueIntelligenceAuditTargets(ctx context.Context, now time.Time, limit int) ([]IntelligenceProbeTarget, error)
 
 	MarkIntelligenceProbeRun(ctx context.Context, targetID int64, runAt, nextAt time.Time) error
-	MarkIntelligenceAnimationRun(ctx context.Context, targetID int64, runAt, nextAt time.Time) error
+	MarkIntelligenceAnimationRun(ctx context.Context, targetID int64, runAt, nextAt time.Time, retryPending bool) error
 	MarkIntelligenceAuditAttempt(ctx context.Context, targetID int64, runAt, nextAt time.Time) error
 
 	InsertIntelligenceProbeRun(ctx context.Context, run *IntelligenceProbeRun) (int64, error)
 	InsertIntelligenceProbeArtifact(ctx context.Context, artifact *IntelligenceProbeArtifact) error
 	GetIntelligenceArtifact(ctx context.Context, id int64) (*IntelligenceProbeArtifact, error)
 	ListRecentIntelligenceProbeRuns(ctx context.Context, targetID int64, kind string, limit int) ([]IntelligenceProbeRun, error)
+	ListIntelligenceProbeRunsByDetection(ctx context.Context, detectionID int64, limit int) ([]IntelligenceProbeRun, error)
+	CreateIntelligenceDetection(ctx context.Context, detection *IntelligenceDetection) (int64, error)
+	FinishIntelligenceDetection(ctx context.Context, id int64, correct, wrong, errs int, durationMs int64, completedAt time.Time) error
+	ListRecentIntelligenceDetections(ctx context.Context, targetIDs []int64, kind string, limitPerTarget int) (map[int64][]IntelligenceDetection, error)
+	ListTargetDetections(ctx context.Context, targetID int64, kind string, limit int) ([]IntelligenceDetection, error)
 	GetLatestIntelligenceProbeRun(ctx context.Context, targetID int64, kind string) (*IntelligenceProbeRun, error)
 	CountIntelligenceProbeDayStats(ctx context.Context, targetID int64, kind string, since time.Time) (IntelligenceProbeDayStats, error)
 	GetLatestIntelligenceAnimationArtifact(ctx context.Context, targetID int64) (*IntelligenceArtifactMeta, error)
@@ -314,13 +346,15 @@ type IntelligenceRepository interface {
 	CacheRatesIntelligence24h(ctx context.Context, groupIDs []int64, since time.Time, excludeUserID int64) (map[int64]IntelligenceCacheRate, error)
 	PruneIntelligenceData(ctx context.Context, before time.Time) error
 
-	FindIntelligenceProbeAPIKey(ctx context.Context, groupID int64) (id int64, key string, found bool, err error)
+	FindIntelligenceProbeAPIKey(ctx context.Context, groupID int64) (id int64, key string, expiresAt time.Time, found bool, err error)
+	DisableExpiredIntelligenceProbeKeys(ctx context.Context) ([]string, error)
 
 	CreateIntelligenceAuditJob(ctx context.Context, job *IntelligenceAuditJob) error
 	UpdateIntelligenceAuditJobSubmitted(ctx context.Context, id int64, auditID, pollURL, status string, expiresAt int64, keyFingerprint string) error
 	UpdateIntelligenceAuditJobStatus(ctx context.Context, id int64, status, errorMessage string) error
 	FinishIntelligenceAuditJob(ctx context.Context, id int64, status, errorMessage string, completedAt time.Time) error
 	ListActiveIntelligenceAuditJobs(ctx context.Context) ([]IntelligenceAuditJob, error)
+	HasActiveIntelligenceAuditJob(ctx context.Context, targetID int64, model string) (bool, error)
 	CountRecentIntelligenceAuditFailures(ctx context.Context, targetID int64, since time.Time) (int, error)
 	GetLatestIntelligenceAuditJob(ctx context.Context, targetID int64) (*IntelligenceAuditJob, error)
 	InsertIntelligenceAuditResult(ctx context.Context, result *IntelligenceAuditResult) error

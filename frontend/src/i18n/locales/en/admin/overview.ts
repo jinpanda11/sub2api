@@ -425,7 +425,7 @@ export default {
 
     affiliates: {
       invitesDescription: 'View site-wide inviter and invitee relationships',
-      rebatesDescription: 'View every affiliate rebate accrual from recharge orders, redeem codes, and admin recharges',
+      rebatesDescription: 'View every affiliate rebate accrual and refund clawback from recharge orders, redeem codes, and admin recharges',
       transfersDescription: 'View affiliate quota transfers into balance and offline withdrawals',
       errors: {
         loadFailed: 'Failed to load affiliate records',
@@ -442,7 +442,12 @@ export default {
         user: 'User',
         affCode: 'Invite Code',
         order: 'Order',
-        totalRebate: 'Total Rebate',
+        grossRebate: 'Total Rebate',
+        clawedBackRebate: 'Clawed Back',
+        netRebate: 'Net Rebate',
+        rebateAction: 'Type',
+        rebateLevel: 'Level',
+        viaInviter: 'Via Inviter',
         orderAmount: 'Top-up Amount',
         payAmount: 'Paid Amount',
         rebateAmount: 'Rebate Amount',
@@ -462,6 +467,14 @@ export default {
         transfer: 'To Balance',
         withdraw: 'Offline Withdrawal'
       },
+      rebateActions: {
+        accrue: 'Accrual',
+        clawback: 'Refund Clawback'
+      },
+      rebateLevels: {
+        level1: 'Level 1',
+        level2: 'Level 2'
+      },
       withdraw: {
         button: 'Record Offline Withdrawal',
         title: 'Record Offline Withdrawal',
@@ -471,6 +484,8 @@ export default {
         changeUser: 'Change user',
         availableQuota: 'Available quota',
         frozenHint: 'Rebates still in the freeze period are not included in the available quota',
+        debtQuota: 'Debt to offset',
+        debtHint: 'This user has rebate debt to offset; future rebates will offset it first',
         amount: 'Withdrawal amount (USD)',
         amountHint: 'Enter the amount already paid to this user outside the site',
         fillAll: 'All',
@@ -487,10 +502,13 @@ export default {
         title: 'Affiliate User Overview',
         affCode: 'Invite Code',
         rebateRate: 'Rebate Rate',
-        invitedCount: 'Invited Users',
+        invitedCount: 'Level 1 Invited Users',
+        level2InvitedCount: 'Level 2 Invited Users',
         rebatedInviteeCount: 'Rebated Invitees',
         availableQuota: 'Available Quota',
-        historyQuota: 'Historical Rebate'
+        debtQuota: 'Debt to Offset',
+        historyQuota: 'Total Rebates',
+        clawedBackQuota: 'Total Clawed Back'
       }
     },
 

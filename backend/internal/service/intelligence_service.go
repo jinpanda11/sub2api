@@ -27,12 +27,23 @@ var (
 )
 
 const (
-	intelligenceProbeReasoningTimeout  = 120 * time.Second
-	intelligenceProbeAnimationTimeout  = 240 * time.Second
-	intelligenceProbeReasoningTokens   = 8192
-	intelligenceProbeAnimationTokens   = 16384
-	intelligenceProbeKeyTTL            = 24 * time.Hour
-	intelligenceArtifactRenderTokenTTL = 30 * time.Minute
+	intelligenceProbeReasoningTimeout = 120 * time.Second
+	// 动画题不再使用 240s 总超时：改为分段超时（首 token / chunk 间空闲 / 兜底上限）。
+	intelligenceProbeAnimationFirstTokenTimeout = 60 * time.Second
+	intelligenceProbeAnimationIdleTimeout       = 60 * time.Second
+	// intelligenceProbeAnimationMaxDuration 是防止连接永久挂死的宽松安全上限（30 分钟），
+	// 不是正常超时口径：只要持续有输出就不会被它打断。
+	intelligenceProbeAnimationMaxDuration = 30 * time.Minute
+	// intelligenceProbeAnimationRetryDelay 是动画题 timeout 失败后的一次短退避重试延迟。
+	intelligenceProbeAnimationRetryDelay = 90 * time.Second
+	intelligenceProbeReasoningTokens     = 8192
+	intelligenceProbeKeyTTL              = 24 * time.Hour
+	// intelligenceDetectionWorkers 是一次检测内并发请求的模型数。
+	intelligenceDetectionWorkers = 8
+	// intelligenceMaxConcurrentProbeRequests 是全局探测请求并发上限，防止多目标
+	// 检测叠加打爆网关。
+	intelligenceMaxConcurrentProbeRequests = 16
+	intelligenceArtifactRenderTokenTTL   = 30 * time.Minute
 )
 
 var intelligenceAllowedAuditSections = map[string]bool{
@@ -63,6 +74,9 @@ type IntelligenceService struct {
 	probeKeyMu             sync.Mutex
 	renderSecret           []byte
 	allowedAuditOrigins    []string
+	// modelAvailabilityDiagnoser 可选：用于创建/更新目标与提交审计前的账号模型
+	// 支持预检。nil 时跳过该校验（保守放行）。
+	modelAvailabilityDiagnoser ModelAvailabilityDiagnoser
 	// gatewayBaseURLOverride is used by tests when no SettingService is wired.
 	gatewayBaseURLOverride string
 }
@@ -98,9 +112,30 @@ func (s *IntelligenceService) SetUserSubscriptionRepo(repo UserSubscriptionRepos
 	}
 }
 
+// intelligenceRenderSecretLabel is the domain-separation label used when
+// deriving the artifact render signing key from a master secret.
+const intelligenceRenderSecretLabel = "intelligence-render"
+
+// deriveIntelligenceRenderSecret derives a domain-separated key from the
+// master secret (HMAC-SHA256 with a fixed label) so the JWT secret itself is
+// never used directly as the render signing key and every instance derives
+// the same value from the same deployment config.
+func deriveIntelligenceRenderSecret(master string) []byte {
+	master = strings.TrimSpace(master)
+	if master == "" {
+		return nil
+	}
+	mac := hmac.New(sha256.New, []byte(master))
+	_, _ = mac.Write([]byte(intelligenceRenderSecretLabel))
+	return mac.Sum(nil)
+}
+
 func (s *IntelligenceService) SetRenderSecret(secret string) {
-	if s != nil && strings.TrimSpace(secret) != "" {
-		s.renderSecret = []byte(strings.TrimSpace(secret))
+	if s == nil {
+		return
+	}
+	if derived := deriveIntelligenceRenderSecret(secret); len(derived) > 0 {
+		s.renderSecret = derived
 	}
 }
 
@@ -108,6 +143,57 @@ func (s *IntelligenceService) SetAPIKeyCacheInvalidator(invalidator APIKeyAuthCa
 	if s != nil {
 		s.apiKeyCacheInvalidator = invalidator
 	}
+}
+
+// SetModelAvailabilityDiagnoser 注入账号模型可用性诊断器（由 GatewayService 实现）。
+func (s *IntelligenceService) SetModelAvailabilityDiagnoser(diagnoser ModelAvailabilityDiagnoser) {
+	if s != nil {
+		s.modelAvailabilityDiagnoser = diagnoser
+	}
+}
+
+// precheckTargetForGroup 在持久化目标或提交审计前校验分组侧可行性，返回可读的
+// 400 错误（INTELLIGENCE_INVALID_TARGET）：
+//   - 分组模型白名单未命中目标模型；
+//   - 显式审计协议与分组平台应使用的协议不一致（auto 解析后总是一致）；
+//   - 诊断器存在且池内有账号但无账号支持该模型（检查 model_mapping）。
+//
+// 池内没有账号（!HasAccountsInPool）在创建/更新时只记录不拒绝（账号可能稍后添加）；
+// 调用方（SubmitAudit）可对这种情况单独 failJob。
+func (s *IntelligenceService) precheckTargetForGroup(ctx context.Context, group *Group, model string) error {
+	if group == nil || !group.IsActive() {
+		return infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET", "分组不存在或已停用")
+	}
+	if group.ModelAllowlistEnabled() && !group.ModelAllowlist.Allows(model) {
+		return infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET",
+			fmt.Sprintf("模型 %q 不在分组 %q 的模型白名单内", model, group.Name))
+	}
+	if s.modelAvailabilityDiagnoser != nil {
+		groupID := group.ID
+		diag := s.modelAvailabilityDiagnoser.DiagnoseModelAvailabilityForPlatform(ctx, &groupID, model, group.Platform)
+		if diag.HasAccountsInPool && !diag.HasModelSupport {
+			return infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET",
+				fmt.Sprintf("分组 %q 下没有支持模型 %q 的账号（请检查账号 model_mapping）", group.Name, model))
+		}
+		if !diag.HasAccountsInPool {
+			logger.LegacyPrintf("service.intelligence", "[Intelligence] precheck: group %d has no enabled accounts for model %q", group.ID, model)
+		}
+	}
+	return nil
+}
+
+// precheckTargetProtocol 校验显式审计协议与分组平台的兼容性。
+func precheckTargetProtocol(group *Group, protocol string) error {
+	p := strings.ToLower(strings.TrimSpace(protocol))
+	if p == "" || p == "auto" {
+		return nil
+	}
+	expected := auditProtocolForPlatform(group.Platform)
+	if p != expected {
+		return infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET",
+			fmt.Sprintf("分组平台 %s 的标准审计应使用 %s 协议（当前配置为 %s）", group.Platform, expected, p))
+	}
+	return nil
 }
 
 func (s *IntelligenceService) SetAllowedAuditOrigins(origins []string) {
@@ -193,15 +279,36 @@ func (s *IntelligenceService) EnsureProbeUser(ctx context.Context) (int64, error
 	return probeUser.ID, nil
 }
 
+// intelligenceProbeKeyMinRemaining is the minimum remaining lifetime a probe
+// key must have before it is used for a new request. Audits can run up to 10
+// minutes; keys close to expiry are rotated proactively so an in-flight audit
+// does not fail with 403 mid-flight.
+const intelligenceProbeKeyMinRemaining = 15 * time.Minute
+
 // EnsureProbeAPIKey returns (creating if needed) the internal probe API key
-// bound to a group.
-func (s *IntelligenceService) EnsureProbeAPIKey(ctx context.Context, groupID int64) (string, error) {
+// bound to a group. The repository only returns unexpired keys, so an expired
+// key is replaced here. When the caller passes a required remaining lifetime
+// (audit submission passes the audit timeout + margin) a key that expires
+// sooner is rotated proactively so an in-flight audit is not cut off; the old
+// key stays valid until it expires.
+func (s *IntelligenceService) EnsureProbeAPIKey(ctx context.Context, groupID int64, minRemaining ...time.Duration) (string, error) {
+	require := intelligenceProbeKeyMinRemaining
+	for _, m := range minRemaining {
+		if m > require {
+			require = m
+		}
+	}
 	s.probeKeyMu.Lock()
 	defer s.probeKeyMu.Unlock()
-	if id, key, found, err := s.repo.FindIntelligenceProbeAPIKey(ctx, groupID); err != nil {
+	if id, key, exp, found, err := s.repo.FindIntelligenceProbeAPIKey(ctx, groupID); err != nil {
 		return "", err
 	} else if found && id > 0 && key != "" {
-		return key, nil
+		// 剩余有效期不足（临近过期）时轮换到新 key；旧 key 保持 active 直到自然过期，
+		// 不打断在途请求（网关仍会在过期后拒绝旧 key）。
+		if !exp.IsZero() && exp.Sub(s.clock()) >= require {
+			return key, nil
+		}
+		// 剩余有效期不足：轮换到新 key（旧 key 在过期前仍可用）。
 	}
 
 	userID, err := s.EnsureProbeUser(ctx)
@@ -382,6 +489,12 @@ func (s *IntelligenceService) CreateTarget(ctx context.Context, in IntelligenceP
 	if err := validateIntelligenceTarget(target); err != nil {
 		return nil, err
 	}
+	if err := s.precheckTargetForGroup(ctx, group, target.Model); err != nil {
+		return nil, err
+	}
+	if err := precheckTargetProtocol(group, target.AuditProtocol); err != nil {
+		return nil, err
+	}
 	if err := s.repo.CreateIntelligenceTarget(ctx, target); err != nil {
 		return nil, err
 	}
@@ -397,6 +510,13 @@ func (s *IntelligenceService) UpdateTarget(ctx context.Context, id int64, in Int
 	if err != nil {
 		return nil, err
 	}
+	// 重新读取分组并刷新名称/平台：分组平台变化后目标里不能残留旧值。
+	group, gErr := s.groupRepo.GetByID(ctx, existing.GroupID)
+	if gErr != nil || group == nil {
+		return nil, infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET", "分组不存在或已停用")
+	}
+	existing.GroupName = group.Name
+	existing.GroupPlatform = group.Platform
 	now := s.clock()
 	var nextProbe, nextAnimation, nextAudit *time.Time
 	modelChanged := false
@@ -474,10 +594,107 @@ func (s *IntelligenceService) UpdateTarget(ctx context.Context, id int64, in Int
 	if err := validateIntelligenceTarget(existing); err != nil {
 		return nil, err
 	}
+	if err := s.precheckTargetForGroup(ctx, group, existing.Model); err != nil {
+		return nil, err
+	}
+	if err := precheckTargetProtocol(group, existing.AuditProtocol); err != nil {
+		return nil, err
+	}
 	if err := s.repo.UpdateIntelligenceTargetWithSchedule(ctx, existing, nextProbe, nextAnimation, nextAudit, modelChanged); err != nil {
 		return nil, err
 	}
 	return s.repo.GetIntelligenceTarget(ctx, id)
+}
+
+// ListTargetDetections returns detection headers for one target, newest first.
+func (s *IntelligenceService) ListTargetDetections(ctx context.Context, targetID int64, limit int) ([]IntelligenceDetection, error) {
+	if targetID <= 0 {
+		return nil, infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET", "无效的检测目标")
+	}
+	if _, err := s.repo.GetIntelligenceTarget(ctx, targetID); err != nil {
+		return nil, err
+	}
+	return s.repo.ListTargetDetections(ctx, targetID, IntelligenceProbeKindReasoning, limit)
+}
+
+// ListTargetDetectionsForUser exposes detection headers only when the target's
+// group is visible to the user; the model name is stripped from the payload.
+func (s *IntelligenceService) ListTargetDetectionsForUser(ctx context.Context, userID, targetID int64, limit int) ([]IntelligenceDetection, error) {
+	if targetID <= 0 {
+		return nil, infraerrors.BadRequest("INTELLIGENCE_INVALID_TARGET", "无效的检测目标")
+	}
+	target, err := s.repo.GetIntelligenceTarget(ctx, targetID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureUserCanViewGroup(ctx, userID, target.GroupID, ErrIntelligenceTargetNotFound); err != nil {
+		return nil, err
+	}
+	detections, err := s.repo.ListTargetDetections(ctx, targetID, IntelligenceProbeKindReasoning, limit)
+	if err != nil {
+		return nil, err
+	}
+	for i := range detections {
+		detections[i].Model = ""
+	}
+	return detections, nil
+}
+
+// ListRunsByDetection returns the per-question detail rows of one detection.
+func (s *IntelligenceService) ListRunsByDetection(ctx context.Context, detectionID int64, limit int) ([]IntelligenceProbeRunDetail, error) {
+	if detectionID <= 0 {
+		return nil, infraerrors.BadRequest("INTELLIGENCE_INVALID_DETECTION", "无效的检测记录")
+	}
+	runs, err := s.repo.ListIntelligenceProbeRunsByDetection(ctx, detectionID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return mapProbeRunsToDetails(runs), nil
+}
+
+// ListRunsByDetectionForUser applies the same visibility and sanitization rules
+// as ListTargetRunsForUser.
+func (s *IntelligenceService) ListRunsByDetectionForUser(ctx context.Context, userID, detectionID int64, limit int) ([]IntelligenceProbeRunDetail, error) {
+	runs, err := s.repo.ListIntelligenceProbeRunsByDetection(ctx, detectionID, limit)
+	if err != nil {
+		return nil, err
+	}
+	if len(runs) == 0 {
+		return []IntelligenceProbeRunDetail{}, nil
+	}
+	target, err := s.repo.GetIntelligenceTarget(ctx, runs[0].TargetID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureUserCanViewGroup(ctx, userID, target.GroupID, ErrIntelligenceTargetNotFound); err != nil {
+		return nil, err
+	}
+	return s.sanitizeRunsForUser(target, mapProbeRunsToDetails(runs)), nil
+}
+
+// mapProbeRunsToDetails projects run rows to the runs API detail shape.
+func mapProbeRunsToDetails(runs []IntelligenceProbeRun) []IntelligenceProbeRunDetail {
+	out := make([]IntelligenceProbeRunDetail, 0, len(runs))
+	for _, run := range runs {
+		out = append(out, IntelligenceProbeRunDetail{
+			ID:             run.ID,
+			TargetID:       run.TargetID,
+			Kind:           run.Kind,
+			QuestionID:     run.QuestionID,
+			QuestionPrompt: intelligenceRunQuestionPrompt(run),
+			Outcome:        run.Outcome,
+			ErrorKind:      run.ErrorKind,
+			ErrorMessage:   run.ErrorMessage,
+			ExpectedAnswer: run.ExpectedAnswer,
+			AnswerText:     run.AnswerText,
+			RawResponse:    run.RawResponse,
+			FirstTokenMs:   run.FirstTokenMs,
+			DurationMs:     run.DurationMs,
+			DetectionID:    run.DetectionID,
+			CreatedAt:      run.CreatedAt,
+		})
+	}
+	return out
 }
 
 func (s *IntelligenceService) DeleteTarget(ctx context.Context, id int64) error {
@@ -634,6 +851,10 @@ func (s *IntelligenceService) buildStatus(ctx context.Context, targets []Intelli
 	if err != nil {
 		return nil, err
 	}
+	detectionsByTarget, err := s.repo.ListRecentIntelligenceDetections(ctx, targetIDs, IntelligenceProbeKindReasoning, IntelligenceRecentDetections)
+	if err != nil {
+		return nil, err
+	}
 	auditsByTarget, err := s.repo.GetLatestIntelligenceAuditResults(ctx, targetIDs)
 	if err != nil {
 		return nil, err
@@ -652,6 +873,9 @@ func (s *IntelligenceService) buildStatus(ctx context.Context, targets []Intelli
 			cachePtr = &rateCopy
 		}
 		summary := summarizeIntelligenceProbes(runs, dayStats, cachePtr, now)
+		if dets := detectionsByTarget[target.ID]; len(dets) > 0 {
+			applyDetectionSummary(&summary, dets)
+		}
 		if len(runs) > 0 {
 			summary.LatestQuestion = intelligenceRunQuestionPrompt(runs[0])
 		}
@@ -707,6 +931,9 @@ func sanitizeIntelligenceStatusForUser(resp *IntelligenceStatusResponse) {
 	resp.GatewayConfigured = false
 	for i := range resp.Items {
 		item := &resp.Items[i]
+		if item.Probe.LatestDetection != nil {
+			item.Probe.LatestDetection.Model = ""
+		}
 		item.Target.AuditSections = nil
 		item.Target.AuditProtocol = ""
 		item.Target.AuditTimeoutSeconds = 0
@@ -714,6 +941,14 @@ func sanitizeIntelligenceStatusForUser(resp *IntelligenceStatusResponse) {
 		item.Target.NextProbeAt = time.Time{}
 		item.Target.NextAnimationAt = time.Time{}
 		item.Target.NextAuditAt = time.Time{}
+		// Probe summary: hide raw upstream error text and the probe question.
+		item.Probe.LatestQuestion = ""
+		for j := range item.Probe.Runs {
+			item.Probe.Runs[j].ErrorMessage = ""
+		}
+		if item.AnimationRun != nil {
+			item.AnimationRun.ErrorMessage = ""
+		}
 		if item.Audit == nil {
 			continue
 		}
@@ -796,7 +1031,35 @@ func (s *IntelligenceService) ListTargetRunsForUser(ctx context.Context, userID,
 	if err := s.ensureUserCanViewGroup(ctx, userID, target.GroupID, ErrIntelligenceTargetNotFound); err != nil {
 		return nil, err
 	}
-	return s.listTargetRuns(ctx, target, kind, limit)
+	details, err := s.listTargetRuns(ctx, target, kind, limit)
+	if err != nil {
+		return nil, err
+	}
+	return s.sanitizeRunsForUser(target, details), nil
+}
+
+// sanitizeRunsForUser builds the user-facing projection of probe runs: raw
+// model output, probe questions, expected answers and raw upstream error
+// text are stripped. The repository already scopes runs to the target's
+// current model (JOIN ... AND r.model = t.model), so old-model runs never
+// reach this function.
+func (s *IntelligenceService) sanitizeRunsForUser(_ *IntelligenceProbeTarget, runs []IntelligenceProbeRunDetail) []IntelligenceProbeRunDetail {
+	out := make([]IntelligenceProbeRunDetail, 0, len(runs))
+	for _, run := range runs {
+		out = append(out, IntelligenceProbeRunDetail{
+			ID:           run.ID,
+			TargetID:     run.TargetID,
+			Kind:         run.Kind,
+			Outcome:      run.Outcome,
+			ErrorKind:    run.ErrorKind,
+			ErrorMessage: "",
+			FirstTokenMs: run.FirstTokenMs,
+			DurationMs:   run.DurationMs,
+			DetectionID:  run.DetectionID,
+			CreatedAt:    run.CreatedAt,
+		})
+	}
+	return out
 }
 
 func (s *IntelligenceService) ensureUserCanViewGroup(ctx context.Context, userID, groupID int64, notFound error) error {
@@ -880,7 +1143,7 @@ func (s *IntelligenceService) GetArtifact(ctx context.Context, id int64) (*Intel
 	if err != nil {
 		return nil, err
 	}
-	return s.decorateArtifact(artifact), nil
+	return s.decorateArtifact(artifact, 0), nil
 }
 
 // GetArtifactForUser returns an artifact only when its target group is visible
@@ -903,30 +1166,41 @@ func (s *IntelligenceService) GetArtifactForUser(ctx context.Context, userID, id
 	if err := s.ensureUserCanViewGroup(ctx, userID, target.GroupID, ErrIntelligenceArtifactNotFound); err != nil {
 		return nil, err
 	}
-	return s.decorateArtifact(artifact), nil
+	return s.decorateArtifact(artifact, userID), nil
 }
 
-func (s *IntelligenceService) decorateArtifact(artifact *IntelligenceProbeArtifact) *IntelligenceProbeArtifact {
+func (s *IntelligenceService) decorateArtifact(artifact *IntelligenceProbeArtifact, userID int64) *IntelligenceProbeArtifact {
 	if artifact == nil {
 		return nil
 	}
 	artifact.HTML = intelligenceAnimationSandboxDocument(artifact.HTML)
-	artifact.RenderURL = s.artifactRenderURL(artifact.ID)
+	artifact.RenderURL = s.artifactRenderURL(artifact, userID)
 	return artifact
 }
 
-func (s *IntelligenceService) artifactRenderURL(id int64) string {
-	if len(s.renderSecret) == 0 {
+// artifactRenderTokenPayload formats the signed payload bound to an artifact
+// render token: artifact id, an optional user id (0 = admin/unbound) and the
+// expiry unix timestamp. Binding the user id prevents a render URL issued for
+// one user's artifact list from being replayed by another user.
+func artifactRenderTokenPayload(id, userID, exp int64) string {
+	return fmt.Sprintf("%d:%d:%d", id, userID, exp)
+}
+
+func (s *IntelligenceService) artifactRenderURL(artifact *IntelligenceProbeArtifact, userID int64) string {
+	if len(s.renderSecret) == 0 || artifact == nil {
 		return ""
 	}
 	exp := s.clock().Add(intelligenceArtifactRenderTokenTTL).Unix()
 	mac := hmac.New(sha256.New, s.renderSecret)
-	_, _ = fmt.Fprintf(mac, "%d:%d", id, exp)
-	return fmt.Sprintf("/api/v1/intelligence/artifacts/%d/render?token=%d.%s", id, exp, hex.EncodeToString(mac.Sum(nil)))
+	_, _ = mac.Write([]byte(artifactRenderTokenPayload(artifact.ID, userID, exp)))
+	return fmt.Sprintf("/api/v1/intelligence/artifacts/%d/render?token=%d.%d.%s", artifact.ID, userID, exp, hex.EncodeToString(mac.Sum(nil)))
 }
 
 // ResolveArtifactRender validates a short-lived render token and returns the
-// sandbox-wrapped document for the same-origin render endpoint.
+// sandbox-wrapped document for the same-origin render endpoint. The token
+// payload includes artifact id, optional user id and expiry; the artifact's
+// target must still exist, still have the same model, and the group must
+// still be visible to the bound user.
 func (s *IntelligenceService) ResolveArtifactRender(ctx context.Context, id int64, token string) (*IntelligenceProbeArtifact, error) {
 	if id <= 0 {
 		return nil, ErrIntelligenceArtifactNotFound
@@ -934,23 +1208,42 @@ func (s *IntelligenceService) ResolveArtifactRender(ctx context.Context, id int6
 	if len(s.renderSecret) == 0 {
 		return nil, ErrIntelligenceRenderTokenInvalid
 	}
-	expPart, sigPart, ok := strings.Cut(strings.TrimSpace(token), ".")
-	if !ok || expPart == "" || sigPart == "" {
+	parts := strings.Split(strings.TrimSpace(token), ".")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
 		return nil, ErrIntelligenceRenderTokenInvalid
 	}
-	exp, err := strconv.ParseInt(expPart, 10, 64)
+	userID, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || userID < 0 {
+		return nil, ErrIntelligenceRenderTokenInvalid
+	}
+	exp, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil || s.clock().Unix() >= exp {
 		return nil, ErrIntelligenceRenderTokenInvalid
 	}
 	mac := hmac.New(sha256.New, s.renderSecret)
-	_, _ = fmt.Fprintf(mac, "%d:%d", id, exp)
-	provided, err := hex.DecodeString(sigPart)
+	_, _ = mac.Write([]byte(artifactRenderTokenPayload(id, userID, exp)))
+	provided, err := hex.DecodeString(parts[2])
 	if err != nil || !hmac.Equal(mac.Sum(nil), provided) {
 		return nil, ErrIntelligenceRenderTokenInvalid
 	}
 	artifact, err := s.repo.GetIntelligenceArtifact(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	target, err := s.repo.GetIntelligenceTarget(ctx, artifact.TargetID)
+	if err != nil {
+		if errors.Is(err, ErrIntelligenceTargetNotFound) {
+			return nil, ErrIntelligenceArtifactNotFound
+		}
+		return nil, err
+	}
+	if artifact.Model != "" && target.Model != "" && artifact.Model != target.Model {
+		return nil, ErrIntelligenceArtifactNotFound
+	}
+	if userID > 0 {
+		if err := s.ensureUserCanViewGroup(ctx, userID, target.GroupID, ErrIntelligenceArtifactNotFound); err != nil {
+			return nil, err
+		}
 	}
 	artifact.HTML = intelligenceAnimationSandboxDocument(artifact.HTML)
 	return artifact, nil
@@ -970,12 +1263,12 @@ func (s *IntelligenceService) insertProbeRun(ctx context.Context, run *Intellige
 	return id, err
 }
 
-func (s *IntelligenceService) markProbeRun(ctx context.Context, targetID int64, started, next time.Time, animation bool) {
+func (s *IntelligenceService) markProbeRun(ctx context.Context, targetID int64, started, next time.Time, animation bool, retryPending bool) {
 	writeCtx, cancel := intelligenceWriteContext(ctx)
 	defer cancel()
 	var err error
 	if animation {
-		err = s.repo.MarkIntelligenceAnimationRun(writeCtx, targetID, started, next)
+		err = s.repo.MarkIntelligenceAnimationRun(writeCtx, targetID, started, next, retryPending)
 	} else {
 		err = s.repo.MarkIntelligenceProbeRun(writeCtx, targetID, started, next)
 	}
@@ -992,59 +1285,237 @@ func (s *IntelligenceService) insertProbeArtifact(ctx context.Context, artifact 
 	}
 }
 
-func (s *IntelligenceService) RunLightProbe(ctx context.Context, target IntelligenceProbeTarget) {
-	started := s.clock()
-	next := started.Add(time.Duration(target.IntervalSeconds) * time.Second)
-	defer func() {
-		s.markProbeRun(ctx, target.ID, started, next, false)
-	}()
+// intelligenceAnimationFirstTokenTimeout / intelligenceAnimationIdleTimeout
+// 返回动画题首 token / chunk 间空闲超时（默认 60s；测试可用包内变量覆盖）。
+var (
+	intelligenceAnimationFirstTokenTimeoutOverride time.Duration
+	intelligenceAnimationIdleTimeoutOverride       time.Duration
+)
 
-	run := &IntelligenceProbeRun{
-		TargetID: target.ID,
-		GroupID:  target.GroupID,
-		Model:    target.Model,
-		Kind:     IntelligenceProbeKindReasoning,
+func intelligenceAnimationFirstTokenTimeout() time.Duration {
+	if intelligenceAnimationFirstTokenTimeoutOverride > 0 {
+		return intelligenceAnimationFirstTokenTimeoutOverride
 	}
-	apiKey, err := s.EnsureProbeAPIKey(ctx, target.GroupID)
-	if err != nil {
-		run.Outcome = IntelligenceOutcomeError
-		run.ErrorKind = "probe_key"
-		run.ErrorMessage = "无法创建内部探测凭证"
-		_, _ = s.insertProbeRun(ctx, run)
-		return
-	}
-	roundID, question := intelligenceRound(started)
-	run.QuestionID = fmt.Sprintf("%d:%s", roundID, question.ID)
-	run.QuestionPrompt = question.Prompt
-	run.ExpectedAnswer = question.Expected
-	prompt := intelligenceReasoningPromptFor(question)
-	result := s.probeClient.RunProbe(ctx, apiKey, target.Model, target.GroupPlatform, prompt,
-		intelligenceProbeReasoningTimeout, intelligenceProbeReasoningTokens, intelligenceProbeMaxReasoningResponseBytes)
-	run.FirstTokenMs = result.FirstTokenMs
-	run.DurationMs = result.DurationMs
-	run.RawResponse = result.RawResponse
-	if result.failed() {
-		run.Outcome = IntelligenceOutcomeError
-		run.ErrorKind = result.ErrorKind
-		run.ErrorMessage = result.ErrorMessage
-		_, _ = s.insertProbeRun(ctx, run)
-		return
-	}
-	passed, answer := judgeIntelligenceProbeAnswer(question, result.Text)
-	run.AnswerText = answer
-	if passed {
-		run.Outcome = IntelligenceOutcomePass
-	} else {
-		run.Outcome = IntelligenceOutcomeWrong
-	}
-	_, _ = s.insertProbeRun(ctx, run)
+	return intelligenceProbeAnimationFirstTokenTimeout
 }
 
+func intelligenceAnimationIdleTimeout() time.Duration {
+	if intelligenceAnimationIdleTimeoutOverride > 0 {
+		return intelligenceAnimationIdleTimeoutOverride
+	}
+	return intelligenceProbeAnimationIdleTimeout
+}
+
+// RunLightProbe executes ONE reasoning detection: a batch of
+// IntelligenceDetectionQuestionCount questions asked to the target, answered
+// X/N aggregated on an intelligence_probe_detections row with per-question
+// detail rows linked by detection_id. Scheduling semantics are unchanged:
+// next_probe_at advances by interval_seconds from this run's start.
+func (s *IntelligenceService) RunLightProbe(ctx context.Context, target IntelligenceProbeTarget) {
+	started := s.clock()
+	// 检测级并发上限：同时最多 intelligenceMaxConcurrentDetections 个检测在跑。
+	// 非阻塞尝试获取：拿不到槽位（或 ctx 已取消）直接 return，不建检测行、不推进
+	// 调度；该目标保持原 next_probe_at，由下一轮 ListDue 自然再取（见 runner 注释的最坏耗时推导）。
+	if !acquireIntelligenceDetectionSlot(ctx) {
+		logger.LegacyPrintf("service.intelligence", "[Intelligence] detection concurrency limit reached; defer target=%d to next cycle", target.ID)
+		return
+	}
+	defer releaseIntelligenceDetectionSlot()
+
+	next := started.Add(time.Duration(target.IntervalSeconds) * time.Second)
+	defer func() {
+		s.markProbeRun(ctx, target.ID, started, next, false, false)
+	}()
+
+	apiKey, err := s.EnsureProbeAPIKey(ctx, target.GroupID)
+	if err != nil {
+		run := &IntelligenceProbeRun{
+			TargetID: target.ID, GroupID: target.GroupID, Model: target.Model,
+			Kind: IntelligenceProbeKindReasoning, Outcome: IntelligenceOutcomeError,
+			ErrorKind: "probe_key", ErrorMessage: "无法创建内部探测凭证",
+		}
+		_, _ = s.insertProbeRun(ctx, run)
+		return
+	}
+
+	// Deterministic seed stored on the detection row so any detection can be
+	// reproduced for debugging/tests. Questions are generated BEFORE the
+	// detection row is created so QuestionCount always equals the real batch
+	// size (generator may return fewer than the nominal 50 under dedup limits);
+	// an empty batch still produces a completed zero-count detection so the
+	// aggregate stays consistent with its (empty) detail rows.
+	seed := int64(started.UnixNano()) + target.ID*7919
+	questions := generateIntelligenceDetectionQuestions(seed, IntelligenceDetectionQuestionCount)
+	if len(questions) == 0 {
+		logger.LegacyPrintf("service.intelligence", "[Intelligence] question generation returned empty set for target=%d seed=%d", target.ID, seed)
+	}
+	detection := &IntelligenceDetection{
+		TargetID: target.ID, GroupID: target.GroupID, Model: target.Model,
+		Kind: IntelligenceProbeKindReasoning, Seed: seed,
+		QuestionCount: len(questions),
+	}
+	createCtx, cancelCreate := intelligenceWriteContext(ctx)
+	detectionID, createErr := s.repo.CreateIntelligenceDetection(createCtx, detection)
+	cancelCreate()
+	if createErr != nil {
+		logger.LegacyPrintf("service.intelligence", "[Intelligence] create detection failed target=%d error: %v", target.ID, createErr)
+		detectionID = 0
+	}
+
+	var mu sync.Mutex
+	correct, wrong, errs := 0, 0, 0
+	type indexedQuestion struct {
+		index int
+		item  intelligenceQuestion
+	}
+	items := make([]indexedQuestion, 0, len(questions))
+	for idx, q := range questions {
+		items = append(items, indexedQuestion{index: idx, item: q})
+	}
+	runWithWorkers(items, intelligenceDetectionWorkers, func(iq indexedQuestion) {
+		q := iq.item
+		run := &IntelligenceProbeRun{
+			TargetID:       target.ID,
+			GroupID:        target.GroupID,
+			Model:          target.Model,
+			Kind:           IntelligenceProbeKindReasoning,
+			QuestionID:     fmt.Sprintf("%d:%d:%s", detectionID, iq.index+1, q.ID),
+			QuestionPrompt: q.Prompt,
+			ExpectedAnswer: q.Expected,
+			DetectionID:    detectionID,
+		}
+		if !acquireIntelligenceProbeSlot(ctx) {
+			run.Outcome = IntelligenceOutcomeError
+			run.ErrorKind = "cancelled"
+			run.ErrorMessage = "探测调度被取消"
+			mu.Lock()
+			errs++
+			mu.Unlock()
+			_, _ = s.insertProbeRun(ctx, run)
+			return
+		}
+		// defer 成对释放，防止 RunProbe panic 泄漏全局槽位。
+		result := func() IntelligenceProbeHTTPResult {
+			defer releaseIntelligenceProbeSlot()
+			return s.probeClient.RunProbe(ctx, apiKey, target.Model, target.GroupPlatform,
+				intelligenceReasoningPromptFor(q),
+				intelligenceProbeReasoningTimeout, intelligenceProbeReasoningTokens, intelligenceProbeMaxReasoningResponseBytes)
+		}()
+		run.FirstTokenMs = result.FirstTokenMs
+		run.DurationMs = result.DurationMs
+		run.RawResponse = result.RawResponse
+		if result.failed() {
+			run.Outcome = IntelligenceOutcomeError
+			run.ErrorKind = result.ErrorKind
+			run.ErrorMessage = result.ErrorMessage
+			mu.Lock()
+			errs++
+			mu.Unlock()
+			_, _ = s.insertProbeRun(ctx, run)
+			return
+		}
+		passed, answer := judgeIntelligenceProbeAnswer(q, result.Text)
+		run.AnswerText = answer
+		if passed {
+			run.Outcome = IntelligenceOutcomePass
+		} else {
+			run.Outcome = IntelligenceOutcomeWrong
+		}
+		mu.Lock()
+		if passed {
+			correct++
+		} else {
+			wrong++
+		}
+		mu.Unlock()
+		_, _ = s.insertProbeRun(ctx, run)
+	})
+
+	if detectionID > 0 {
+		finishCtx, cancelFinish := intelligenceWriteContext(ctx)
+		if err := s.repo.FinishIntelligenceDetection(finishCtx, detectionID, correct, wrong, errs,
+			time.Since(started).Milliseconds(), s.clock()); err != nil {
+			logger.LegacyPrintf("service.intelligence", "[Intelligence] finish detection=%d error: %v", detectionID, err)
+		}
+		cancelFinish()
+	}
+}
+
+// intelligenceMaxConcurrentDetections 限制同时进行的检测数：最坏 2 个检测 ×
+// 50 题共享全局 16 个请求槽 ≈ ceil(100/16)=7 波 × 120s ≈ 14m < 20m 单轮周期。
+const intelligenceMaxConcurrentDetections = 2
+
+var intelligenceDetectionSem = make(chan struct{}, intelligenceMaxConcurrentDetections)
+
+// acquireIntelligenceDetectionSlot 是非阻塞的尝试获取：槽位已满立即返回
+// false，调用方（RunLightProbe）直接 return——不建检测行、不推进 next_probe_at，
+// 到期目标由 ListDueIntelligenceProbeTargets 在后续 tick 自然再取，不丢。
+// 先检查取消是为了让已取消的 ctx 与"槽满"一样走提前返回路径。
+func acquireIntelligenceDetectionSlot(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	default:
+	}
+	select {
+	case intelligenceDetectionSem <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func releaseIntelligenceDetectionSlot() {
+	select {
+	case <-intelligenceDetectionSem:
+	default:
+	}
+}
+
+// acquireIntelligenceProbeSlot blocks until a global probe request slot frees
+// up or ctx is done; releaseIntelligenceProbeSlot hands it back.
+var intelligenceProbeRequestSem = make(chan struct{}, intelligenceMaxConcurrentProbeRequests)
+
+func acquireIntelligenceProbeSlot(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	default:
+	}
+	select {
+	case intelligenceProbeRequestSem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func releaseIntelligenceProbeSlot() {
+	select {
+	case <-intelligenceProbeRequestSem:
+	default:
+	}
+}
+
+// RunAnimationProbe runs one animation (pelican) probe. A timeout failure is
+// retried once after intelligenceProbeAnimationRetryDelay instead of waiting
+// the full animation_interval_seconds. Whether this run is itself the owed
+// short retry is tracked persistently on the target row
+// (intelligence_probe_targets.animation_retry_pending, migration 262), so the
+// state survives restarts and cannot get stuck:
+//   - normal run times out            -> next = started+retryDelay, flag = true
+//   - owed retry fails (any reason)   -> next = started+interval, flag = false
+//   - any other outcome               -> next = started+interval, flag = false
+// Thus every fresh timeout earns exactly one short retry; later timeouts earn
+// another one again.
 func (s *IntelligenceService) RunAnimationProbe(ctx context.Context, target IntelligenceProbeTarget) {
 	started := s.clock()
-	next := started.Add(time.Duration(target.AnimationIntervalSeconds) * time.Second)
+	intervalNext := started.Add(time.Duration(target.AnimationIntervalSeconds) * time.Second)
+	next := intervalNext
+	retryPending := false
+	isOwedShortRetry := target.AnimationRetryPending
 	defer func() {
-		s.markProbeRun(ctx, target.ID, started, next, true)
+		s.markProbeRun(ctx, target.ID, started, next, true, retryPending)
 	}()
 
 	run := &IntelligenceProbeRun{
@@ -1063,8 +1534,16 @@ func (s *IntelligenceService) RunAnimationProbe(ctx context.Context, target Inte
 		_, _ = s.insertProbeRun(ctx, run)
 		return
 	}
-	result := s.probeClient.RunProbe(ctx, apiKey, target.Model, target.GroupPlatform, intelligenceAnimationPrompt,
-		intelligenceProbeAnimationTimeout, intelligenceProbeAnimationTokens, intelligenceProbeMaxAnimationResponseBytes)
+	result := s.probeClient.RunProbeWithOptions(ctx, apiKey, target.Model, target.GroupPlatform, intelligenceAnimationPrompt,
+		IntelligenceProbeOptions{
+			// 动画题不限制 max_tokens（chat/completions 不发送该字段；
+			// /v1/messages 由客户端使用足够大的默认值）。
+			MaxTokens:         0,
+			MaxResponseBytes:  intelligenceProbeMaxAnimationResponseBytes,
+			FirstTokenTimeout: intelligenceAnimationFirstTokenTimeout(),
+			IdleTimeout:       intelligenceAnimationIdleTimeout(),
+			MaxDuration:       intelligenceProbeAnimationMaxDuration,
+		})
 	run.FirstTokenMs = result.FirstTokenMs
 	run.DurationMs = result.DurationMs
 	run.RawResponse = result.RawResponse
@@ -1072,6 +1551,17 @@ func (s *IntelligenceService) RunAnimationProbe(ctx context.Context, target Inte
 		run.Outcome = IntelligenceOutcomeError
 		run.ErrorKind = result.ErrorKind
 		run.ErrorMessage = result.ErrorMessage
+		if result.ErrorKind == intelligenceProbeTimeoutErrorKind && !isOwedShortRetry {
+			// 普通 interval run timeout：安排一次短退避重试（不等整个 animation interval），
+			// 并在目标行上持久化"欠一次短重试"标记。
+			next = started.Add(intelligenceProbeAnimationRetryDelay)
+			retryPending = true
+		} else {
+			// 欠着的短重试再次失败（无论 timeout 还是其他错误）或非 timeout 失败：
+			// 回到正常 interval 并清除标记。
+			next = intervalNext
+			retryPending = false
+		}
 		_, _ = s.insertProbeRun(ctx, run)
 		return
 	}
@@ -1089,6 +1579,9 @@ func (s *IntelligenceService) RunAnimationProbe(ctx context.Context, target Inte
 	}
 	run.Outcome = IntelligenceOutcomePass
 	run.AnswerText = "SVG"
+	// 成功：清除可能残留的短重试标记，回到正常 interval。
+	next = intervalNext
+	retryPending = false
 	runID, insertErr := s.insertProbeRun(ctx, run)
 	if insertErr != nil {
 		return
@@ -1104,25 +1597,55 @@ func (s *IntelligenceService) RunAnimationProbe(ctx context.Context, target Inte
 	s.insertProbeArtifact(ctx, artifact)
 }
 
-func (s *IntelligenceService) gatewayBaseURL(ctx context.Context) string {
+// auditBaseURLDiagnosis describes why a stored audit base URL was rejected
+// (empty string when the effective URL is valid or not configured).
+type auditBaseURLDiagnosis struct {
+	EffectiveURL     string
+	StoredRejected   bool
+	StoredRejectWhy  string
+	SiteURLRejected  bool
+	SiteURLRejectWhy string
+}
+
+// auditBaseURLDiag resolves the effective audit callback URL and records any
+// silent fallback so GetSettings can surface it to administrators.
+func (s *IntelligenceService) auditBaseURLDiag(ctx context.Context) auditBaseURLDiagnosis {
+	var diag auditBaseURLDiagnosis
 	if override := strings.TrimRight(strings.TrimSpace(s.gatewayBaseURLOverride), "/"); override != "" {
-		return override
+		diag.EffectiveURL = override
+		return diag
 	}
 	if s.settingService != nil {
 		if stored := s.settingService.GetStoredIntelligenceAuditBaseURL(ctx); stored != "" {
-			if validateIntelligenceAuditBaseURL(stored) == nil && s.isAllowedAuditOrigin(ctx, stored) {
-				return stored
+			if err := validateIntelligenceAuditBaseURL(stored); err == nil && s.isAllowedAuditOrigin(ctx, stored) {
+				diag.EffectiveURL = stored
+				return diag
+			} else {
+				diag.StoredRejected = true
+				if err != nil {
+					diag.StoredRejectWhy = err.Error()
+				} else {
+					diag.StoredRejectWhy = "审计回调地址不属于允许的站点来源"
+				}
+				logger.LegacyPrintf("service.intelligence", "[Intelligence] stored audit base URL rejected (%s); falling back to site URL", diag.StoredRejectWhy)
 			}
-			logger.LegacyPrintf("service.intelligence", "[Intelligence] stored audit base URL is not allowed; falling back to site URL")
 		}
 		if fallback := strings.TrimRight(strings.TrimSpace(s.settingService.GetFrontendURL(ctx)), "/"); fallback != "" {
-			if validateIntelligenceAuditBaseURL(fallback) == nil {
-				return fallback
+			if err := validateIntelligenceAuditBaseURL(fallback); err == nil {
+				diag.EffectiveURL = fallback
+				return diag
+			} else {
+				diag.SiteURLRejected = true
+				diag.SiteURLRejectWhy = err.Error()
+				logger.LegacyPrintf("service.intelligence", "[Intelligence] configured site URL is not a valid audit callback (%s); ignoring", err.Error())
 			}
-			logger.LegacyPrintf("service.intelligence", "[Intelligence] configured site URL is not a valid audit callback; ignoring")
 		}
 	}
-	return ""
+	return diag
+}
+
+func (s *IntelligenceService) gatewayBaseURL(ctx context.Context) string {
+	return s.auditBaseURLDiag(ctx).EffectiveURL
 }
 
 // SiteURL returns the configured site base URL without reading unrelated
@@ -1235,7 +1758,7 @@ func validateIntelligenceAuditBaseURL(raw string) error {
 	if strings.Contains(host, "%") {
 		return errors.New("审计回调地址不能包含 IPv6 zone")
 	}
-	isLoopbackHost := host == "localhost" || strings.HasSuffix(host, ".localhost")
+	isLoopbackHost := host == "localhost" || host == "127.0.0.1" || host == "::1"
 	if ip := net.ParseIP(host); ip != nil {
 		if ip.IsLoopback() {
 			isLoopbackHost = true
@@ -1243,8 +1766,35 @@ func validateIntelligenceAuditBaseURL(raw string) error {
 			return errors.New("审计回调地址不能使用内网或保留地址")
 		}
 	}
+	if port := u.Port(); port != "" {
+		allowedPort := port == "443" || (scheme == "http" && port == "80")
+		if !allowedPort && !isLoopbackHost {
+			return errors.New("审计回调地址仅允许使用默认端口（443），本地调试除外")
+		}
+	}
 	if scheme != "https" && !isLoopbackHost {
 		return errors.New("审计回调地址需使用 HTTPS（仅本地调试允许 http://localhost）")
+	}
+	// Hostnames (not literal IPs) are resolved lazily at dial time by the
+	// chanshui client's DialContext guard so DNS rebinding cannot reach
+	// private addresses; see intelligenceAuditDialControl.
+	return nil
+}
+
+// validateResolvedAuditIP rejects private/reserved IPs after DNS resolution,
+// except loopback addresses when an explicit local-debug switch is enabled.
+func validateResolvedAuditIP(ip net.IP, allowLoopback bool) error {
+	if ip == nil {
+		return errors.New("无法解析审计回调地址")
+	}
+	if ip.IsLoopback() {
+		if allowLoopback {
+			return nil
+		}
+		return errors.New("审计回调地址不能指向回环地址")
+	}
+	if isDisallowedAuditIP(ip) {
+		return errors.New("审计回调地址不能指向内网或保留地址")
 	}
 	return nil
 }
@@ -1272,12 +1822,26 @@ type IntelligenceSettings struct {
 	EffectiveAuditBaseURL string `json:"effective_audit_base_url"`
 	SiteURL               string `json:"site_url"`
 	ChanshuiBaseURL       string `json:"chanshui_base_url"`
+	// AuditBaseURLRejected is true when the stored audit_base_url is invalid or
+	// not an allowed origin, so the effective URL silently fell back to the
+	// site URL. Admins should surface AuditBaseURLRejectReason.
+	AuditBaseURLRejected     bool   `json:"audit_base_url_rejected"`
+	AuditBaseURLRejectReason string `json:"audit_base_url_reject_reason,omitempty"`
+	// SiteURLRejected is true when the configured site URL is not a valid
+	// audit callback either; its reason is exposed for admins.
+	SiteURLRejected     bool   `json:"site_url_rejected"`
+	SiteURLRejectReason string `json:"site_url_reject_reason,omitempty"`
 }
 
 func (s *IntelligenceService) GetSettings(ctx context.Context) *IntelligenceSettings {
+	diag := s.auditBaseURLDiag(ctx)
 	settings := &IntelligenceSettings{
-		EffectiveAuditBaseURL: s.gatewayBaseURL(ctx),
-		ChanshuiBaseURL:       s.chanshui.serviceURL(),
+		EffectiveAuditBaseURL:    diag.EffectiveURL,
+		ChanshuiBaseURL:          s.chanshui.serviceURL(),
+		AuditBaseURLRejected:     diag.StoredRejected,
+		AuditBaseURLRejectReason: diag.StoredRejectWhy,
+		SiteURLRejected:          diag.SiteURLRejected,
+		SiteURLRejectReason:      diag.SiteURLRejectWhy,
 	}
 	if s.settingService != nil {
 		settings.AuditBaseURL = s.settingService.GetStoredIntelligenceAuditBaseURL(ctx)
@@ -1385,11 +1949,46 @@ func (s *IntelligenceService) SubmitAudit(ctx context.Context, target Intelligen
 		return job, 0, nil
 	}
 
+	// 提交前预检：分组不存在/停用、白名单未命中、显式协议与平台不一致、
+	// 账号池无可用账号或无账号支持该模型时不向 chanshui 提交，直接记录可读错误。
+	// 预检失败沿用 markAuditAttempt 已写入的 next（started+AuditIntervalSeconds），
+	// 不走 transient backoff，避免短周期重复提交。
+	group, gErr := s.groupRepo.GetByID(ctx, target.GroupID)
+	if gErr != nil || group == nil || !group.IsActive() {
+		return failJob(IntelligenceAuditStatusError, "分组不存在或已停用，无法提交标准审计", true)
+	}
+	if group.ModelAllowlistEnabled() && !group.ModelAllowlist.Allows(target.Model) {
+		return failJob(IntelligenceAuditStatusError,
+			fmt.Sprintf("模型 %q 不在分组 %q 的模型白名单内", target.Model, group.Name), true)
+	}
+	if p := strings.ToLower(strings.TrimSpace(target.AuditProtocol)); p != "" && p != "auto" && p != auditProtocolForPlatform(group.Platform) {
+		return failJob(IntelligenceAuditStatusError,
+			fmt.Sprintf("分组平台 %s 的标准审计应使用 %s 协议（当前配置为 %s）", group.Platform, auditProtocolForPlatform(group.Platform), p), true)
+	}
+	if s.modelAvailabilityDiagnoser != nil {
+		groupID := target.GroupID
+		diag := s.modelAvailabilityDiagnoser.DiagnoseModelAvailabilityForPlatform(ctx, &groupID, target.Model, group.Platform)
+		if !diag.HasAccountsInPool {
+			return failJob(IntelligenceAuditStatusError,
+				fmt.Sprintf("分组 %q 内没有可用账号", group.Name), true)
+		}
+		if !diag.HasModelSupport {
+			return failJob(IntelligenceAuditStatusError,
+				fmt.Sprintf("分组 %q 的账号 model_mapping 不支持模型 %q", group.Name, target.Model), true)
+		}
+	}
+
 	gateway := s.gatewayBaseURL(ctx)
 	if gateway == "" {
 		return failJob(IntelligenceAuditStatusError, "未配置站点地址，无法向 chanshui 提供审计入口", true)
 	}
-	apiKey, err := s.EnsureProbeAPIKey(ctx, target.GroupID)
+	auditSuffix := time.Duration(target.AuditTimeoutSeconds) * time.Second
+	if auditSuffix <= 0 {
+		auditSuffix = time.Duration(IntelligenceDefaultAuditTimeoutSeconds) * time.Second
+	}
+	// 提交前确保探针 key 剩余有效期覆盖审计超时 + 余量；不足则轮换到新 key，
+	// 旧 key 在过期前保持可用，不打断在途审计。
+	apiKey, err := s.EnsureProbeAPIKey(ctx, target.GroupID, auditSuffix+intelligenceProbeKeyMinRemaining)
 	if err != nil {
 		return failJob(IntelligenceAuditStatusError, "无法创建内部探测凭证", true)
 	}

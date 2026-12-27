@@ -29,3 +29,14 @@ export function formatIntelligenceTime(
     ...options
   }).format(date)
 }
+
+/**
+ * 审计 probe 错误的友好提示键：把已知的上游拒绝文案映射到 i18n key，
+ * 供详情页在原始错误文本之外补充可读指引（不改动后端存储原文）。
+ */
+export function probeErrorHintKey(error?: string | null): 'allowlist' | 'modelMapping' | '' {
+  const e = error || ''
+  if (e.includes('is not available for this group')) return 'allowlist'
+  if (e.includes('is not supported by any configured account in this group')) return 'modelMapping'
+  return ''
+}

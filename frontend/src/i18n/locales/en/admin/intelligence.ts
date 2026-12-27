@@ -18,28 +18,31 @@ export default {
         auditBaseUrl: 'Audit callback site URL',
         auditBaseUrlPlaceholder: 'https://your-sub2api.example.com',
         auditBaseUrlHint: 'HTTPS entry used by chanshui to reach this site for standard audits; it must share the Site URL origin or belong to an origin allowed by deployment config (http://localhost is allowed for local debugging). Leave empty to fall back to Site URL. This does not affect password reset links in emails.',
+        auditBaseUrlRejected: 'The stored audit callback URL failed validation ({reason}) and the site URL is being used instead.',
+        siteUrlRejected: 'The site URL failed audit callback validation ({reason}); standard audits cannot be submitted.',
         save: 'Save',
         saved: 'Standard audit settings saved',
         invalidUrl: 'Enter a valid http(s) URL, or leave empty to use Site URL',
         loadFailed: 'Failed to load standard audit settings'
       },
       rules: {
-        intro: 'The same reasoning question is sampled periodically. This only reflects performance on this type of question, not the model’s full capability.',
+        intro: 'A real request runs one reasoning detection per cycle: a reproducible batch of 50 questions per round. This only reflects performance on this type of question, not the model’s full capability.',
         howTitle: 'How it probes',
-        howDesc: 'A real request asks the model to solve one reasoning question; every group gets the same question. Only the final answer is checked against the reference answer.',
+        howDesc: 'A real request runs one reasoning detection against the model: a reproducible batch of 50 questions per round. Only the final answer of each reply is checked against the reference answer.',
         passTitle: 'Pass rate',
-        passDesc: 'Correct answers ÷ all probes. Wrong answers, timeouts and disconnects are failures; probes are never retried or deleted.',
+        passDesc: 'Correct answers ÷ asked questions across the recent detection rounds. Wrong answers, timeouts and disconnects count as not-correct; they are never retried or deleted. State is evaluated per round; request_error needs majority-failure rounds.',
         speedTitle: 'Speed trend',
         speedDesc: 'Time from request start to a completed answer; lower is slower. Yellow dots exceed 30 seconds, gaps mean the request failed.',
         scoreTitle: 'Service score',
         scoreDesc: 'Out of 100. A base score plus first-token speed, completion time, slowest probes and the 24h real-request cache rate, multiplied by the pass rate. Price is not scored. Cache rate is omitted when the group had no real requests in 24h.',
         stateTitle: 'State',
-        stateDesc: 'Uses the lower of the latest 50 and 24h pass rates: 98%+ stable, 90%+ fluctuating, below 90% high risk. Five consecutive request failures show request error; fewer than 10 probes show observing.',
+        stateDesc: 'Uses the lower of the pooled correct rate over the last 5 detection rounds and the 24h rate: 98%+ stable, 90%+ fluctuating, below 90% high risk. At least 2 rounds are required before a state is judged; two consecutive rounds whose request-failure questions reach half of the round show request error.',
         animationTitle: 'Animation task',
-        animationDesc: 'Periodically asks the model for a looping SVG animation of a pelican riding a bicycle. The output must actually move (pedaling, spinning wheels, etc.); a static SVG is rejected. The page runs the generated code directly to display the animation. Every model gets the same prompt. For visual comparison only; excluded from pass rate and service score.'
+        animationDesc: 'Periodically asks the model to draw an SVG of a pelican riding a bicycle that moves. The page runs the generated code directly to display the animation; a static SVG without animation is rejected. Every model gets the same prompt. For visual comparison only; excluded from pass rate and service score.'
       },
       card: {
         passRate: 'Pass rate',
+        latestDetection: 'Latest detection: {correct}/{total} correct',
         recentPassed: '{passed} of last {total} passed',
         dayRate: '24h {rate}',
         probeTrend: 'Probe trend',
@@ -81,6 +84,10 @@ export default {
         noSpeedData: 'No speed data yet',
         noRuns: 'No probe runs yet'
       },
+      auditErrorHints: {
+        allowlist: 'The model is not in the group model allowlist; enable it in group settings or use an allowed model.',
+        modelMapping: 'No account in this group supports the model via model_mapping; check the group accounts.'
+      },
       states: {
         observing: 'Observing',
         stable: 'Stable',
@@ -109,7 +116,12 @@ export default {
       },
       runs: {
         title: 'Questions & answers · {group} {model}',
-        hint: 'Shows the question, expected answer and model final answer for the latest 50 reasoning probes; expand a row to inspect the raw response.',
+        hint: 'Grouped by detection round: each round asks 50 reasoning questions once and tallies the correct answers; expand a round to inspect every question, reference answer, model answer and raw response.',
+        detectionTally: '{correct}/{total} correct',
+        detectionDuration: 'Total {duration}',
+        detectionErrors: '{count} request failures',
+        expandQuestions: 'Expand 50 questions',
+        collapseQuestions: 'Collapse question details',
         empty: 'No probe runs yet',
         loadFailed: 'Failed to load probe runs',
         question: 'Question',

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"sort"
 	"context"
 	"encoding/json"
 	"errors"
@@ -80,6 +81,7 @@ func TestIntelligenceUpdateTargetModelChangeResetsScheduleAndBaseline(t *testing
 func TestIntelligenceDeleteTargetDisablesProbeKeyWhenGroupBecomesEmpty(t *testing.T) {
 	repo := newFakeIntelligenceRepo()
 	repo.probeKeys[5] = "sk-intel-group-5"
+	repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 	repo.targets = []IntelligenceProbeTarget{
 		{ID: 1, GroupID: 5, Model: "a"},
 		{ID: 2, GroupID: 5, Model: "b"},
@@ -101,8 +103,9 @@ func TestIntelligenceArtifactRenderToken(t *testing.T) {
 	base := time.Date(2026, 12, 26, 4, 0, 0, 0, time.UTC)
 	svc := newTestIntelligenceService(repo)
 	svc.now = func() time.Time { return base }
+	repo.targets = []IntelligenceProbeTarget{{ID: 1, GroupID: 5, Model: "m"}}
 	repo.artifacts[8] = &IntelligenceProbeArtifact{
-		ID: 8, TargetID: 1, RunID: 2, HTML: "<svg><script>requestAnimationFrame(()=>{})</script></svg>",
+		ID: 8, TargetID: 1, RunID: 2, Model: "m", HTML: "<svg><script>requestAnimationFrame(()=>{})</script></svg>",
 	}
 
 	artifact, err := svc.GetArtifact(context.Background(), 8)
@@ -133,6 +136,7 @@ func TestIntelligenceArtifactRenderToken(t *testing.T) {
 func TestIntelligenceSubmitAuditDoneImmediatelyPolls(t *testing.T) {
 	repo := newFakeIntelligenceRepo()
 	repo.probeKeys[5] = "sk-intel-existing"
+	repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 	svc := newTestIntelligenceService(repo)
 	svc.gatewayBaseURLOverride = "https://sub2api.example"
 	var polls int
@@ -172,6 +176,7 @@ func TestIntelligenceSubmitAuditTransientCooldownAndBackoff(t *testing.T) {
 	t.Run("503 sets cooldown and short retry", func(t *testing.T) {
 		repo := newFakeIntelligenceRepo()
 		repo.probeKeys[5] = "sk-intel-existing"
+		repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 		svc := newTestIntelligenceService(repo)
 		svc.gatewayBaseURLOverride = "https://sub2api.example"
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -198,6 +203,7 @@ func TestIntelligenceSubmitAuditTransientCooldownAndBackoff(t *testing.T) {
 	t.Run("consecutive 5xx failures back off and record at threshold", func(t *testing.T) {
 		repo := newFakeIntelligenceRepo()
 		repo.probeKeys[5] = "sk-intel-existing"
+		repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 		svc := newTestIntelligenceService(repo)
 		svc.now = func() time.Time { return time.Now().UTC() }
 		svc.gatewayBaseURLOverride = "https://sub2api.example"
@@ -609,12 +615,13 @@ func TestIntelligenceAuditBaseURLSettingIsSeparateFromSiteURL(t *testing.T) {
 func TestIntelligenceSubmitAuditUsesDedicatedAuditBaseURL(t *testing.T) {
 	repo := newFakeIntelligenceRepo()
 	repo.probeKeys[5] = "sk-intel-existing"
+	repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 	settingRepo := &intelligenceSettingRepoStub{values: map[string]string{
 		SettingKeyFrontendURL:              "https://site.example/",
 		SettingKeyIntelligenceAuditBaseURL: "https://audit.example",
 	}}
 	settingSvc := NewSettingService(settingRepo, &config.Config{})
-	svc := NewIntelligenceService(repo, &fakeIntelligenceUserRepo{}, &fakeIntelligenceAPIKeyRepo{}, &fakeIntelligenceGroupRepo{}, settingSvc, "http://127.0.0.1:1")
+	svc := NewIntelligenceService(repo, &fakeIntelligenceUserRepo{}, &fakeIntelligenceAPIKeyRepo{}, &fakeIntelligenceGroupRepo{group: &Group{ID: 5, Name: "Codex", Platform: PlatformOpenAI, Status: StatusActive}}, settingSvc, "http://127.0.0.1:1")
 	svc.SetAllowedAuditOrigins([]string{"https://audit.example"})
 	var received map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -635,16 +642,108 @@ func TestIntelligenceSubmitAuditUsesDedicatedAuditBaseURL(t *testing.T) {
 	require.Equal(t, "https://audit.example", received["base_url"])
 }
 
-func (r *fakeIntelligenceRepo) MarkIntelligenceAnimationRun(ctx context.Context, targetID int64, runAt, nextAt time.Time) error {
+func (r *fakeIntelligenceRepo) MarkIntelligenceAnimationRun(ctx context.Context, targetID int64, runAt, nextAt time.Time, retryPending bool) error {
+	r.markedAnimationNext = append(r.markedAnimationNext, nextAt)
+	r.markedAnimationRetry = append(r.markedAnimationRetry, retryPending)
+	// 模拟生产行为：把短退避标记持久化到目标行，后续 RunAnimationProbe 可见。
+	for i := range r.targets {
+		if r.targets[i].ID == targetID {
+			r.targets[i].AnimationRetryPending = retryPending
+			break
+		}
+	}
 	return nil
 }
 
 func (r *fakeIntelligenceRepo) InsertIntelligenceProbeRun(ctx context.Context, run *IntelligenceProbeRun) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	id := int64(1000 + len(r.runs[run.TargetID]) + 1)
 	run.ID = id
 	run.CreatedAt = time.Now()
 	r.runs[run.TargetID] = append([]IntelligenceProbeRun{*run}, r.runs[run.TargetID]...)
 	return id, nil
+}
+
+func (r *fakeIntelligenceRepo) CreateIntelligenceDetection(ctx context.Context, detection *IntelligenceDetection) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if detection == nil {
+		return 0, errors.New("detection is required")
+	}
+	r.nextID++
+	id := r.nextID
+	detection.ID = id
+	stored := *detection
+	r.detections[id] = &stored
+	r.detectionOrder = append(r.detectionOrder, id)
+	return id, nil
+}
+
+func (r *fakeIntelligenceRepo) FinishIntelligenceDetection(ctx context.Context, id int64, correct, wrong, errs int, durationMs int64, completedAt time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	det, ok := r.detections[id]
+	if !ok {
+		return errors.New("detection not found")
+	}
+	det.CorrectCount = correct
+	det.WrongCount = wrong
+	det.ErrorCount = errs
+	det.DurationMs = durationMs
+	det.CompletedAt = &completedAt
+	return nil
+}
+
+func (r *fakeIntelligenceRepo) ListRecentIntelligenceDetections(ctx context.Context, targetIDs []int64, kind string, limitPerTarget int) (map[int64][]IntelligenceDetection, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := map[int64][]IntelligenceDetection{}
+	// 模拟真实仓储的新旧优先顺序：倒序遍历创建序。
+	for i := len(r.detectionOrder) - 1; i >= 0; i-- {
+		id := r.detectionOrder[i]
+		det := r.detections[id]
+		if det == nil || det.Kind != kind || det.CompletedAt == nil {
+			continue
+		}
+		if len(out[det.TargetID]) >= limitPerTarget {
+			continue
+		}
+		out[det.TargetID] = append(out[det.TargetID], *det)
+	}
+	return out, nil
+}
+
+func (r *fakeIntelligenceRepo) ListTargetDetections(ctx context.Context, targetID int64, kind string, limit int) ([]IntelligenceDetection, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]IntelligenceDetection, 0)
+	for i := len(r.detectionOrder) - 1; i >= 0 && len(out) < limit; i-- {
+		det := r.detections[r.detectionOrder[i]]
+		if det == nil || det.TargetID != targetID || det.Kind != kind || det.CompletedAt == nil {
+			continue
+		}
+		out = append(out, *det)
+	}
+	return out, nil
+}
+
+func (r *fakeIntelligenceRepo) ListIntelligenceProbeRunsByDetection(ctx context.Context, detectionID int64, limit int) ([]IntelligenceProbeRun, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]IntelligenceProbeRun, 0)
+	for _, runs := range r.runs {
+		for _, run := range runs {
+			if run.DetectionID == detectionID {
+				out = append(out, run)
+				if limit > 0 && len(out) >= limit {
+					return out, nil
+				}
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
 }
 
 func (r *fakeIntelligenceRepo) InsertIntelligenceProbeArtifact(ctx context.Context, artifact *IntelligenceProbeArtifact) error {
@@ -658,6 +757,7 @@ func (r *fakeIntelligenceRepo) InsertIntelligenceProbeArtifact(ctx context.Conte
 func TestIntelligenceRunAnimationProbeRejectsStaticSVG(t *testing.T) {
 	repo := newFakeIntelligenceRepo()
 	repo.probeKeys[5] = "sk-intel-existing"
+	repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 	svc := newTestIntelligenceService(repo)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -727,23 +827,23 @@ func TestIntelligenceGatewayBaseURLFallsBackWhenStoredValueInvalid(t *testing.T)
 }
 
 func (r *fakeIntelligenceRepo) MarkIntelligenceProbeRun(ctx context.Context, targetID int64, runAt, nextAt time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.markedProbeRuns == nil {
+		r.markedProbeRuns = map[int64]int{}
+	}
+	r.markedProbeRuns[targetID]++
 	return nil
 }
 
 func TestIntelligenceRunLightProbeUsesChanshuiQuestion(t *testing.T) {
 	repo := newFakeIntelligenceRepo()
 	repo.probeKeys[5] = "sk-intel-existing"
+	repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 	svc := newTestIntelligenceService(repo)
-	_, question := intelligenceRound(svc.clock())
-	require.NotNil(t, question.Chanshui)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		payload, _ := json.Marshal(map[string]any{
-			"choices": []map[string]any{{
-				"message": map[string]string{"content": "思考完成" + string(rune(10)) + "最终答案: " + question.Expected},
-			}},
-		})
-		_, _ = w.Write(payload)
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"content":"思考完成\n最终答案: definitely-wrong"}}]}`)
 	}))
 	defer srv.Close()
 	svc.probeClient = NewIntelligenceProbeHTTPClient(srv.URL)
@@ -751,10 +851,25 @@ func TestIntelligenceRunLightProbeUsesChanshuiQuestion(t *testing.T) {
 		ID: 1, GroupID: 5, GroupPlatform: PlatformOpenAI, Model: "gpt-6.3-astra", IntervalSeconds: 600,
 	}
 	svc.RunLightProbe(context.Background(), target)
-	require.Len(t, repo.runs[1], 1)
-	run := repo.runs[1][0]
-	require.Equal(t, IntelligenceOutcomePass, run.Outcome, "kind=%s message=%s raw=%s", run.ErrorKind, run.ErrorMessage, run.RawResponse)
-	require.True(t, strings.HasSuffix(run.QuestionID, ":"+question.ID))
-	require.Contains(t, run.QuestionPrompt, "[")
-	require.NotEmpty(t, run.ExpectedAnswer)
+	// One detection = the full question batch, every row linked back to it.
+	require.Len(t, repo.runs[1], IntelligenceDetectionQuestionCount)
+	require.Len(t, repo.detectionOrder, 1)
+	det := repo.detections[repo.detectionOrder[0]]
+	require.NotNil(t, det.CompletedAt)
+	require.Equal(t, IntelligenceDetectionQuestionCount, det.QuestionCount)
+	require.Equal(t, det.CorrectCount+det.WrongCount+det.ErrorCount, det.QuestionCount)
+	for _, run := range repo.runs[1] {
+		require.Equal(t, det.ID, run.DetectionID)
+		require.NotEmpty(t, run.QuestionPrompt)
+		require.NotEmpty(t, run.ExpectedAnswer)
+	}
+	// The stubbed upstream always answers wrongly, so every row is 'wrong'.
+	for _, run := range repo.runs[1] {
+		require.Equal(t, IntelligenceOutcomeWrong, run.Outcome, "kind=%s message=%s raw=%s", run.ErrorKind, run.ErrorMessage, run.RawResponse)
+		require.Contains(t, run.QuestionID, fmt.Sprintf("%d:", det.ID))
+		require.Contains(t, run.QuestionPrompt, "[")
+		require.NotEmpty(t, run.ExpectedAnswer)
+	}
+	require.Zero(t, det.CorrectCount)
+	require.Equal(t, IntelligenceDetectionQuestionCount, det.WrongCount)
 }

@@ -30,6 +30,24 @@ export interface IntelligenceProbeSummary {
   cache_requests_24h: number
   latest_question: string
   runs: IntelligenceProbePoint[]
+  // latest_detection 是最近一次推理检测（答对 X/question_count）；无记录时为 null。
+  latest_detection?: IntelligenceDetection | null
+}
+
+export interface IntelligenceDetection {
+  id: number
+  target_id: number
+  group_id: number
+  model?: string
+  kind: 'reasoning' | 'animation'
+  seed: number
+  question_count: number
+  correct_count: number
+  wrong_count: number
+  error_count: number
+  duration_ms: number
+  created_at: string
+  completed_at?: string | null
 }
 
 export interface IntelligenceProbeRunDetail {
@@ -46,6 +64,7 @@ export interface IntelligenceProbeRunDetail {
   raw_response: string
   first_token_ms: number | null
   duration_ms: number
+  detection_id?: number
   created_at: string
 }
 
@@ -174,6 +193,10 @@ export interface IntelligenceSettings {
   effective_audit_base_url: string
   site_url: string
   chanshui_base_url: string
+  audit_base_url_rejected?: boolean
+  audit_base_url_reject_reason?: string
+  site_url_rejected?: boolean
+  site_url_reject_reason?: string
 }
 
 export interface IntelligenceSettingsInput {
@@ -197,9 +220,20 @@ export const intelligenceAPI = {
     const { data } = await apiClient.get<IntelligenceStatusResponse>('/intelligence/status')
     return data
   },
-  async runs(targetID: number, kind: 'reasoning' | 'animation' = 'reasoning', limit = 50): Promise<IntelligenceProbeRunDetail[]> {
-    const { data } = await apiClient.get<{ items: IntelligenceProbeRunDetail[] }>('/intelligence/runs', {
-      params: { target_id: targetID, kind, limit }
+  async runs(
+    targetID: number,
+    kind: 'reasoning' | 'animation' = 'reasoning',
+    limit = 50,
+    detectionId?: number
+  ): Promise<IntelligenceProbeRunDetail[]> {
+    const params: Record<string, unknown> = { target_id: targetID, kind, limit }
+    if (detectionId) params.detection_id = detectionId
+    const { data } = await apiClient.get<{ items: IntelligenceProbeRunDetail[] }>('/intelligence/runs', { params })
+    return data.items || []
+  },
+  async detections(targetID: number, limit = 20): Promise<IntelligenceDetection[]> {
+    const { data } = await apiClient.get<{ items: IntelligenceDetection[] }>('/intelligence/detections', {
+      params: { target_id: targetID, limit }
     })
     return data.items || []
   },

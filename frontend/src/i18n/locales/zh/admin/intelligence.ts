@@ -18,28 +18,31 @@ export default {
         auditBaseUrl: '审计回调站点地址',
         auditBaseUrlPlaceholder: 'https://your-sub2api.example.com',
         auditBaseUrlHint: 'chanshui 执行标准审计时访问本站的入口，需使用 HTTPS 且与站点地址同源或属于部署配置允许的站点来源（本地调试可用 http://localhost）；留空则沿用系统设置中的站点地址。此项不影响邮件中的密码重置链接。',
+        auditBaseUrlRejected: '已保存的审计回调地址未通过校验（{reason}），当前已回退使用站点地址。',
+        siteUrlRejected: '站点地址未通过审计回调校验（{reason}），标准审计将无法提交。',
         save: '保存',
         saved: '标准审计设置已保存',
         invalidUrl: '请输入有效的 http(s) 地址，或留空沿用站点地址',
         loadFailed: '标准审计设置加载失败'
       },
       rules: {
-        intro: '用同一道推理题定时抽检，只反映这类题的表现，不代表模型的完整能力。',
+        intro: '用真实请求让模型定时做一次推理检测：每轮连续答 50 道题（题目可复现），只反映这类题的表现，不代表模型的完整能力。',
         howTitle: '怎么检测',
-        howDesc: '定时用真实请求让模型解一道推理题，所有分组题目相同。程序只核对回复最后给出的答案，与标准答案一致才算答对。',
+        howDesc: '定时用真实请求让模型做一次推理检测：一轮连续答 50 道题（题目可复现），程序只核对每题回复最后给出的答案，与标准答案一致才算答对。',
         passTitle: '通过率',
-        passDesc: '答对次数 ÷ 全部检测次数。答错、超时、中途断开都算没通过，不会重试或删除。',
+        passDesc: '最近若干轮检测的答对题数 ÷ 检测题数。答错、超时、中途断开都计入未答对，不会重试或删除；状态按轮评估，单轮请求失败占多数才判请求异常。',
         speedTitle: '速度趋势',
         speedDesc: '每次检测从发出请求到回答完成的耗时，位置越低越慢。黄点表示超过 30 秒，空缺表示请求失败。',
         scoreTitle: '综合服务分',
         scoreDesc: '满分 100。基础分加上首字速度、完成耗时、最慢的几次和真实请求的缓存率，再乘以通过率。价格不参与计分。分组近 24 小时没有真实请求时，缓存率不计入。',
         stateTitle: '状态',
-        stateDesc: '取最近 50 次与近 24 小时中较低的通过率：98% 起为近期稳定，90% 起为近期波动，低于 90% 为近期高风险。连续 5 次请求失败显示请求异常，不足 10 次显示观察中。',
+        stateDesc: '取最近 5 轮检测合并的答对率与近 24 小时中较低者：98% 起为近期稳定，90% 起为近期波动，低于 90% 为近期高风险。至少 2 轮检测才判状态；连续 2 轮中请求失败题数占该轮一半及以上显示请求异常。',
         animationTitle: '动画题',
-        animationDesc: '定时让模型用 SVG 写一段鹈鹕骑自行车的循环动画，并要求画面必须真正动起来（踩踏、车轮旋转等），静态 SVG 会判为失败；页面会直接运行它写出的代码展示动画。所有模型的要求完全相同。只做直观对比，不计入通过率和服务分。'
+        animationDesc: '定时让模型画一个骑自行车的鹈鹕 SVG，要求会动；页面会直接运行它写出的代码展示动画，未包含动画的静态 SVG 会判为失败。所有模型的要求完全相同。只做直观对比，不计入通过率和服务分。'
       },
       card: {
         passRate: '检测通过率',
+        latestDetection: '最近一次检测答对 {correct}/{total}',
         recentPassed: '最近 {total} 次答对 {passed} 次',
         dayRate: '近 24 小时 {rate}',
         probeTrend: '探针趋势',
@@ -81,6 +84,10 @@ export default {
         noSpeedData: '暂无速度数据',
         noRuns: '暂无探测记录'
       },
+      auditErrorHints: {
+        allowlist: '模型不在分组模型白名单内，请在分组设置中放行该模型或改用白名单内的模型。',
+        modelMapping: '分组账号的 model_mapping 不支持该模型，请检查分组内账号配置。'
+      },
       states: {
         observing: '观察中',
         stable: '近期稳定',
@@ -109,7 +116,12 @@ export default {
       },
       runs: {
         title: '题目与答案 · {group} {model}',
-        hint: '展示最近 50 次推理检测的题目、标准答案与模型最终答案，可展开查看原始响应。',
+        hint: '按检测轮分组展示：每轮一次做 50 道推理题并统计答对数量，展开可查看每道题的题目、标准答案、模型答案与原始响应。',
+        detectionTally: '答对 {correct}/{total}',
+        detectionDuration: '总耗时 {duration}',
+        detectionErrors: '请求失败 {count}',
+        expandQuestions: '展开 50 道题',
+        collapseQuestions: '收起题目明细',
         empty: '暂无检测记录',
         loadFailed: '加载检测记录失败',
         question: '题目',

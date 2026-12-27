@@ -18,6 +18,7 @@ func registerIntelligenceRoutes(admin *gin.RouterGroup, h *handler.Handlers, ste
 		intelligence.POST("/targets/:id/run", h.Admin.Intelligence.RunTarget)
 		intelligence.GET("/artifacts/:id", h.Admin.Intelligence.Artifact)
 		intelligence.GET("/runs", h.Admin.Intelligence.Runs)
+		intelligence.GET("/detections", h.Admin.Intelligence.Detections)
 	}
 }
 
@@ -43,5 +44,6 @@ func registerIntelligenceUserRoutes(authenticated *gin.RouterGroup, h *handler.H
 		intelligence.GET("/status", h.Admin.Intelligence.Status)
 		intelligence.GET("/artifacts/:id", h.Admin.Intelligence.Artifact)
 		intelligence.GET("/runs", h.Admin.Intelligence.Runs)
+		intelligence.GET("/detections", h.Admin.Intelligence.Detections)
 	}
 }

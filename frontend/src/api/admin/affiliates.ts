@@ -42,6 +42,11 @@ export interface AffiliateInviteRecord {
   invitee_email: string
   invitee_username: string
   aff_code: string
+  /** 累计返利毛额（不因退款追回减少）。 */
+  gross_rebate: number
+  /** 累计已扣回金额（正值）。 */
+  clawed_back_rebate: number
+  /** 净返利（gross_rebate - clawed_back_rebate）。 */
   total_rebate: number
   created_at: string
 }
@@ -62,11 +67,22 @@ export interface AffiliateRebateRecord {
   invitee_username: string
   order_amount: number | null
   pay_amount: number | null
+  /** 带符号金额：入账为正，退款/管理员扣减追回为负。 */
   rebate_amount: number
+  /** 流水类型：accrue = 返利入账，clawback = 退款/扣减扣回。 */
+  action: AffiliateRebateAction
+  /** 返利层级：1 = 一级直推，2 = 二级间接邀请。 */
+  rebate_level: 1 | 2
+  /** 二级返利的中间邀请人；一级为 null。 */
+  via_user_id: number | null
+  via_email: string
+  via_username: string
   payment_type: string
   order_status: string
   created_at: string
 }
+
+export type AffiliateRebateAction = 'accrue' | 'clawback'
 
 /** transfer = user moved quota into balance; withdraw = admin-recorded offline withdrawal. */
 export type AffiliateOutflowAction = 'transfer' | 'withdraw'
@@ -114,9 +130,17 @@ export interface AffiliateUserOverview {
   aff_code: string
   rebate_rate_percent: number
   invited_count: number
+  /** 二级邀请人数。 */
+  level2_invited_count: number
   rebated_invitee_count: number
+  /** 当前可提取额度（>= 0）。 */
   available_quota: number
+  /** 待抵扣返利欠款（>= 0）。 */
+  debt_quota: number
+  /** 累计返利毛额。 */
   history_quota: number
+  /** 累计已扣回金额（正值）。 */
+  clawed_back_quota: number
 }
 
 export interface UpdateAffiliateUserRequest {

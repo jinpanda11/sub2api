@@ -1,6 +1,7 @@
 package service
 
 import (
+	"sync"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 
 type fakeIntelligenceRepo struct {
 	IntelligenceRepository
+	mu                sync.Mutex
 	targets           []IntelligenceProbeTarget
 	runs              map[int64][]IntelligenceProbeRun
 	dayStats          map[int64]IntelligenceProbeDayStats
@@ -25,12 +27,19 @@ type fakeIntelligenceRepo struct {
 	auditResults      map[int64]*IntelligenceAuditResult
 	auditJobs         map[int64]*IntelligenceAuditJob
 	probeKeys         map[int64]string
+	probeKeyExpiries  map[int64]time.Time
 	auditIQs          map[int64][]int
 	insertedResults   []*IntelligenceAuditResult
 	createdJobs       []*IntelligenceAuditJob
 	markedAudit       []time.Time
+	markedAnimationNext  []time.Time
+	markedAnimationRetry []bool
 	baselineUpdates   map[int64]float64
 	disabledGroups    map[int64]bool
+	detections        map[int64]*IntelligenceDetection
+	detectionOrder    []int64
+	markedProbeRuns   map[int64]int
+	probeRequests     int
 	nextID            int64
 	failCreate        error
 	insertResultErr   error
@@ -47,10 +56,12 @@ func newFakeIntelligenceRepo() *fakeIntelligenceRepo {
 		artifacts:       map[int64]*IntelligenceProbeArtifact{},
 		auditResults:    map[int64]*IntelligenceAuditResult{},
 		auditJobs:       map[int64]*IntelligenceAuditJob{},
-		probeKeys:       map[int64]string{},
+		probeKeys:        map[int64]string{},
+		probeKeyExpiries: map[int64]time.Time{},
 		auditIQs:        map[int64][]int{},
 		baselineUpdates: map[int64]float64{},
 		disabledGroups:  map[int64]bool{},
+		detections:      map[int64]*IntelligenceDetection{},
 		nextID:          1,
 	}
 }
@@ -309,12 +320,12 @@ func (r *fakeIntelligenceRepo) GetLatestIntelligenceAuditJobs(ctx context.Contex
 	return out, nil
 }
 
-func (r *fakeIntelligenceRepo) FindIntelligenceProbeAPIKey(ctx context.Context, groupID int64) (int64, string, bool, error) {
+func (r *fakeIntelligenceRepo) FindIntelligenceProbeAPIKey(ctx context.Context, groupID int64) (int64, string, time.Time, bool, error) {
 	key, ok := r.probeKeys[groupID]
 	if !ok {
-		return 0, "", false, nil
+		return 0, "", time.Time{}, false, nil
 	}
-	return 1, key, true, nil
+	return 1, key, r.probeKeyExpiries[groupID], true, nil
 }
 
 func (r *fakeIntelligenceRepo) CreateIntelligenceAuditJob(ctx context.Context, job *IntelligenceAuditJob) error {
@@ -330,6 +341,7 @@ func (r *fakeIntelligenceRepo) UpdateIntelligenceAuditJobSubmitted(ctx context.C
 	for _, job := range r.createdJobs {
 		if job.ID == id {
 			job.AuditID, job.PollURL, job.Status, job.ExpiresAt, job.KeyFingerprint = auditID, pollURL, status, expiresAt, keyFingerprint
+			r.auditJobs[job.TargetID] = job
 			return nil
 		}
 	}
@@ -340,6 +352,7 @@ func (r *fakeIntelligenceRepo) UpdateIntelligenceAuditJobStatus(ctx context.Cont
 	for _, job := range r.createdJobs {
 		if job.ID == id {
 			job.Status, job.ErrorMessage = status, errorMessage
+			r.auditJobs[job.TargetID] = job
 			return nil
 		}
 	}
@@ -350,6 +363,7 @@ func (r *fakeIntelligenceRepo) FinishIntelligenceAuditJob(ctx context.Context, i
 	for _, job := range r.createdJobs {
 		if job.ID == id {
 			job.Status, job.ErrorMessage, job.CompletedAt = status, errorMessage, &completedAt
+			r.auditJobs[job.TargetID] = job
 			return nil
 		}
 	}
@@ -395,6 +409,18 @@ func (r *fakeIntelligenceRepo) ListIntelligenceAuditIQScores(ctx context.Context
 }
 
 func (r *fakeIntelligenceRepo) ListActiveIntelligenceAuditJobs(ctx context.Context) ([]IntelligenceAuditJob, error) {
+	return nil, nil
+}
+
+func (r *fakeIntelligenceRepo) HasActiveIntelligenceAuditJob(ctx context.Context, targetID int64, model string) (bool, error) {
+	job := r.auditJobs[targetID]
+	if job == nil || job.Model != model || job.CompletedAt != nil {
+		return false, nil
+	}
+	return job.Status == IntelligenceAuditStatusSubmitting || job.Status == IntelligenceAuditStatusQueued || job.Status == IntelligenceAuditStatusRunning, nil
+}
+
+func (r *fakeIntelligenceRepo) DisableExpiredIntelligenceProbeKeys(ctx context.Context) ([]string, error) {
 	return nil, nil
 }
 
@@ -520,7 +546,11 @@ func (r *fakeIntelligenceAPIKeyRepo) Create(ctx context.Context, key *APIKey) er
 }
 
 func newTestIntelligenceService(repo *fakeIntelligenceRepo) *IntelligenceService {
-	svc := NewIntelligenceService(repo, &fakeIntelligenceUserRepo{}, &fakeIntelligenceAPIKeyRepo{}, &fakeIntelligenceGroupRepo{}, nil, "http://127.0.0.1:1")
+	// 默认提供一个活跃分组（ID 5），使 SubmitAudit/UpdateTarget 的分组预检可通过；
+	// 需要特殊分组的用例会显式覆盖 groupRepo。
+	svc := NewIntelligenceService(repo, &fakeIntelligenceUserRepo{}, &fakeIntelligenceAPIKeyRepo{},
+		&fakeIntelligenceGroupRepo{group: &Group{ID: 5, Name: "Codex", Platform: PlatformOpenAI, Status: StatusActive}},
+		nil, "http://127.0.0.1:1")
 	svc.now = func() time.Time { return time.Date(2026, 12, 26, 4, 0, 0, 0, time.UTC) }
 	return svc
 }
@@ -663,6 +693,9 @@ func TestIntelligenceProbeIdentityAndKey(t *testing.T) {
 	apiKeyRepo := &fakeIntelligenceAPIKeyRepo{}
 	apiKeyRepo.onCreate = func(key *APIKey) {
 		repo.probeKeys[*key.GroupID] = key.Key
+		if key.ExpiresAt != nil {
+			repo.probeKeyExpiries[*key.GroupID] = *key.ExpiresAt
+		}
 	}
 	svc := NewIntelligenceService(repo, userRepo, apiKeyRepo, &fakeIntelligenceGroupRepo{}, nil, "http://127.0.0.1:1")
 
@@ -703,8 +736,10 @@ func TestIntelligenceProbeIdentityAndKey(t *testing.T) {
 func TestIntelligenceSubmitAudit(t *testing.T) {
 	repo := newFakeIntelligenceRepo()
 	repo.probeKeys[5] = "sk-intel-existing"
+	repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 	svc := newTestIntelligenceService(repo)
 	svc.gatewayBaseURLOverride = "https://sub2api.example"
+	svc.groupRepo = &fakeIntelligenceGroupRepo{group: &Group{ID: 5, Name: "Codex", Platform: PlatformOpenAI, Status: StatusActive}}
 	var received map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/api/v1/audits", r.URL.Path)
@@ -739,6 +774,7 @@ func TestIntelligenceSubmitAuditRateLimitAndMissingGateway(t *testing.T) {
 	t.Run("429 returns cooldown and schedules short retry", func(t *testing.T) {
 		repo := newFakeIntelligenceRepo()
 		repo.probeKeys[5] = "sk-intel-existing"
+		repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 		svc := newTestIntelligenceService(repo)
 		svc.gatewayBaseURLOverride = "https://sub2api.example"
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -849,7 +885,9 @@ func TestEnsureProbeUserErrors(t *testing.T) {
 
 func TestIntelligenceRunnerSubmitsAtMostOneAuditPerMinute(t *testing.T) {
 	repo := newFakeIntelligenceRepo()
+	repo.auditJobs = map[int64]*IntelligenceAuditJob{}
 	repo.probeKeys[5] = "sk-intel-existing"
+	repo.probeKeyExpiries[5] = time.Now().Add(24 * time.Hour)
 	target := IntelligenceProbeTarget{
 		ID: 1, GroupID: 5, GroupPlatform: PlatformOpenAI, Model: "gpt-6.3-astra",
 		Enabled: true, AuditEnabled: true, AuditIntervalSeconds: 86400,
@@ -884,7 +922,13 @@ func TestIntelligenceRunnerSubmitsAtMostOneAuditPerMinute(t *testing.T) {
 	require.Equal(t, 1, len(repo.createdJobs))
 	require.Equal(t, 1, submissions)
 
-	// After the global gap, another audit can be submitted.
+	// After the global gap, another audit can be submitted (the first job is
+	// now done, so the in-flight guard no longer blocks).
+	if job := repo.auditJobs[1]; job != nil {
+		done := now
+		job.Status = IntelligenceAuditStatusDone
+		job.CompletedAt = &done
+	}
 	now = now.Add(31 * time.Second)
 	runner.now = func() time.Time { return now }
 	runner.RunOnce(context.Background())
@@ -893,7 +937,7 @@ func TestIntelligenceRunnerSubmitsAtMostOneAuditPerMinute(t *testing.T) {
 }
 
 func TestIntelligenceRunQuestionPromptFallback(t *testing.T) {
-	_, question := intelligenceRound(time.Now())
+	question := generateIntelligenceDetectionQuestions(time.Now().UnixNano(), 1)[0]
 	require.Equal(t, "小明有 3 个盒子", intelligenceRunQuestionPrompt(IntelligenceProbeRun{QuestionPrompt: "小明有 3 个盒子"}))
 	require.NotEmpty(t, intelligenceRunQuestionPrompt(IntelligenceProbeRun{QuestionPrompt: question.Prompt}))
 	require.NotContains(t, intelligenceRunQuestionPrompt(IntelligenceProbeRun{QuestionPrompt: question.Prompt}), "[URL]")

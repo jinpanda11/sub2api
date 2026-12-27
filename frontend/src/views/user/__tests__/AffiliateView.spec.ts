@@ -53,11 +53,16 @@ describe('AffiliateView', () => {
       aff_code: affiliateCode,
       inviter_id: null,
       aff_count: 0,
+      aff_level2_count: 0,
       aff_quota: 0,
+      aff_debt_quota: 0,
       aff_frozen_quota: 0,
       aff_history_quota: 0,
+      aff_clawed_back_quota: 0,
       effective_rebate_rate_percent: 10,
+      effective_rebate_rate_level2_percent: 0,
       invitees: [],
+      level2_invitees: [],
     })
   })
 
@@ -112,5 +117,108 @@ describe('AffiliateView', () => {
       `${window.location.origin}/register?aff=${encodeURIComponent(affiliateCode)}`,
       'affiliate.linkCopied',
     )
+  })
+
+  it('shows level 1 and level 2 invitees with gross, clawed back, and net rebates', async () => {
+    getAffiliateDetail.mockResolvedValue({
+      user_id: 1,
+      aff_code: affiliateCode,
+      inviter_id: null,
+      aff_count: 1,
+      aff_level2_count: 1,
+      aff_quota: 8,
+      aff_debt_quota: 0,
+      aff_frozen_quota: 0,
+      aff_history_quota: 10,
+      aff_clawed_back_quota: 2,
+      effective_rebate_rate_percent: 10,
+      effective_rebate_rate_level2_percent: 5,
+      invitees: [
+        {
+          user_id: 2,
+          email: 'direct@example.com',
+          username: 'direct',
+          created_at: '2026-12-01T08:00:00Z',
+          gross_rebate: 8,
+          clawed_back_rebate: 2,
+          total_rebate: 6,
+        },
+      ],
+      level2_invitees: [
+        {
+          user_id: 3,
+          email: 'indirect@example.com',
+          username: 'indirect',
+          created_at: '2026-12-02T08:00:00Z',
+          gross_rebate: 2,
+          clawed_back_rebate: 0,
+          total_rebate: 2,
+        },
+      ],
+    })
+
+    const wrapper = mount(AffiliateView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<main><slot /></main>' },
+          Icon: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const level1 = wrapper.get('[data-test="affiliate-invitees-level1"]')
+    expect(level1.text()).toContain('direct@example.com')
+    expect(level1.text()).toContain('$8.00')
+    expect(level1.text()).toContain('$2.00')
+    expect(level1.text()).toContain('$6.00')
+
+    const level2 = wrapper.get('[data-test="affiliate-invitees-level2"]')
+    expect(level2.text()).toContain('indirect@example.com')
+    expect(level2.text()).toContain('$2.00')
+
+    expect(wrapper.find('[data-test="affiliate-debt-card"]').exists()).toBe(false)
+    const transferButton = wrapper.findAll('button').find((button) =>
+      button.text().includes('affiliate.transfer.button'),
+    )
+    expect(transferButton?.attributes('disabled')).toBeUndefined()
+  })
+
+  it('shows the debt warning and disables transfer when there is debt to offset', async () => {
+    getAffiliateDetail.mockResolvedValue({
+      user_id: 1,
+      aff_code: affiliateCode,
+      inviter_id: null,
+      aff_count: 0,
+      aff_level2_count: 0,
+      aff_quota: 0,
+      aff_debt_quota: 3.5,
+      aff_frozen_quota: 0,
+      aff_history_quota: 5,
+      aff_clawed_back_quota: 8.5,
+      effective_rebate_rate_percent: 10,
+      effective_rebate_rate_level2_percent: 0,
+      invitees: [],
+      level2_invitees: [],
+    })
+
+    const wrapper = mount(AffiliateView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<main><slot /></main>' },
+          Icon: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="affiliate-debt-card"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="affiliate-debt-card"]').text()).toContain('$3.50')
+    expect(wrapper.find('[data-test="affiliate-debt-hint"]').exists()).toBe(true)
+
+    const transferButton = wrapper.findAll('button').find((button) =>
+      button.text().includes('affiliate.transfer.button'),
+    )
+    expect(transferButton?.attributes('disabled')).toBeDefined()
   })
 })

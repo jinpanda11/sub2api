@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   showError: vi.fn(),
   groupsList: vi.fn(),
   runs: vi.fn(),
+  detections: vi.fn(),
   authState: { isAdmin: true },
 }))
 
@@ -28,6 +29,7 @@ vi.mock('@/api/admin/intelligence', async (importOriginal) => ({
     deleteTarget: mocks.deleteTarget,
     artifact: mocks.artifact,
     runs: mocks.runs,
+    detections: mocks.detections,
   },
 }))
 
@@ -184,6 +186,7 @@ beforeEach(() => {
   mocks.status.mockResolvedValue(statusFixture())
   mocks.runTarget.mockResolvedValue(undefined)
   mocks.authState.isAdmin = true
+  mocks.detections.mockResolvedValue([])
   mocks.runs.mockResolvedValue([
     {
       id: 1,
@@ -340,6 +343,86 @@ describe('IntelligenceStatusView', () => {
     expect(mocks.runs).toHaveBeenCalledWith(1, 'reasoning', 50)
     expect(view.get('.base-dialog').text()).toContain('小明有 3 个盒子')
     expect(view.get('.base-dialog').text()).toContain('17')
+  })
+
+  it('renders resolved friendly hints for known upstream audit rejections', async () => {
+    // Re-mount with a vue-i18n mock that resolves keys against the real zh
+    // messages so we can assert the hint text (not the raw i18n path).
+    vi.resetModules()
+    const zhMod = await import('@/i18n/locales/zh/admin/intelligence')
+    const resolveT = (key: string): string => {
+      const parts = key.split('.')
+      if (parts[0] !== 'admin' || parts[1] !== 'intelligence') return key
+      let node: unknown = zhMod.default.intelligence
+      for (const part of parts.slice(2)) {
+        if (node === null || typeof node !== 'object') return key
+        node = (node as Record<string, unknown>)[part]
+      }
+      return typeof node === 'string' ? node : key
+    }
+    vi.doMock('vue-i18n', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('vue-i18n')>()),
+      useI18n: () => ({ t: resolveT, locale: { value: 'zh' } }),
+    }))
+    const viewModule = await import('../IntelligenceStatusView.vue')
+
+    const fixture = statusFixture()
+    const probes = fixture.items[0].audit?.latest?.probes
+    if (!Array.isArray(probes)) throw new Error('fixture probes missing')
+    probes.length = 0
+    probes.push(
+      {
+        id: 'fingerprint',
+        name: '模型指纹',
+        status: 'error',
+        ms: 18,
+        error: '上游不支持此模型的 API 路径（HTTP 404）；已尝试 2 次\nModel "gpt-6.3-astra" is not available for this group',
+      },
+      {
+        id: 'iq',
+        name: 'IQ',
+        status: 'error',
+        ms: 22,
+        error: 'Model "gpt-6.3-astra" is not supported by any configured account in this group',
+      },
+      { id: 'cache', name: '缓存', status: 'error', ms: 15, error: 'some unrelated upstream failure' }
+    )
+    mocks.status.mockResolvedValue(fixture)
+
+    const view = mount(viewModule.default, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div v-if="show" class="base-dialog"><slot /><slot name="footer" /></div>',
+          },
+          IntelligenceTargetsDialog: {
+            props: ['show', 'targets', 'initialEditId'],
+            template: '<div data-testid="targets-dialog" :data-show="String(show)" />',
+          },
+        },
+      },
+    })
+    await flushPromises()
+
+    const detailButton = view.findAll('button').find((btn) => btn.text().includes('查看详情'))
+    expect(detailButton, 'audit detail button should render with resolved label').toBeTruthy()
+    await detailButton!.trigger('click')
+    await flushPromises()
+
+    const hints = view.findAll('[data-testid="probe-error-hint"]')
+    expect(hints.length).toBe(2)
+    expect(hints[0].text()).toBe(resolveT('admin.intelligence.auditErrorHints.allowlist'))
+    expect(hints[0].text()).not.toContain('admin.intelligence.')
+    expect(hints[1].text()).toBe(resolveT('admin.intelligence.auditErrorHints.modelMapping'))
+    expect(hints[1].text()).not.toContain('admin.intelligence.')
+    // Full multi-line error text stays visible (no truncation cell).
+    const errCells = view.findAll('[data-testid="probe-error-text"]')
+    expect(errCells.length).toBe(3)
+    expect(errCells[0].text()).toContain('is not available for this group')
+    view.unmount()
+    vi.doUnmock('vue-i18n')
   })
 
   it('hides gateway warnings from non-admin users even when the gateway is not configured', async () => {

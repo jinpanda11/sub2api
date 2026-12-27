@@ -36,6 +36,18 @@
         <p class="mt-1.5 text-[11px] text-gray-500 dark:text-gray-400">
           {{ t('admin.intelligence.card.recentPassed', { total: item.probe.total, passed: item.probe.passed }) }}
         </p>
+        <p
+          v-if="item.probe.latest_detection"
+          class="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400"
+          data-testid="intelligence-latest-detection"
+        >
+          {{
+            t('admin.intelligence.card.latestDetection', {
+              correct: item.probe.latest_detection.correct_count,
+              total: item.probe.latest_detection.question_count
+            })
+          }}
+        </p>
         <p class="mt-0.5 text-[11px] text-gray-400 dark:text-gray-500">
           {{ t('admin.intelligence.card.dayRate', { rate: formatPercent(item.probe.day_rate, true) }) }}
         </p>

@@ -12,19 +12,37 @@
           <div class="card p-5">
             <p class="flex items-center gap-1.5 text-sm text-gray-500 dark:text-dark-400">
               <Icon name="dollar" size="sm" class="text-primary-500" />
-              {{ t('affiliate.stats.rebateRate') }}
+              {{ t('affiliate.stats.rebateRateLevel1') }}
             </p>
             <p class="mt-2 text-2xl font-semibold text-primary-600 dark:text-primary-400">
               {{ formattedRebateRate }}<span class="ml-0.5 text-base font-medium">%</span>
             </p>
             <p class="mt-1 text-xs text-gray-400 dark:text-dark-500">
-              {{ t('affiliate.stats.rebateRateHint') }}
+              {{ t('affiliate.stats.rebateRateLevel1Hint') }}
             </p>
           </div>
           <div class="card p-5">
-            <p class="text-sm text-gray-500 dark:text-dark-400">{{ t('affiliate.stats.invitedUsers') }}</p>
+            <p class="flex items-center gap-1.5 text-sm text-gray-500 dark:text-dark-400">
+              <Icon name="dollar" size="sm" class="text-primary-500" />
+              {{ t('affiliate.stats.rebateRateLevel2') }}
+            </p>
+            <p class="mt-2 text-2xl font-semibold text-primary-600 dark:text-primary-400">
+              {{ formattedLevel2RebateRate }}<span class="ml-0.5 text-base font-medium">%</span>
+            </p>
+            <p class="mt-1 text-xs text-gray-400 dark:text-dark-500">
+              {{ t('affiliate.stats.rebateRateLevel2Hint') }}
+            </p>
+          </div>
+          <div class="card p-5">
+            <p class="text-sm text-gray-500 dark:text-dark-400">{{ t('affiliate.stats.invitedUsersLevel1') }}</p>
             <p class="mt-2 text-2xl font-semibold text-gray-900 dark:text-white">
               {{ formatCount(detail.aff_count) }}
+            </p>
+          </div>
+          <div class="card p-5">
+            <p class="text-sm text-gray-500 dark:text-dark-400">{{ t('affiliate.stats.invitedUsersLevel2') }}</p>
+            <p class="mt-2 text-2xl font-semibold text-gray-900 dark:text-white">
+              {{ formatCount(level2InviteeCount) }}
             </p>
           </div>
           <div class="card p-5">
@@ -34,12 +52,43 @@
             </p>
           </div>
           <div class="card p-5">
+            <p class="text-sm text-gray-500 dark:text-dark-400">{{ t('affiliate.stats.frozenQuota') }}</p>
+            <p class="mt-2 text-2xl font-semibold text-amber-600 dark:text-amber-400">
+              {{ formatCurrency(detail.aff_frozen_quota) }}
+            </p>
+            <p class="mt-1 text-xs text-gray-400 dark:text-dark-500">
+              {{ t('affiliate.stats.frozenQuotaHint') }}
+            </p>
+          </div>
+          <div class="card p-5">
             <p class="text-sm text-gray-500 dark:text-dark-400">{{ t('affiliate.stats.totalQuota') }}</p>
             <p class="mt-2 text-2xl font-semibold text-gray-900 dark:text-white">
               {{ formatCurrency(detail.aff_history_quota) }}
             </p>
-            <p v-if="detail.aff_frozen_quota > 0" class="mt-1 text-xs text-amber-600 dark:text-amber-400">
-              {{ t('affiliate.stats.frozenQuota') }}: {{ formatCurrency(detail.aff_frozen_quota) }}
+          </div>
+          <div class="card p-5">
+            <p class="text-sm text-gray-500 dark:text-dark-400">{{ t('affiliate.stats.clawedBackQuota') }}</p>
+            <p class="mt-2 text-2xl font-semibold text-red-600 dark:text-red-400">
+              {{ formatCurrency(detail.aff_clawed_back_quota) }}
+            </p>
+          </div>
+          <div class="card p-5">
+            <p class="text-sm text-gray-500 dark:text-dark-400">{{ t('affiliate.stats.netQuota') }}</p>
+            <p class="mt-2 text-2xl font-semibold text-emerald-600 dark:text-emerald-400">
+              {{ formatCurrency(netRebateQuota) }}
+            </p>
+          </div>
+          <div
+            v-if="debtQuota > 0"
+            class="card border border-amber-300 bg-amber-50 p-5 dark:border-amber-700/50 dark:bg-amber-900/20"
+            data-test="affiliate-debt-card"
+          >
+            <p class="text-sm font-medium text-amber-700 dark:text-amber-300">{{ t('affiliate.stats.debtQuota') }}</p>
+            <p class="mt-2 text-2xl font-semibold text-amber-600 dark:text-amber-400">
+              {{ formatCurrency(debtQuota) }}
+            </p>
+            <p class="mt-1 text-xs text-amber-600/80 dark:text-amber-300/80">
+              {{ t('affiliate.stats.debtQuotaHint') }}
             </p>
           </div>
         </div>
@@ -75,10 +124,7 @@
           <div class="mt-5 rounded-xl border border-primary-200 bg-primary-50 p-4 dark:border-primary-900/40 dark:bg-primary-900/20">
             <p class="text-sm font-medium text-primary-800 dark:text-primary-200">{{ t('affiliate.tips.title') }}</p>
             <ul class="mt-2 space-y-1 text-sm text-primary-700 dark:text-primary-300">
-              <li>1. {{ t('affiliate.tips.line1') }}</li>
-              <li>2. {{ t('affiliate.tips.line2', { rate: `${formattedRebateRate}%` }) }}</li>
-              <li>3. {{ t('affiliate.tips.line3') }}</li>
-              <li v-if="detail.aff_frozen_quota > 0">4. {{ t('affiliate.tips.line4') }}</li>
+              <li v-for="(tip, index) in tips" :key="index">{{ index + 1 }}. {{ tip }}</li>
             </ul>
           </div>
         </div>
@@ -91,7 +137,7 @@
             </div>
             <button
               class="btn btn-primary"
-              :disabled="transferring || detail.aff_quota <= 0"
+              :disabled="transferring || detail.aff_quota <= 0 || debtQuota > 0"
               @click="transferQuota"
             >
               <Icon v-if="transferring" name="refresh" size="sm" class="animate-spin" />
@@ -99,39 +145,66 @@
               <span>{{ transferring ? t('affiliate.transfer.transferring') : t('affiliate.transfer.button') }}</span>
             </button>
           </div>
-          <p v-if="detail.aff_quota <= 0" class="mt-3 text-sm text-amber-600 dark:text-amber-400">
+          <p
+            v-if="debtQuota > 0"
+            class="mt-3 text-sm text-amber-600 dark:text-amber-400"
+            data-test="affiliate-debt-hint"
+          >
+            {{ t('affiliate.transfer.debtHint', { amount: formatCurrency(debtQuota) }) }}
+          </p>
+          <p v-else-if="detail.aff_quota <= 0" class="mt-3 text-sm text-amber-600 dark:text-amber-400">
             {{ t('affiliate.transfer.empty') }}
           </p>
         </div>
 
         <div class="card p-6">
           <h3 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('affiliate.invitees.title') }}</h3>
-          <div v-if="detail.invitees.length === 0" class="mt-4 rounded-xl border border-dashed border-gray-300 p-6 text-center text-sm text-gray-500 dark:border-dark-700 dark:text-dark-400">
-            {{ t('affiliate.invitees.empty') }}
-          </div>
-          <div v-else class="mt-4 overflow-x-auto">
-            <table class="w-full min-w-[560px] text-left text-sm">
-              <thead>
-                <tr class="border-b border-gray-200 text-gray-500 dark:border-dark-700 dark:text-dark-400">
-                  <th class="px-3 py-2 font-medium">{{ t('affiliate.invitees.columns.email') }}</th>
-                  <th class="px-3 py-2 font-medium">{{ t('affiliate.invitees.columns.username') }}</th>
-                  <th class="px-3 py-2 font-medium text-right">{{ t('affiliate.invitees.columns.rebate') }}</th>
-                  <th class="px-3 py-2 font-medium">{{ t('affiliate.invitees.columns.joinedAt') }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="item in detail.invitees"
-                  :key="item.user_id"
-                  class="border-b border-gray-100 last:border-b-0 dark:border-dark-800"
-                >
-                  <td class="px-3 py-3 text-gray-900 dark:text-white">{{ item.email || '-' }}</td>
-                  <td class="px-3 py-3 text-gray-700 dark:text-gray-300">{{ item.username || '-' }}</td>
-                  <td class="px-3 py-3 text-right font-medium text-emerald-600 dark:text-emerald-400">{{ formatCurrency(item.total_rebate) }}</td>
-                  <td class="px-3 py-3 text-gray-700 dark:text-gray-300">{{ formatDateTime(item.created_at) || '-' }}</td>
-                </tr>
-              </tbody>
-            </table>
+          <div
+            v-for="group in inviteeGroups"
+            :key="group.key"
+            class="mt-5 first:mt-4"
+            :data-test="`affiliate-invitees-${group.key}`"
+          >
+            <div class="flex items-center gap-2">
+              <h4 class="text-sm font-semibold text-gray-900 dark:text-white">{{ group.title }}</h4>
+              <span class="text-xs text-gray-400 dark:text-dark-500">({{ formatCount(group.items.length) }})</span>
+            </div>
+            <div v-if="group.items.length === 0" class="mt-3 rounded-xl border border-dashed border-gray-300 p-6 text-center text-sm text-gray-500 dark:border-dark-700 dark:text-dark-400">
+              {{ t('affiliate.invitees.empty') }}
+            </div>
+            <div v-else class="mt-3 overflow-x-auto">
+              <table class="w-full min-w-[760px] text-left text-sm">
+                <thead>
+                  <tr class="border-b border-gray-200 text-gray-500 dark:border-dark-700 dark:text-dark-400">
+                    <th class="px-3 py-2 font-medium">{{ t('affiliate.invitees.columns.email') }}</th>
+                    <th class="px-3 py-2 font-medium">{{ t('affiliate.invitees.columns.username') }}</th>
+                    <th class="px-3 py-2 font-medium text-right">{{ t('affiliate.invitees.columns.grossRebate') }}</th>
+                    <th class="px-3 py-2 font-medium text-right">{{ t('affiliate.invitees.columns.clawedBack') }}</th>
+                    <th class="px-3 py-2 font-medium text-right">{{ t('affiliate.invitees.columns.netRebate') }}</th>
+                    <th class="px-3 py-2 font-medium">{{ t('affiliate.invitees.columns.joinedAt') }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="item in group.items"
+                    :key="item.user_id"
+                    class="border-b border-gray-100 last:border-b-0 dark:border-dark-800"
+                  >
+                    <td class="px-3 py-3 text-gray-900 dark:text-white">{{ item.email || '-' }}</td>
+                    <td class="px-3 py-3 text-gray-700 dark:text-gray-300">{{ item.username || '-' }}</td>
+                    <td class="px-3 py-3 text-right text-gray-900 dark:text-white">{{ formatCurrency(item.gross_rebate) }}</td>
+                    <td
+                      class="px-3 py-3 text-right"
+                      :class="item.clawed_back_rebate > 0 ? 'text-red-600 dark:text-red-400' : 'text-gray-500 dark:text-dark-400'"
+                    >
+                      {{ formatCurrency(item.clawed_back_rebate) }}
+                    </td>
+                    <td class="px-3 py-3 text-right font-medium text-emerald-600 dark:text-emerald-400">{{ formatCurrency(item.total_rebate) }}</td>
+                    <td class="px-3 py-3 text-gray-700 dark:text-gray-300">{{ formatDateTime(item.created_at) || '-' }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </template>
@@ -145,7 +218,7 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import userAPI from '@/api/user'
-import type { UserAffiliateDetail } from '@/types'
+import type { AffiliateInvitee, UserAffiliateDetail } from '@/types'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useClipboard } from '@/composables/useClipboard'
@@ -169,10 +242,64 @@ const inviteLink = computed(() => {
 
 // Rebate rate is a percentage in the range [0, 100]; backend already clamps it.
 // We trim trailing zeros (e.g. 20.00 → "20", 12.50 → "12.5") for a cleaner UI.
-const formattedRebateRate = computed(() => {
-  const v = detail.value?.effective_rebate_rate_percent ?? 0
-  const rounded = Math.round(v * 100) / 100
+function formatRate(value: number | null | undefined): string {
+  const rounded = Math.round(Number(value ?? 0) * 100) / 100
   return Number.isInteger(rounded) ? String(rounded) : rounded.toString()
+}
+
+const formattedRebateRate = computed(() => formatRate(detail.value?.effective_rebate_rate_percent))
+
+const formattedLevel2RebateRate = computed(() =>
+  formatRate(detail.value?.effective_rebate_rate_level2_percent),
+)
+
+const level2RebateRate = computed(() => Number(detail.value?.effective_rebate_rate_level2_percent ?? 0))
+
+const debtQuota = computed(() => Math.max(0, Number(detail.value?.aff_debt_quota ?? 0)))
+
+const netRebateQuota = computed(() => {
+  if (!detail.value) return 0
+  return Number(detail.value.aff_history_quota ?? 0) - Number(detail.value.aff_clawed_back_quota ?? 0)
+})
+
+const level2InviteeCount = computed(
+  () => Number(detail.value?.aff_level2_count ?? detail.value?.level2_invitees?.length ?? 0),
+)
+
+const inviteeGroups = computed<Array<{ key: string; title: string; items: AffiliateInvitee[] }>>(() => {
+  if (!detail.value) return []
+  return [
+    {
+      key: 'level1',
+      title: t('affiliate.invitees.level1Title'),
+      items: detail.value.invitees ?? [],
+    },
+    {
+      key: 'level2',
+      title: t('affiliate.invitees.level2Title'),
+      items: detail.value.level2_invitees ?? [],
+    },
+  ]
+})
+
+const tips = computed<string[]>(() => {
+  if (!detail.value) return []
+  const lines = [
+    t('affiliate.tips.line1'),
+    t('affiliate.tips.line2', { rate: `${formattedRebateRate.value}%` }),
+  ]
+  if (level2RebateRate.value > 0) {
+    lines.push(t('affiliate.tips.line3', { rate: `${formattedLevel2RebateRate.value}%` }))
+  }
+  lines.push(t('affiliate.tips.line4'))
+  if (detail.value.aff_frozen_quota > 0) {
+    lines.push(t('affiliate.tips.line5'))
+  }
+  lines.push(t('affiliate.tips.line6'))
+  if (debtQuota.value > 0) {
+    lines.push(t('affiliate.tips.line7', { amount: formatCurrency(debtQuota.value) }))
+  }
+  return lines
 })
 
 function formatCount(value: number): string {
@@ -205,7 +332,7 @@ async function copyInviteLink(): Promise<void> {
 }
 
 async function transferQuota(): Promise<void> {
-  if (!detail.value || detail.value.aff_quota <= 0 || transferring.value) return
+  if (!detail.value || detail.value.aff_quota <= 0 || debtQuota.value > 0 || transferring.value) return
   transferring.value = true
   try {
     const resp = await userAPI.transferAffiliateQuota()

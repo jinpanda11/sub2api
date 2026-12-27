@@ -67,6 +67,20 @@ function fixture(): IntelligenceStatusItem {
       cache_requests_24h: 20,
       latest_question: '小明有 3 个盒子，还剩多少个球？',
       runs: [errorRun, slowRun, fastRun],
+      latest_detection: {
+        id: 12,
+        target_id: 1,
+        group_id: 5,
+        kind: 'reasoning',
+        seed: 7,
+        question_count: 50,
+        correct_count: 42,
+        wrong_count: 6,
+        error_count: 2,
+        duration_ms: 96000,
+        created_at: '2026-12-26T05:10:00Z',
+        completed_at: '2026-12-26T05:11:36Z',
+      },
     },
     animation: null,
     animation_run: null,
@@ -140,6 +154,8 @@ describe('IntelligenceStatusCard', () => {
     expect(view.text()).toContain('Codex - 0.08')
     expect(view.text()).toContain('gpt-6.3-astra')
     expect(view.get('[data-testid="intelligence-recent-rate"]').text()).toBe('66.7%')
+    const latest = view.get('[data-testid="intelligence-latest-detection"]')
+    expect(latest.text()).toContain('admin.intelligence.card.latestDetection')
     expect(view.get('[data-testid="intelligence-score"]').text()).toBe('72.4')
     expect(view.text()).toContain('admin.intelligence.states.observing')
     expect(view.text()).toContain('admin.intelligence.card.recentPassed:{"total":3,"passed":2}')
@@ -424,7 +440,7 @@ describe('AnimationPreview', () => {
       created_at: '2026-12-26T05:10:00Z',
     }
     mocks.artifact
-      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=1.expired' })
+      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=7.1.expired' })
       .mockRejectedValueOnce(new Error('network'))
     const meta = {
       id: 8,
@@ -467,8 +483,8 @@ describe('AnimationPreview', () => {
       created_at: '2026-12-26T05:10:00Z',
     }
     mocks.artifact
-      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=1.first' })
-      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=2.second' })
+      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=7.1.first' })
+      .mockResolvedValueOnce({ ...base, render_url: '/api/v1/intelligence/artifacts/8/render?token=7.2.second' })
     const meta = {
       id: 8,
       run_id: 9,
@@ -515,7 +531,7 @@ describe('AnimationPreview', () => {
         created_at: '2026-12-26T05:10:00Z',
       }
       mocks.artifact
-        .mockResolvedValueOnce({ ...base, render_url: `/api/v1/intelligence/artifacts/8/render?token=${nowSec + 1800}.first` })
+        .mockResolvedValueOnce({ ...base, render_url: `/api/v1/intelligence/artifacts/8/render?token=7.${nowSec + 1800}.first` })
         .mockResolvedValueOnce({ ...base, render_url: `/api/v1/intelligence/artifacts/8/render?token=${nowSec + 1800}.second` })
       const meta = {
         id: 8,

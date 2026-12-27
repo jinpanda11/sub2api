@@ -724,9 +724,13 @@ func ProvideIntelligenceRunnerService(
 	svc *IntelligenceService,
 	lockCache LeaderLockCache,
 	db *sql.DB,
+	paymentService *PaymentService,
 ) *IntelligenceRunnerService {
 	r := NewIntelligenceRunnerService(svc)
 	r.SetLeaderLock(lockCache, db)
+	if paymentService != nil {
+		r.SetAffiliateClawbackReplayer(paymentService)
+	}
 	r.Start()
 	return r
 }

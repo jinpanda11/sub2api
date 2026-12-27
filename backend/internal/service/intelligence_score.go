@@ -24,7 +24,21 @@ type IntelligenceProbeSummary struct {
 	CacheRequests24h int64                    `json:"cache_requests_24h"`
 	LatestQuestion   string                   `json:"latest_question"`
 	Runs             []IntelligenceProbePoint `json:"runs"`
+	// LatestDetection is the most recent reasoning detection for the target
+	// (answered X/QuestionCount); nil when none recorded yet.
+	LatestDetection *IntelligenceDetection `json:"latest_detection,omitempty"`
 }
+
+const (
+	// IntelligenceRecentDetections 是状态机回看的检测轮数（每轮 50 题）。
+	IntelligenceRecentDetections = 5
+	// IntelligenceMinObserveDetections 少于该检测轮数时状态为观察中。
+	IntelligenceMinObserveDetections = 2
+	// IntelligenceConsecutiveFailureDetections 连续多少轮"错误题占多数"判请求异常。
+	IntelligenceConsecutiveFailureDetections = 2
+	// intelligenceDetectionErrorRatio 单轮错误题占比达到该值视为"错误轮"。
+	intelligenceDetectionErrorRatio = 0.5
+)
 
 const (
 	intelligenceScoreBaseWeight     = 40.0
@@ -130,20 +144,9 @@ func summarizeIntelligenceProbes(runs []IntelligenceProbeRun, dayStats Intellige
 		summary.CacheRequests24h = cache.Requests
 	}
 
-	ttftScore := clampFloat((intelligenceTTFTWorstMs-summary.AvgFirstTokenMs)/(intelligenceTTFTWorstMs-intelligenceTTFTBestMs), 0, 1) * intelligenceScoreTTFTWeight
-	durationScore := clampFloat((intelligenceDurationWorstMs-summary.P95DurationMs)/(intelligenceDurationWorstMs-intelligenceDurationBestMs), 0, 1) * intelligenceScoreDurationWeight
-	slowestScore := clampFloat((intelligenceSlowWorstMs-summary.SlowestAvgMs)/(intelligenceSlowWorstMs-intelligenceSlowBestMs), 0, 1) * intelligenceScoreSlowestWeight
-	speedBase := intelligenceScoreBaseWeight + ttftScore + durationScore + slowestScore // max 85
-	var preScore float64
-	if summary.CacheRate24h != nil {
-		preScore = speedBase + *summary.CacheRate24h*intelligenceScoreCacheWeight
-	} else {
-		// Cache rate is omitted when there were no real requests in 24h;
-		// normalize the remaining 85 points back to 100.
-		preScore = speedBase * 100 / (intelligenceScoreBaseWeight + intelligenceScoreTTFTWeight + intelligenceScoreDurationWeight + intelligenceScoreSlowestWeight)
-	}
-	score := roundOneDecimal(clampFloat(preScore, 0, 100) * summary.EffectiveRate)
+	score := computeIntelligenceScore(&summary)
 	summary.Score = &score
+
 
 	// Charts render oldest -> newest.
 	chartRuns := make([]IntelligenceProbePoint, len(ordered))
@@ -161,6 +164,96 @@ func summarizeIntelligenceProbes(runs []IntelligenceProbeRun, dayStats Intellige
 	}
 	summary.Runs = chartRuns
 	return summary
+}
+
+// computeIntelligenceScore folds speed metrics, cache rate and the effective
+// rate into the 0-100 composite service score.
+func computeIntelligenceScore(summary *IntelligenceProbeSummary) float64 {
+	ttftScore := clampFloat((intelligenceTTFTWorstMs-summary.AvgFirstTokenMs)/(intelligenceTTFTWorstMs-intelligenceTTFTBestMs), 0, 1) * intelligenceScoreTTFTWeight
+	durationScore := clampFloat((intelligenceDurationWorstMs-summary.P95DurationMs)/(intelligenceDurationWorstMs-intelligenceDurationBestMs), 0, 1) * intelligenceScoreDurationWeight
+	slowestScore := clampFloat((intelligenceSlowWorstMs-summary.SlowestAvgMs)/(intelligenceSlowWorstMs-intelligenceSlowBestMs), 0, 1) * intelligenceScoreSlowestWeight
+	speedBase := intelligenceScoreBaseWeight + ttftScore + durationScore + slowestScore // max 85
+	var preScore float64
+	if summary.CacheRate24h != nil {
+		preScore = speedBase + *summary.CacheRate24h*intelligenceScoreCacheWeight
+	} else {
+		// Cache rate is omitted when there were no real requests in 24h;
+		// normalize the remaining 85 points back to 100.
+		preScore = speedBase * 100 / (intelligenceScoreBaseWeight + intelligenceScoreTTFTWeight + intelligenceScoreDurationWeight + intelligenceScoreSlowestWeight)
+	}
+	return roundOneDecimal(clampFloat(preScore, 0, 100) * summary.EffectiveRate)
+}
+
+// applyDetectionSummary recomputes the pass-rate observations, state and score
+// from detection rounds (each round = one batch of questions answered X/N).
+// It is applied on top of summarizeIntelligenceProbes when at least one
+// detection exists; run-only history keeps the legacy run-level numbers.
+//
+// State machine under the detection granularity:
+//   - request_error: the trailing consecutive detections whose error-question
+//     ratio reaches intelligenceDetectionErrorRatio number at least
+//     IntelligenceConsecutiveFailureDetections rounds;
+//   - observing: fewer than IntelligenceMinObserveDetections detections;
+//   - stable / fluctuating / risky: pooled EffectiveRate thresholds unchanged.
+func applyDetectionSummary(summary *IntelligenceProbeSummary, detections []IntelligenceDetection) {
+	if summary == nil || len(detections) == 0 {
+		return
+	}
+	total, correct := 0, 0
+	var latest *IntelligenceDetection
+	for _, d := range detections {
+		// 防御性跳过在途检测：状态与列表只认已完成的轮次。
+		if d.CompletedAt == nil {
+			continue
+		}
+		if d.QuestionCount <= 0 {
+			continue
+		}
+		total += d.QuestionCount
+		correct += d.CorrectCount
+		if latest == nil {
+			copied := d
+			latest = &copied
+		}
+	}
+	if total <= 0 {
+		return
+	}
+	summary.LatestDetection = latest
+	summary.Total = total
+	summary.Passed = correct
+	rate := float64(correct) / float64(total)
+	summary.RecentRate = rate
+	if summary.DayTotal <= 0 {
+		summary.DayRate = rate
+	}
+	summary.EffectiveRate = math.Min(rate, summary.DayRate)
+
+	consecutiveBad := 0
+	for _, d := range detections {
+		if d.CompletedAt == nil {
+			continue
+		}
+		if d.QuestionCount > 0 && float64(d.ErrorCount)/float64(d.QuestionCount) >= intelligenceDetectionErrorRatio {
+			consecutiveBad++
+			continue
+		}
+		break
+	}
+	switch {
+	case consecutiveBad >= IntelligenceConsecutiveFailureDetections:
+		summary.State = IntelligenceStateRequestError
+	case len(detections) < IntelligenceMinObserveDetections:
+		summary.State = IntelligenceStateObserving
+	case summary.EffectiveRate >= IntelligenceStableRate:
+		summary.State = IntelligenceStateStable
+	case summary.EffectiveRate >= IntelligenceFluctuatingRate:
+		summary.State = IntelligenceStateFluctuating
+	default:
+		summary.State = IntelligenceStateRisky
+	}
+	score := computeIntelligenceScore(summary)
+	summary.Score = &score
 }
 
 func percentileFloat(values []float64, p float64) float64 {

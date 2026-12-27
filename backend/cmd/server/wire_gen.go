@@ -272,6 +272,8 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	scheduledTestHandler := admin.NewScheduledTestHandler(scheduledTestService)
 	intelligenceRepository := repository.NewIntelligenceRepository(db)
 	intelligenceService := service.ProvideIntelligenceService(intelligenceRepository, userRepository, apiKeyRepository, groupRepository, userSubscriptionRepository, apiKeyService, settingService, configConfig)
+	// 手工注入（wire 不管理该跨服务依赖）：智力检测目标/审计预检复用网关的模型可用性诊断。
+	intelligenceService.SetModelAvailabilityDiagnoser(gatewayService)
 	intelligenceHandler := admin.NewIntelligenceHandler(intelligenceService, configConfig)
 	channelHandler := admin.NewChannelHandler(channelService, billingService, pricingService)
 	channelMonitorHandler := admin.NewChannelMonitorHandler(channelMonitorService)
@@ -362,7 +364,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	subscriptionExpiryService := service.ProvideSubscriptionExpiryService(userSubscriptionRepository, settingRepository, notificationEmailService, leaderLockCache, db)
 	batchImageWorkerRuntime := service.ProvideBatchImageWorkerRuntime(batchImageRepository, accountRepository, batchImageQueue, usageBillingRepository, usageLogRepository, batchImageModelPricingResolver, apiKeyAuthCacheInvalidator, configConfig)
 	scheduledTestRunnerService := service.ProvideScheduledTestRunnerService(scheduledTestPlanRepository, scheduledTestService, accountTestService, rateLimitService, leaderLockCache, db, configConfig)
-	intelligenceRunnerService := service.ProvideIntelligenceRunnerService(intelligenceService, leaderLockCache, db)
+	intelligenceRunnerService := service.ProvideIntelligenceRunnerService(intelligenceService, leaderLockCache, db, paymentService)
 	paymentOrderExpiryService := service.ProvidePaymentOrderExpiryService(paymentService, leaderLockCache, db)
 	channelMonitorQuotaFetcher := service.NewChannelMonitorQuotaFetcher(accountUsageService, cnProviderQuotaService, cnProviderBalanceService, accountRepository, configConfig)
 	channelMonitorRunner := service.ProvideChannelMonitorRunner(channelMonitorService, settingService, channelMonitorQuotaFetcher, leaderLockCache)

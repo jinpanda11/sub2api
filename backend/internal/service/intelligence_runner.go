@@ -13,8 +13,17 @@ import (
 
 const (
 	intelligenceRunnerLockKey      = "intelligence:runner"
-	intelligenceRunnerLockTTL      = 15 * time.Minute
-	intelligenceRunnerCycleTimeout = 12 * time.Minute
+	// 一次推理检测 = 50 题 × 每题最长 intelligenceProbeReasoningTimeout(120s)，
+	// 检测内并发 8；同时进行的检测数受 intelligenceMaxConcurrentDetections(2) 限制
+	// （runDueProbes 的非阻塞 try-acquire 保证同进程最多 2 个在跑；多实例部署由
+	// leader 锁保证单实例调度），全局请求槽 intelligenceMaxConcurrentProbeRequests(16)。
+	// 最坏耗时 = 2 个在跑检测 × 50 题 = 100 题 ÷ 16 槽 ≈ ceil(100/16)=7 波 × 120s
+	// ≈ 14 分钟 < 20 分钟周期；本轮没拿到槽位的到期目标不建检测行、不推进
+	// next_probe_at，由后续 tick 的 ListDue 自然再取，不丢也不会被截断成假故障。
+	// 周期与 leader 锁必须容纳单轮最坏耗时，否则在途检测会被 ctx 取消；动画/审计
+	// 轮询与检测同轮并发执行且不依赖检测完成，不会被饿死。
+	intelligenceRunnerLockTTL      = 25 * time.Minute
+	intelligenceRunnerCycleTimeout = 20 * time.Minute
 	intelligenceRunnerTickInterval = 20 * time.Second
 	intelligenceRunnerWorkers      = 8
 	intelligenceRunnerProbeBatch   = 8
@@ -32,6 +41,10 @@ type IntelligenceRunnerService struct {
 	lockCache  LeaderLockCache
 	db         *sql.DB
 	instanceID string
+
+	// affiliateClawbackReplayer 可选：由 wire 注入，用于定期重放退款后失败的返利追回。
+	// 通过接口解耦，避免 intelligence 包直接依赖 PaymentService。
+	affiliateClawbackReplayer affiliateClawbackReplayer
 
 	startOnce  sync.Once
 	stopOnce   sync.Once
@@ -142,6 +155,8 @@ func (r *IntelligenceRunnerService) RunOnce(ctx context.Context) {
 	}
 	r.pollActiveAudits(ctx)
 	r.submitDueAudit(ctx)
+	r.replayFailedAffiliateClawbacks(ctx)
+	r.disableExpiredProbeKeys(ctx)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -154,6 +169,32 @@ func (r *IntelligenceRunnerService) RunOnce(ctx context.Context) {
 	}()
 	wg.Wait()
 	r.maybePrune(ctx)
+}
+
+// affiliateClawbackReplayer replays refund-affiliate clawbacks that failed at
+// refund time. Implemented by *PaymentService (ReplayRefundAffiliateClawback).
+type affiliateClawbackReplayer interface {
+	ReplayFailedRefundAffiliateClawbacks(ctx context.Context, limit int) (int, error)
+	ReplayAdminAffiliateCompensations(ctx context.Context, limit int) (int, error)
+}
+
+// SetAffiliateClawbackReplayer injects the optional refund-clawback replayer.
+func (r *IntelligenceRunnerService) SetAffiliateClawbackReplayer(replayer affiliateClawbackReplayer) {
+	if r != nil {
+		r.affiliateClawbackReplayer = replayer
+	}
+}
+
+func (r *IntelligenceRunnerService) replayFailedAffiliateClawbacks(ctx context.Context) {
+	if r == nil || r.affiliateClawbackReplayer == nil {
+		return
+	}
+	if _, err := r.affiliateClawbackReplayer.ReplayFailedRefundAffiliateClawbacks(ctx, 50); err != nil {
+		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] replay failed affiliate clawbacks error: %v", err)
+	}
+	if _, err := r.affiliateClawbackReplayer.ReplayAdminAffiliateCompensations(ctx, 50); err != nil {
+		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] replay admin affiliate compensations error: %v", err)
+	}
 }
 
 func (r *IntelligenceRunnerService) pollActiveAudits(ctx context.Context) {
@@ -192,7 +233,21 @@ func (r *IntelligenceRunnerService) submitDueAudit(ctx context.Context) {
 	if len(targets) == 0 {
 		return
 	}
-	target := targets[0]
+	// 在途检查：同一 target + model 已有 submitting/queued/running 任务时不重复提交，
+	// 避免慢提交跨调度周期时产生两个在途 job。
+	var target IntelligenceProbeTarget
+	for _, candidate := range targets {
+		if active, activeErr := r.svc.repo.HasActiveIntelligenceAuditJob(ctx, candidate.ID, candidate.Model); activeErr != nil {
+			logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] check active audit job target=%d error: %v", candidate.ID, activeErr)
+		} else if active {
+			continue
+		}
+		target = candidate
+		break
+	}
+	if target.ID == 0 {
+		return
+	}
 
 	r.mu.Lock()
 	// Re-check after listing; the gate is global across all targets because
@@ -252,6 +307,38 @@ func (r *IntelligenceRunnerService) maybePrune(ctx context.Context) {
 	defer cancel()
 	if err := r.svc.repo.PruneIntelligenceData(pruneCtx, now.Add(-intelligenceRetention)); err != nil && !errors.Is(err, context.Canceled) {
 		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] prune error: %v", err)
+	}
+}
+
+// disableExpiredProbeKeys runs on every cycle (not gated by the 24h prune
+// interval): expired probe keys are marked disabled and their auth cache
+// entries invalidated so gateway auth stops rejecting them via stale cache
+// entries. New keys are created lazily by EnsureProbeAPIKey.
+func (r *IntelligenceRunnerService) disableExpiredProbeKeys(ctx context.Context) {
+	if r == nil || r.svc == nil || r.svc.repo == nil {
+		return
+	}
+	keys, err := r.svc.repo.DisableExpiredIntelligenceProbeKeys(ctx)
+	if err != nil {
+		logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] disable expired probe keys error: %v", err)
+		return
+	}
+	if len(keys) == 0 {
+		return
+	}
+	r.svc.invalidateProbeKeyAuthCache(ctx, keys)
+	logger.LegacyPrintf("service.intelligence_runner", "[IntelligenceRunner] disabled %d expired probe keys", len(keys))
+}
+
+// invalidateProbeKeyAuthCache drops cached auth entries for disabled probe keys.
+func (s *IntelligenceService) invalidateProbeKeyAuthCache(ctx context.Context, keys []string) {
+	if s == nil || s.apiKeyCacheInvalidator == nil || len(keys) == 0 {
+		return
+	}
+	invalidateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	for _, key := range keys {
+		s.apiKeyCacheInvalidator.InvalidateAuthCacheByKey(invalidateCtx, key)
 	}
 }
 

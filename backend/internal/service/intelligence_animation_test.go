@@ -76,9 +76,11 @@ func TestSanitizeIntelligenceAnimationHTMLKeepsLeadingStyle(t *testing.T) {
 }
 
 func TestIntelligenceAnimationPromptRequiresRealMotion(t *testing.T) {
-	require.Contains(t, intelligenceAnimationPrompt, "不能输出静止")
-	require.Contains(t, intelligenceAnimationPrompt, "animateTransform")
-	require.Contains(t, intelligenceAnimationPrompt, "@keyframes")
+	require.Contains(t, intelligenceAnimationPrompt, "鹈鹕")
+	require.Contains(t, intelligenceAnimationPrompt, "骑自行车")
+	require.Contains(t, intelligenceAnimationPrompt, "SVG")
+	require.Contains(t, intelligenceAnimationPrompt, "会动")
+	require.Equal(t, "生成一个骑自行车的鹈鹕的 SVG，会动的的，你不需要任何测试，画出来就行", intelligenceAnimationPrompt)
 }
 
 func TestSanitizeIntelligenceAnimationHTMLRejectsFalsePositives(t *testing.T) {

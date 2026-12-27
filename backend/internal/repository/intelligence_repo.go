@@ -26,7 +26,7 @@ const intelligenceTargetSelect = `
 		t.audit_enabled, t.audit_interval_seconds, t.audit_sections, t.audit_protocol,
 		t.audit_timeout_seconds, t.baseline_iq_score,
 		t.last_probe_at, t.next_probe_at, t.last_animation_at, t.next_animation_at,
-		t.last_audit_at, t.next_audit_at, t.created_at, t.updated_at
+		t.last_audit_at, t.next_audit_at, t.animation_retry_pending, t.created_at, t.updated_at
 	FROM intelligence_probe_targets t
 	LEFT JOIN groups g ON g.id = t.group_id`
 
@@ -45,7 +45,7 @@ func scanIntelligenceTarget(row intelligenceTargetScanner) (*service.Intelligenc
 		&target.AuditEnabled, &target.AuditIntervalSeconds, &sectionsRaw, &target.AuditProtocol,
 		&target.AuditTimeoutSeconds, &baseline,
 		&lastProbe, &target.NextProbeAt, &lastAnimation, &target.NextAnimationAt,
-		&lastAudit, &target.NextAuditAt, &target.CreatedAt, &target.UpdatedAt,
+		&lastAudit, &target.NextAuditAt, &target.AnimationRetryPending, &target.CreatedAt, &target.UpdatedAt,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrIntelligenceTargetNotFound
@@ -158,6 +158,7 @@ func (r *intelligenceRepository) UpdateIntelligenceTargetWithSchedule(ctx contex
 			last_probe_at = CASE WHEN $16::boolean THEN NULL ELSE last_probe_at END,
 			last_animation_at = CASE WHEN $16::boolean THEN NULL ELSE last_animation_at END,
 			last_audit_at = CASE WHEN $16::boolean THEN NULL ELSE last_audit_at END,
+			animation_retry_pending = false,
 			updated_at = clock_timestamp()
 		WHERE id = $1`,
 		target.ID, target.Model, target.Enabled, target.IntervalSeconds,
@@ -188,6 +189,7 @@ func (r *intelligenceRepository) UpdateIntelligenceTargetSchedule(ctx context.Co
 			next_probe_at = COALESCE($2::timestamptz, next_probe_at),
 			next_animation_at = COALESCE($3::timestamptz, next_animation_at),
 			next_audit_at = COALESCE($4::timestamptz, next_audit_at),
+			animation_retry_pending = false,
 			updated_at = clock_timestamp()
 		WHERE id = $1`, targetID, nullableTimeArg(nextProbe), nullableTimeArg(nextAnimation), nullableTimeArg(nextAudit))
 	if err != nil {
@@ -362,11 +364,12 @@ func (r *intelligenceRepository) MarkIntelligenceProbeRun(ctx context.Context, t
 	return err
 }
 
-func (r *intelligenceRepository) MarkIntelligenceAnimationRun(ctx context.Context, targetID int64, runAt, nextAt time.Time) error {
+func (r *intelligenceRepository) MarkIntelligenceAnimationRun(ctx context.Context, targetID int64, runAt, nextAt time.Time, retryPending bool) error {
 	_, err := r.db.ExecContext(ctx, `
 		UPDATE intelligence_probe_targets
-		SET last_animation_at = $2, next_animation_at = $3, updated_at = clock_timestamp()
-		WHERE id = $1`, targetID, runAt, nextAt)
+		SET last_animation_at = $2, next_animation_at = $3,
+			animation_retry_pending = $4, updated_at = clock_timestamp()
+		WHERE id = $1`, targetID, runAt, nextAt, retryPending)
 	return err
 }
 
@@ -387,12 +390,12 @@ func (r *intelligenceRepository) InsertIntelligenceProbeRun(ctx context.Context,
 	err := r.db.QueryRowContext(ctx, `
 		INSERT INTO intelligence_probe_runs (
 			target_id, group_id, model, kind, question_id, question_prompt, outcome, error_kind, error_message,
-			answer_text, expected_answer, raw_response, first_token_ms, duration_ms
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+			answer_text, expected_answer, raw_response, first_token_ms, duration_ms, detection_id
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
 		RETURNING id, created_at`,
 		run.TargetID, run.GroupID, run.Model, run.Kind, run.QuestionID, run.QuestionPrompt, run.Outcome,
 		run.ErrorKind, run.ErrorMessage, run.AnswerText, run.ExpectedAnswer, run.RawResponse,
-		run.FirstTokenMs, run.DurationMs,
+		run.FirstTokenMs, run.DurationMs, run.DetectionID,
 	).Scan(&id, &createdAt)
 	if err != nil {
 		return 0, err
@@ -400,6 +403,156 @@ func (r *intelligenceRepository) InsertIntelligenceProbeRun(ctx context.Context,
 	run.ID = id
 	run.CreatedAt = createdAt
 	return id, nil
+}
+
+// ListIntelligenceProbeRunsByDetection returns the per-question detail rows of
+// one detection round, newest first.
+func (r *intelligenceRepository) ListIntelligenceProbeRunsByDetection(ctx context.Context, detectionID int64, limit int) ([]service.IntelligenceProbeRun, error) {
+	if limit <= 0 {
+		limit = service.IntelligenceDetectionQuestionCount
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT r.id, r.target_id, r.group_id, r.model, r.kind, r.question_id, r.question_prompt, r.outcome, r.error_kind, r.error_message,
+			r.answer_text, r.expected_answer, r.raw_response, r.first_token_ms, r.duration_ms, r.detection_id, r.created_at
+		FROM intelligence_probe_runs r
+		JOIN intelligence_probe_targets t ON t.id = r.target_id AND r.model = t.model
+		WHERE r.detection_id = $1
+		ORDER BY r.id ASC
+		LIMIT $2`, detectionID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]service.IntelligenceProbeRun, 0, limit)
+	for rows.Next() {
+		run, scanErr := scanIntelligenceProbeRun(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, *run)
+	}
+	return out, rows.Err()
+}
+
+// scanIntelligenceDetection reads one detection row.
+func scanIntelligenceDetection(row interface{ Scan(...any) error }) (*service.IntelligenceDetection, error) {
+	detection := &service.IntelligenceDetection{}
+	var completed sql.NullTime
+	if err := row.Scan(
+		&detection.ID, &detection.TargetID, &detection.GroupID, &detection.Model, &detection.Kind,
+		&detection.Seed, &detection.QuestionCount, &detection.CorrectCount, &detection.WrongCount,
+		&detection.ErrorCount, &detection.DurationMs, &detection.CreatedAt, &completed,
+	); err != nil {
+		return nil, err
+	}
+	if completed.Valid {
+		v := completed.Time
+		detection.CompletedAt = &v
+	}
+	return detection, nil
+}
+
+const intelligenceDetectionSelect = `
+		SELECT d.id, d.target_id, d.group_id, d.model, d.kind, d.seed, d.question_count,
+			d.correct_count, d.wrong_count, d.error_count, d.duration_ms, d.created_at, d.completed_at
+		FROM intelligence_probe_detections d`
+
+// CreateIntelligenceDetection inserts a detection header row and returns its id.
+func (r *intelligenceRepository) CreateIntelligenceDetection(ctx context.Context, detection *service.IntelligenceDetection) (int64, error) {
+	if detection == nil {
+		return 0, errors.New("detection is required")
+	}
+	var id int64
+	err := r.db.QueryRowContext(ctx, `
+		INSERT INTO intelligence_probe_detections (target_id, group_id, model, kind, seed, question_count)
+		VALUES ($1,$2,$3,$4,$5,$6)
+		RETURNING id`,
+		detection.TargetID, detection.GroupID, detection.Model, detection.Kind, detection.Seed, detection.QuestionCount,
+	).Scan(&id)
+	if err != nil {
+		return 0, err
+	}
+	detection.ID = id
+	return id, nil
+}
+
+// FinishIntelligenceDetection writes the aggregate tally of a detection round.
+func (r *intelligenceRepository) FinishIntelligenceDetection(ctx context.Context, id int64, correct, wrong, errs int, durationMs int64, completedAt time.Time) error {
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE intelligence_probe_detections
+		SET correct_count = $2, wrong_count = $3, error_count = $4, duration_ms = $5,
+			completed_at = $6
+		WHERE id = $1`, id, correct, wrong, errs, durationMs, completedAt)
+	return err
+}
+
+// ListRecentIntelligenceDetections returns up to limitPerTarget newest
+// detections per target, ordered newest-first within each target.
+func (r *intelligenceRepository) ListRecentIntelligenceDetections(ctx context.Context, targetIDs []int64, kind string, limitPerTarget int) (map[int64][]service.IntelligenceDetection, error) {
+	out := map[int64][]service.IntelligenceDetection{}
+	if len(targetIDs) == 0 {
+		return out, nil
+	}
+	if limitPerTarget <= 0 || limitPerTarget > 50 {
+		limitPerTarget = service.IntelligenceRecentDetections
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, target_id, group_id, model, kind, seed, question_count,
+			correct_count, wrong_count, error_count, duration_ms, created_at, completed_at
+		FROM (
+			SELECT d.*, row_number() OVER (PARTITION BY d.target_id ORDER BY d.created_at DESC, d.id DESC) AS rn
+			FROM intelligence_probe_detections d
+			JOIN intelligence_probe_targets t ON t.id = d.target_id AND d.model = t.model
+			WHERE d.target_id = ANY($1) AND d.kind = $2 AND d.completed_at IS NOT NULL
+		) ranked
+		WHERE rn <= $3
+		ORDER BY target_id, created_at DESC, id DESC`, pq.Array(targetIDs), kind, limitPerTarget)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		detection, scanErr := scanIntelligenceDetection(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out[detection.TargetID] = append(out[detection.TargetID], *detection)
+	}
+	return out, rows.Err()
+}
+
+// ListTargetDetections returns detections of one target, newest first.
+func (r *intelligenceRepository) ListTargetDetections(ctx context.Context, targetID int64, kind string, limit int) ([]service.IntelligenceDetection, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT d.id, d.target_id, d.group_id, d.model, d.kind, d.seed, d.question_count,
+			d.correct_count, d.wrong_count, d.error_count, d.duration_ms, d.created_at, d.completed_at
+		FROM intelligence_probe_detections d
+		JOIN intelligence_probe_targets t ON t.id = d.target_id AND d.model = t.model
+		WHERE d.target_id = $1 AND d.kind = $2 AND d.completed_at IS NOT NULL
+		ORDER BY d.created_at DESC, d.id DESC
+		LIMIT $3`, targetID, kind, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]service.IntelligenceDetection, 0, limit)
+	for rows.Next() {
+		detection, scanErr := scanIntelligenceDetection(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, *detection)
+	}
+	return out, rows.Err()
 }
 
 func (r *intelligenceRepository) InsertIntelligenceProbeArtifact(ctx context.Context, artifact *service.IntelligenceProbeArtifact) error {
@@ -435,7 +588,7 @@ func scanIntelligenceProbeRun(row interface{ Scan(...any) error }) (*service.Int
 	if err := row.Scan(
 		&run.ID, &run.TargetID, &run.GroupID, &run.Model, &run.Kind, &run.QuestionID, &run.QuestionPrompt,
 		&run.Outcome, &run.ErrorKind, &run.ErrorMessage, &run.AnswerText, &run.ExpectedAnswer,
-		&run.RawResponse, &firstToken, &run.DurationMs, &run.CreatedAt,
+		&run.RawResponse, &firstToken, &run.DurationMs, &run.DetectionID, &run.CreatedAt,
 	); err != nil {
 		return nil, err
 	}
@@ -452,7 +605,7 @@ func (r *intelligenceRepository) ListRecentIntelligenceProbeRuns(ctx context.Con
 	}
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT r.id, r.target_id, r.group_id, r.model, r.kind, r.question_id, r.question_prompt, r.outcome, r.error_kind, r.error_message,
-			r.answer_text, r.expected_answer, r.raw_response, r.first_token_ms, r.duration_ms, r.created_at
+			r.answer_text, r.expected_answer, r.raw_response, r.first_token_ms, r.duration_ms, r.detection_id, r.created_at
 		FROM intelligence_probe_runs r
 		JOIN intelligence_probe_targets t ON t.id = r.target_id AND r.model = t.model
 		WHERE r.target_id = $1 AND r.kind = $2
@@ -476,7 +629,7 @@ func (r *intelligenceRepository) ListRecentIntelligenceProbeRuns(ctx context.Con
 func (r *intelligenceRepository) GetLatestIntelligenceProbeRun(ctx context.Context, targetID int64, kind string) (*service.IntelligenceProbeRun, error) {
 	row := r.db.QueryRowContext(ctx, `
 		SELECT r.id, r.target_id, r.group_id, r.model, r.kind, r.question_id, r.question_prompt, r.outcome, r.error_kind, r.error_message,
-			r.answer_text, r.expected_answer, r.raw_response, r.first_token_ms, r.duration_ms, r.created_at
+			r.answer_text, r.expected_answer, r.raw_response, r.first_token_ms, r.duration_ms, r.detection_id, r.created_at
 		FROM intelligence_probe_runs r
 		JOIN intelligence_probe_targets t ON t.id = r.target_id AND r.model = t.model
 		WHERE r.target_id = $1 AND r.kind = $2
@@ -530,7 +683,7 @@ func (r *intelligenceRepository) ListIntelligenceStatusProbeRuns(ctx context.Con
 			first_token_ms, duration_ms, created_at
 		FROM (
 			SELECT r.id, r.target_id, r.group_id, r.model, r.kind, r.question_id, r.question_prompt, r.outcome,
-				r.error_kind, r.error_message, r.first_token_ms, r.duration_ms, r.created_at,
+				r.error_kind, r.error_message, r.first_token_ms, r.duration_ms, r.detection_id, r.created_at,
 				ROW_NUMBER() OVER (PARTITION BY r.target_id ORDER BY r.created_at DESC, r.id DESC) AS rn
 			FROM intelligence_probe_runs r
 			JOIN intelligence_probe_targets t ON t.id = r.target_id AND r.model = t.model
@@ -622,7 +775,7 @@ func (r *intelligenceRepository) GetLatestIntelligenceProbeRuns(ctx context.Cont
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT DISTINCT ON (r.target_id)
 			r.id, r.target_id, r.group_id, r.model, r.kind, r.question_id, r.question_prompt, r.outcome,
-			r.error_kind, r.error_message, r.first_token_ms, r.duration_ms, r.created_at
+			r.error_kind, r.error_message, r.first_token_ms, r.duration_ms, r.detection_id, r.created_at
 		FROM intelligence_probe_runs r
 		JOIN intelligence_probe_targets t ON t.id = r.target_id AND r.model = t.model
 		WHERE r.target_id = ANY($1) AND r.kind = $2
@@ -750,6 +903,9 @@ func (r *intelligenceRepository) PruneIntelligenceData(ctx context.Context, befo
 			AND created_at < NOW() - INTERVAL '24 hours'`); err != nil {
 		return err
 	}
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM intelligence_probe_detections WHERE created_at < $1`, before); err != nil {
+		return err
+	}
 	if _, err := r.db.ExecContext(ctx, `DELETE FROM intelligence_probe_runs WHERE created_at < $1`, before); err != nil {
 		return err
 	}
@@ -764,11 +920,40 @@ func (r *intelligenceRepository) PruneIntelligenceData(ctx context.Context, befo
 	return nil
 }
 
-func (r *intelligenceRepository) FindIntelligenceProbeAPIKey(ctx context.Context, groupID int64) (int64, string, bool, error) {
-	var id int64
-	var key string
-	err := r.db.QueryRowContext(ctx, `
-		SELECT k.id, k.key
+// DisableExpiredIntelligenceProbeKeys marks expired internal probe API keys as
+// disabled so they no longer linger as "active" rows; called periodically by
+// the intelligence runner. Only touches keys owned by the reserved probe user.
+func (r *intelligenceRepository) DisableExpiredIntelligenceProbeKeys(ctx context.Context) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		UPDATE api_keys k
+		SET status = 'disabled', updated_at = NOW()
+		FROM users u
+		WHERE k.user_id = u.id
+			AND LOWER(u.email) = LOWER($1) AND LOWER(u.username) = LOWER($2) AND u.notes = $3
+			AND k.status = 'active' AND k.deleted_at IS NULL
+			AND k.expires_at IS NOT NULL AND k.expires_at <= NOW()
+		RETURNING k.key`,
+		service.IntelligenceProbeUserEmail,
+		service.IntelligenceProbeUsername,
+		service.IntelligenceProbeUserMarker)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	keys := make([]string, 0)
+	for rows.Next() {
+		var key string
+		if scanErr := rows.Scan(&key); scanErr != nil {
+			return nil, scanErr
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
+}
+
+func (r *intelligenceRepository) FindIntelligenceProbeAPIKey(ctx context.Context, groupID int64) (id int64, key string, expiresAt time.Time, found bool, err error) {
+	err = r.db.QueryRowContext(ctx, `
+		SELECT k.id, k.key, k.expires_at
 		FROM api_keys k
 		JOIN users u ON u.id = k.user_id
 		WHERE LOWER(u.email) = LOWER($1) AND LOWER(u.username) = LOWER($2) AND u.notes = $3
@@ -782,14 +967,14 @@ func (r *intelligenceRepository) FindIntelligenceProbeAPIKey(ctx context.Context
 		service.IntelligenceProbeUserMarker,
 		groupID,
 		probeKeyName(groupID),
-	).Scan(&id, &key)
+	).Scan(&id, &key, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, "", false, nil
+		return 0, "", time.Time{}, false, nil
 	}
 	if err != nil {
-		return 0, "", false, err
+		return 0, "", time.Time{}, false, err
 	}
-	return id, key, true, nil
+	return id, key, expiresAt, true, nil
 }
 
 func probeKeyName(groupID int64) string {
@@ -849,6 +1034,21 @@ func scanIntelligenceAuditJob(row interface{ Scan(...any) error }) (*service.Int
 		job.CompletedAt = &v
 	}
 	return job, nil
+}
+
+// HasActiveIntelligenceAuditJob reports whether the target currently has an
+// in-flight audit job for the same model, preventing duplicate submission when
+// a slow submit overlaps with the next scheduler tick.
+func (r *intelligenceRepository) HasActiveIntelligenceAuditJob(ctx context.Context, targetID int64, model string) (bool, error) {
+	var exists bool
+	err := r.db.QueryRowContext(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM intelligence_audit_jobs
+			WHERE target_id = $1 AND model = $2
+				AND status IN ('submitting', 'queued', 'running')
+				AND completed_at IS NULL
+		)`, targetID, model).Scan(&exists)
+	return exists, err
 }
 
 func (r *intelligenceRepository) ListActiveIntelligenceAuditJobs(ctx context.Context) ([]service.IntelligenceAuditJob, error) {
