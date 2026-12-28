@@ -778,8 +778,8 @@ func (s *PaymentService) replayStateForOrder(ctx context.Context, orderID int64)
 			return true, nil
 		case "AFFILIATE_CLAWBACK_RETRY":
 			var detail struct {
-				Attempt      int       `json:"attempt"`
-				NextRetryAt  time.Time `json:"nextRetryAt"`
+				Attempt     int       `json:"attempt"`
+				NextRetryAt time.Time `json:"nextRetryAt"`
 			}
 			_ = json.Unmarshal([]byte(entry.Detail), &detail)
 			attempts++
@@ -839,10 +839,7 @@ func (s *PaymentService) ReplayAdminAffiliateCompensations(ctx context.Context, 
 	}
 	tasks := make([]adminAffiliateCompensationTask, 0, len(rows))
 	for _, row := range rows {
-		tasks = append(tasks, adminAffiliateCompensationTask{
-			ID: row.ID, UserID: row.UserID, AdjustmentID: row.AdjustmentID,
-			Kind: row.Kind, Amount: row.Amount, Attempts: row.Attempts,
-		})
+		tasks = append(tasks, adminAffiliateCompensationTask(row))
 	}
 	replayed := 0
 	for _, task := range tasks {

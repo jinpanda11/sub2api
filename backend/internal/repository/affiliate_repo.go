@@ -545,12 +545,6 @@ FOR UPDATE`, beneficiaryID)
 	if frozenDeduct <= 0 && availableDeduct <= 0 {
 		return 0, nil
 	}
-	if frozenDeduct > 0 && availableDeduct <= 0 {
-		// 已确认冻结部分可扣。
-	} else if frozenDeduct > 0 {
-		// 冻结部分已确认未处理，可用部分未处理。
-	}
-
 	newFrozen := frozenQuota - frozenDeduct
 	if newFrozen < 0 {
 		newFrozen = 0
@@ -624,7 +618,6 @@ VALUES (
 	}
 	return affiliateRoundTo(frozenDeduct+availableDeduct, 8), nil
 }
-
 
 // ClawbackForOrder 按订单实际入账流水追回返利，refundAmount 是「累计已退款金额」：
 // 目标追回额 = 入账额 * refundAmount / orderAmount，与已追回额取差值再扣（部分退款

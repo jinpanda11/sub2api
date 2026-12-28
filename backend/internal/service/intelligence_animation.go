@@ -67,23 +67,23 @@ func intelligenceStripMarkupComments(s string) string {
 // those contexts are stripped so mere mentions of setTimeout( do not count.
 // Visible text elsewhere (apostrophes, URLs) is never interpreted as JS.
 var (
-	intelligenceScriptBlockRe   = regexp.MustCompile(`(?is)<script\b[^>]*>(.*?)</script\s*>`)
-	intelligenceEventAttrRe     = regexp.MustCompile(`(?i)\bon[a-z]+\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
+	intelligenceScriptBlockRe = regexp.MustCompile(`(?is)<script\b[^>]*>(.*?)</script\s*>`)
+	intelligenceEventAttrRe   = regexp.MustCompile(`(?i)\bon[a-z]+\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
 )
 
 func intelligenceExtractJSContexts(doc string) string {
 	var b strings.Builder
 	for _, match := range intelligenceScriptBlockRe.FindAllStringSubmatch(doc, -1) {
 		if len(match) > 1 {
-			b.WriteString(intelligenceStripJSStringsAndComments(match[1]))
-			b.WriteByte('\n')
+			_, _ = b.WriteString(intelligenceStripJSStringsAndComments(match[1]))
+			_ = b.WriteByte('\n')
 		}
 	}
 	for _, match := range intelligenceEventAttrRe.FindAllStringSubmatch(doc, -1) {
 		for _, group := range match[1:] {
 			if group != "" {
-				b.WriteString(intelligenceStripJSStringsAndComments(group))
-				b.WriteByte('\n')
+				_, _ = b.WriteString(intelligenceStripJSStringsAndComments(group))
+				_ = b.WriteByte('\n')
 				break
 			}
 		}
@@ -115,20 +115,20 @@ func intelligenceStripJSStringsAndComments(s string) string {
 				}
 				i++
 			}
-			b.WriteByte(' ')
+			_ = b.WriteByte(' ')
 		case c == '/' && i+1 < n && s[i+1] == '/':
 			i += 2
 			for i < n && s[i] != '\n' {
 				i++
 			}
-			b.WriteByte(' ')
+			_ = b.WriteByte(' ')
 		case c == '/' && i+1 < n && s[i+1] == '*':
 			i += 2
-			for i+1 < n && !(s[i] == '*' && s[i+1] == '/') {
+			for i+1 < n && (s[i] != '*' || s[i+1] != '/') {
 				i++
 			}
 			i++
-			b.WriteByte(' ')
+			_ = b.WriteByte(' ')
 		default:
 			b.WriteByte(c)
 		}

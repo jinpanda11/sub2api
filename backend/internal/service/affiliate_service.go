@@ -569,7 +569,6 @@ func (s *AffiliateService) accrueInviteRebates(
 	return result, nil
 }
 
-
 // ClawbackInviteRebateForOrder 在支付订单退款成功终态追回该订单实际入账的一级/二级返利。
 func (s *AffiliateService) ClawbackInviteRebateForOrder(ctx context.Context, orderID int64, refundAmount, orderAmount float64) (AffiliateClawbackResult, error) {
 	var result AffiliateClawbackResult

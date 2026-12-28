@@ -1,7 +1,6 @@
 package service
 
 import (
-	"sync"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,52 +17,51 @@ import (
 
 type fakeIntelligenceRepo struct {
 	IntelligenceRepository
-	mu                sync.Mutex
-	targets           []IntelligenceProbeTarget
-	runs              map[int64][]IntelligenceProbeRun
-	dayStats          map[int64]IntelligenceProbeDayStats
-	cacheRates        map[int64]IntelligenceCacheRate
-	animationMeta     map[int64]*IntelligenceArtifactMeta
-	artifacts         map[int64]*IntelligenceProbeArtifact
-	auditResults      map[int64]*IntelligenceAuditResult
-	auditJobs         map[int64]*IntelligenceAuditJob
-	probeKeys         map[int64]string
-	probeKeyExpiries  map[int64]time.Time
-	auditIQs          map[int64][]int
-	insertedResults   []*IntelligenceAuditResult
-	createdJobs       []*IntelligenceAuditJob
-	markedAudit       []time.Time
+	mu                   sync.Mutex
+	targets              []IntelligenceProbeTarget
+	runs                 map[int64][]IntelligenceProbeRun
+	dayStats             map[int64]IntelligenceProbeDayStats
+	cacheRates           map[int64]IntelligenceCacheRate
+	animationMeta        map[int64]*IntelligenceArtifactMeta
+	artifacts            map[int64]*IntelligenceProbeArtifact
+	auditResults         map[int64]*IntelligenceAuditResult
+	auditJobs            map[int64]*IntelligenceAuditJob
+	probeKeys            map[int64]string
+	probeKeyExpiries     map[int64]time.Time
+	auditIQs             map[int64][]int
+	insertedResults      []*IntelligenceAuditResult
+	createdJobs          []*IntelligenceAuditJob
+	markedAudit          []time.Time
 	markedAnimationNext  []time.Time
 	markedAnimationRetry []bool
-	baselineUpdates   map[int64]float64
-	disabledGroups    map[int64]bool
-	detections        map[int64]*IntelligenceDetection
-	detectionOrder    []int64
-	markedProbeRuns   map[int64]int
-	probeRequests     int
-	nextID            int64
-	failCreate        error
-	insertResultErr   error
-	updateBaselineErr error
-	statusErr         error
+	baselineUpdates      map[int64]float64
+	disabledGroups       map[int64]bool
+	detections           map[int64]*IntelligenceDetection
+	detectionOrder       []int64
+	markedProbeRuns      map[int64]int
+	nextID               int64
+	failCreate           error
+	insertResultErr      error
+	updateBaselineErr    error
+	statusErr            error
 }
 
 func newFakeIntelligenceRepo() *fakeIntelligenceRepo {
 	return &fakeIntelligenceRepo{
-		runs:            map[int64][]IntelligenceProbeRun{},
-		dayStats:        map[int64]IntelligenceProbeDayStats{},
-		cacheRates:      map[int64]IntelligenceCacheRate{},
-		animationMeta:   map[int64]*IntelligenceArtifactMeta{},
-		artifacts:       map[int64]*IntelligenceProbeArtifact{},
-		auditResults:    map[int64]*IntelligenceAuditResult{},
-		auditJobs:       map[int64]*IntelligenceAuditJob{},
+		runs:             map[int64][]IntelligenceProbeRun{},
+		dayStats:         map[int64]IntelligenceProbeDayStats{},
+		cacheRates:       map[int64]IntelligenceCacheRate{},
+		animationMeta:    map[int64]*IntelligenceArtifactMeta{},
+		artifacts:        map[int64]*IntelligenceProbeArtifact{},
+		auditResults:     map[int64]*IntelligenceAuditResult{},
+		auditJobs:        map[int64]*IntelligenceAuditJob{},
 		probeKeys:        map[int64]string{},
 		probeKeyExpiries: map[int64]time.Time{},
-		auditIQs:        map[int64][]int{},
-		baselineUpdates: map[int64]float64{},
-		disabledGroups:  map[int64]bool{},
-		detections:      map[int64]*IntelligenceDetection{},
-		nextID:          1,
+		auditIQs:         map[int64][]int{},
+		baselineUpdates:  map[int64]float64{},
+		disabledGroups:   map[int64]bool{},
+		detections:       map[int64]*IntelligenceDetection{},
+		nextID:           1,
 	}
 }
 
