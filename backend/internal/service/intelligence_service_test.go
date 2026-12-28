@@ -601,6 +601,7 @@ func TestIntelligenceTargetCreateValidationAndDefaults(t *testing.T) {
 		repo.failCreate = ErrIntelligenceTargetExists
 		_, err := svc.CreateTarget(context.Background(), IntelligenceProbeTargetInput{GroupID: 5, Model: "duplicate"})
 		require.ErrorIs(t, err, ErrIntelligenceTargetExists)
+		require.Contains(t, err.Error(), "该分组下已存在相同模型的检测目标")
 		repo.failCreate = nil
 	})
 }

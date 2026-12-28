@@ -133,6 +133,8 @@ export default {
         firstToken: 'First token {duration}'
       },
       form: {
+        targetExists: 'A detection target with the same model already exists for this group; edit the existing target instead',
+        duplicateHint: 'A target with the same model already exists for this group; edit the existing target or change the model name',
         title: 'Detection targets',
         hint: 'Each “group + model” target runs periodic lightweight probes and scheduled chanshui standard audits.',
         group: 'Group',

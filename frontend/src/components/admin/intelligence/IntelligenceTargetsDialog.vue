@@ -119,7 +119,7 @@
               >
                 {{ t('admin.intelligence.form.runAudit') }}
               </button>
-              <button type="button" class="intel-action-btn" @click="startEdit(target)">
+              <button type="button" class="intel-action-btn" data-testid="intelligence-edit-target" @click="startEdit(target)">
                 {{ t('admin.intelligence.form.edit') }}
               </button>
               <template v-if="confirmDeleteId === target.id">
@@ -275,6 +275,14 @@
         </div>
         <p class="text-[11px] text-gray-500 dark:text-gray-400">{{ t('admin.intelligence.form.baselineHint') }}</p>
 
+        <p
+          v-if="duplicateTarget"
+          class="text-[11px] text-amber-700 dark:text-amber-400"
+          data-testid="intelligence-form-duplicate-hint"
+        >
+          {{ t('admin.intelligence.form.duplicateHint') }}
+        </p>
+
         <div class="flex justify-end gap-2 pt-1">
           <button type="button" class="intel-action-btn" :disabled="saving" @click="formOpen = false">
             {{ t('admin.intelligence.form.cancel') }}
@@ -282,7 +290,7 @@
           <button
             type="submit"
             class="rounded-lg bg-primary-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-primary-700 disabled:opacity-50"
-            :disabled="saving || form.group_id <= 0 || !form.model.trim()"
+            :disabled="saving || form.group_id <= 0 || !form.model.trim() || Boolean(duplicateTarget)"
             data-testid="intelligence-form-submit"
           >
             {{ saving ? t('admin.intelligence.form.saving') : t('admin.intelligence.form.save') }}
@@ -398,6 +406,20 @@ const groupOptions = computed<GroupOption[]>(() => {
 })
 
 const modelChanged = computed(() => Boolean(editingId.value) && form.model.trim() !== editingModel.value)
+
+// duplicateTarget：props.targets 中与当前表单「分组 + trim 后模型」精确匹配（区分大小写，
+// 与数据库唯一约束 intelligence_probe_targets_group_model_unique 一致）的其它目标。
+// 仅作客户端提示与提交拦截；后端唯一约束仍是最终权威（status 列表为空时用户仍可盲加并由后端 409 兜底）。
+const duplicateTarget = computed(() => {
+  const groupId = form.group_id
+  const model = form.model.trim()
+  if (groupId <= 0 || !model) return null
+  return (
+    props.targets.find(
+      (item) => item.group_id === groupId && item.model === model && item.id !== editingId.value
+    ) || null
+  )
+})
 const auditBasePlaceholder = computed(() => auditSettings.value?.site_url || t('admin.intelligence.settings.auditBaseUrlPlaceholder'))
 
 watch(
@@ -591,6 +613,7 @@ function baselineValue(): { valid: boolean; value: number | null } {
 async function saveTarget() {
   if (saving.value) return
   if (form.group_id <= 0 || !form.model.trim()) return
+  if (duplicateTarget.value) return
   const baselineResult = baselineValue()
   if (!baselineResult.valid) {
     appStore.showError(t('admin.intelligence.form.baselineInvalid'))
@@ -627,7 +650,11 @@ async function saveTarget() {
     editingBaseline.value = null
     emit('refresh')
   } catch (error) {
-    appStore.showError(extractApiErrorMessage(error, t('admin.intelligence.form.saveFailed')))
+    appStore.showError(
+      extractApiErrorMessage(error, t('admin.intelligence.form.saveFailed'), {
+        INTELLIGENCE_TARGET_EXISTS: t('admin.intelligence.form.targetExists')
+      })
+    )
   } finally {
     saving.value = false
   }

@@ -21,7 +21,7 @@ import (
 
 var (
 	ErrIntelligenceTargetNotFound     = infraerrors.NotFound("INTELLIGENCE_TARGET_NOT_FOUND", "intelligence target not found")
-	ErrIntelligenceTargetExists       = infraerrors.Conflict("INTELLIGENCE_TARGET_EXISTS", "intelligence target already exists for this group and model")
+	ErrIntelligenceTargetExists       = infraerrors.Conflict("INTELLIGENCE_TARGET_EXISTS", "该分组下已存在相同模型的检测目标")
 	ErrIntelligenceArtifactNotFound   = infraerrors.NotFound("INTELLIGENCE_ARTIFACT_NOT_FOUND", "intelligence artifact not found")
 	ErrIntelligenceRenderTokenInvalid = infraerrors.Forbidden("INTELLIGENCE_RENDER_TOKEN_INVALID", "render token is invalid or expired")
 )

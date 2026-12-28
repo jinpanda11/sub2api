@@ -405,3 +405,59 @@ describe('IntelligenceTargetsDialog', () => {
     expect(mocks.createTarget).toHaveBeenCalledWith(expect.objectContaining({ baseline_iq_score: 0.1 }))
   })
 })
+
+describe('IntelligenceTargetsDialog duplicate guard', () => {
+  const secondTarget: IntelligenceProbeTarget = {
+    ...target,
+    id: 2,
+    model: 'claude-opus-4-6',
+  }
+
+  it('blocks creating a duplicate group+model client-side before hitting the backend 409', async () => {
+    const view = mountDialog()
+    await flushPromises()
+    await view.get('[data-testid="intelligence-add-target"]').trigger('click')
+    await view.get('[data-testid="intelligence-form-group"]').setValue('5')
+    await view.get('[data-testid="intelligence-form-model"]').setValue(' gpt-6.3-astra ')
+    expect(view.find('[data-testid="intelligence-form-duplicate-hint"]').exists()).toBe(true)
+    expect(view.get('[data-testid="intelligence-form-submit"]').attributes('disabled')).toBeDefined()
+    await view.get('[data-testid="intelligence-target-form"]').trigger('submit')
+    await flushPromises()
+    expect(mocks.createTarget).not.toHaveBeenCalled()
+  })
+
+  it('surfaces the Chinese i18n mapping for INTELLIGENCE_TARGET_EXISTS rejections', async () => {
+    mocks.createTarget.mockRejectedValueOnce({
+      reason: 'INTELLIGENCE_TARGET_EXISTS',
+      message: 'intelligence target already exists for this group and model',
+    })
+    const view = mountDialog()
+    await flushPromises()
+    await view.get('[data-testid="intelligence-add-target"]').trigger('click')
+    await view.get('[data-testid="intelligence-form-group"]').setValue('6')
+    await view.get('[data-testid="intelligence-form-model"]').setValue('claude-opus-4-6')
+    await view.get('[data-testid="intelligence-target-form"]').trigger('submit')
+    await flushPromises()
+    expect(mocks.createTarget).toHaveBeenCalled()
+    expect(mocks.showError).toHaveBeenCalledWith('admin.intelligence.form.targetExists')
+  })
+
+  it('flags duplicates only when the edited model collides with another target in the same group', async () => {
+    const view = mountDialog({ targets: [target, secondTarget] })
+    await flushPromises()
+    const editButtons = view.findAll('[data-testid="intelligence-edit-target"]')
+    expect(editButtons.length).toBe(2)
+    await editButtons[0].trigger('click')
+    await flushPromises()
+    // unchanged model (itself excluded): no hint
+    expect(view.find('[data-testid="intelligence-form-duplicate-hint"]').exists()).toBe(false)
+    expect(view.get('[data-testid="intelligence-form-submit"]').attributes('disabled')).toBeUndefined()
+    // collide with the sibling target in the same group: hint + disabled
+    await view.get('[data-testid="intelligence-form-model"]').setValue(' claude-opus-4-6 ')
+    expect(view.find('[data-testid="intelligence-form-duplicate-hint"]').exists()).toBe(true)
+    expect(view.get('[data-testid="intelligence-form-submit"]').attributes('disabled')).toBeDefined()
+    // different case must NOT count as duplicate (DB match is case-sensitive)
+    await view.get('[data-testid="intelligence-form-model"]').setValue('Claude-Opus-4-6')
+    expect(view.find('[data-testid="intelligence-form-duplicate-hint"]').exists()).toBe(false)
+  })
+})
