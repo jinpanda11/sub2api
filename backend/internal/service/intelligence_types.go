@@ -34,18 +34,18 @@ const (
 	IntelligenceMinAuditTimeoutSeconds          = 10
 	IntelligenceMaxAuditTimeoutSeconds          = 600
 
-	IntelligenceRecentWindow        = 50
+	IntelligenceRecentWindow = 50
 	// IntelligenceDetectionQuestionCount 是一次推理检测的题数（一次检测做 50 道题）。
 	IntelligenceDetectionQuestionCount = 50
-	IntelligenceDayWindow           = 24 * time.Hour
-	IntelligenceMinObserveRuns      = 10
-	IntelligenceConsecutiveFailures = 5
-	IntelligenceStableRate          = 0.98
-	IntelligenceFluctuatingRate     = 0.90
-	IntelligenceSlowProbeMs         = 30000
-	IntelligenceBaselineSamples     = 3
-	IntelligenceBaselineDropPoints  = 10.0
-	IntelligenceBaselineDropRatio   = 0.85
+	IntelligenceDayWindow              = 24 * time.Hour
+	IntelligenceMinObserveRuns         = 10
+	IntelligenceConsecutiveFailures    = 5
+	IntelligenceStableRate             = 0.98
+	IntelligenceFluctuatingRate        = 0.90
+	IntelligenceSlowProbeMs            = 30000
+	IntelligenceBaselineSamples        = 3
+	IntelligenceBaselineDropPoints     = 10.0
+	IntelligenceBaselineDropRatio      = 0.85
 
 	IntelligenceProbeKindReasoning = "reasoning"
 	IntelligenceProbeKindAnimation = "animation"
@@ -108,11 +108,11 @@ type IntelligenceProbeTarget struct {
 	NextAnimationAt          time.Time  `json:"next_animation_at"`
 	// AnimationRetryPending 标记下一次动画探测是一次短退避重试（上一次 timeout 后
 	// 安排的 90s 重试）。持久化在目标行上，重启后语义不丢；执行完成后清零。
-	AnimationRetryPending bool `json:"-"`
-	LastAuditAt              *time.Time `json:"last_audit_at"`
-	NextAuditAt              time.Time  `json:"next_audit_at"`
-	CreatedAt                time.Time  `json:"created_at"`
-	UpdatedAt                time.Time  `json:"updated_at"`
+	AnimationRetryPending bool       `json:"-"`
+	LastAuditAt           *time.Time `json:"last_audit_at"`
+	NextAuditAt           time.Time  `json:"next_audit_at"`
+	CreatedAt             time.Time  `json:"created_at"`
+	UpdatedAt             time.Time  `json:"updated_at"`
 }
 
 // MarshalJSON omits zero schedule timestamps (used when the status response is
