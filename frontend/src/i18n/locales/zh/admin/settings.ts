@@ -225,6 +225,10 @@ export default {
         frontendUrl: '站点地址（公网访问地址）',
         frontendUrlPlaceholder: 'https://example.com',
         frontendUrlHint: '用于邮件中的密码重置等站内链接，需填写公网 HTTPS 地址，例如 https://example.com；智力状态标准审计的回调地址在“智力状态 → 检测配置”中单独设置。',
+        frontendUrlAllowlist: '允许的前端地址白名单（多域名）',
+        frontendUrlAllowlistPlaceholder: 'https://mirror.example.com\nhttps://alt.example.com',
+        frontendUrlAllowlistHint: '可选，每行填写一个 http(s) URL。忘记密码请求的 Origin 精确匹配白名单中的某一项时，将使用该项配置地址生成重置链接，否则回退到默认前端地址。',
+        frontendUrlAllowlistInvalid: '无效的前端白名单地址：{url}。请填写不含认证信息、查询参数和锚点的完整 http(s) URL。',
         totp: '双因素认证 (2FA)',
         totpHint: '允许用户使用 Google Authenticator 等应用进行二次验证',
         totpKeyNotConfigured:
