@@ -391,7 +391,7 @@ func (r *intelligenceRepository) InsertIntelligenceProbeRun(ctx context.Context,
 		INSERT INTO intelligence_probe_runs (
 			target_id, group_id, model, kind, question_id, question_prompt, outcome, error_kind, error_message,
 			answer_text, expected_answer, raw_response, first_token_ms, duration_ms, detection_id
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULLIF($15, 0))
 		RETURNING id, created_at`,
 		run.TargetID, run.GroupID, run.Model, run.Kind, run.QuestionID, run.QuestionPrompt, run.Outcome,
 		run.ErrorKind, run.ErrorMessage, run.AnswerText, run.ExpectedAnswer, run.RawResponse,
@@ -580,16 +580,21 @@ func (r *intelligenceRepository) GetIntelligenceArtifact(ctx context.Context, id
 func scanIntelligenceProbeRun(row interface{ Scan(...any) error }) (*service.IntelligenceProbeRun, error) {
 	run := &service.IntelligenceProbeRun{}
 	var firstToken sql.NullInt64
+	var detectionID sql.NullInt64
 	if err := row.Scan(
 		&run.ID, &run.TargetID, &run.GroupID, &run.Model, &run.Kind, &run.QuestionID, &run.QuestionPrompt,
 		&run.Outcome, &run.ErrorKind, &run.ErrorMessage, &run.AnswerText, &run.ExpectedAnswer,
-		&run.RawResponse, &firstToken, &run.DurationMs, &run.DetectionID, &run.CreatedAt,
+		&run.RawResponse, &firstToken, &run.DurationMs, &detectionID, &run.CreatedAt,
 	); err != nil {
 		return nil, err
 	}
 	if firstToken.Valid {
 		v := int(firstToken.Int64)
 		run.FirstTokenMs = &v
+	}
+	// detection_id 可为 NULL（检测表上线前的历史行）：NULL 映射为 0。
+	if detectionID.Valid {
+		run.DetectionID = detectionID.Int64
 	}
 	return run, nil
 }
@@ -693,15 +698,19 @@ func (r *intelligenceRepository) ListIntelligenceStatusProbeRuns(ctx context.Con
 	for rows.Next() {
 		run := service.IntelligenceProbeRun{}
 		var firstToken sql.NullInt64
+		var detectionID sql.NullInt64
 		if scanErr := rows.Scan(
 			&run.ID, &run.TargetID, &run.GroupID, &run.Model, &run.Kind, &run.QuestionID, &run.QuestionPrompt,
-			&run.Outcome, &run.ErrorKind, &run.ErrorMessage, &firstToken, &run.DurationMs, &run.DetectionID, &run.CreatedAt,
+			&run.Outcome, &run.ErrorKind, &run.ErrorMessage, &firstToken, &run.DurationMs, &detectionID, &run.CreatedAt,
 		); scanErr != nil {
 			return nil, scanErr
 		}
 		if firstToken.Valid {
 			v := int(firstToken.Int64)
 			run.FirstTokenMs = &v
+		}
+		if detectionID.Valid {
+			run.DetectionID = detectionID.Int64
 		}
 		out[run.TargetID] = append(out[run.TargetID], run)
 	}
@@ -782,15 +791,19 @@ func (r *intelligenceRepository) GetLatestIntelligenceProbeRuns(ctx context.Cont
 	for rows.Next() {
 		run := &service.IntelligenceProbeRun{}
 		var firstToken sql.NullInt64
+		var detectionID sql.NullInt64
 		if scanErr := rows.Scan(
 			&run.ID, &run.TargetID, &run.GroupID, &run.Model, &run.Kind, &run.QuestionID, &run.QuestionPrompt,
-			&run.Outcome, &run.ErrorKind, &run.ErrorMessage, &firstToken, &run.DurationMs, &run.DetectionID, &run.CreatedAt,
+			&run.Outcome, &run.ErrorKind, &run.ErrorMessage, &firstToken, &run.DurationMs, &detectionID, &run.CreatedAt,
 		); scanErr != nil {
 			return nil, scanErr
 		}
 		if firstToken.Valid {
 			v := int(firstToken.Int64)
 			run.FirstTokenMs = &v
+		}
+		if detectionID.Valid {
+			run.DetectionID = detectionID.Int64
 		}
 		out[run.TargetID] = run
 	}
