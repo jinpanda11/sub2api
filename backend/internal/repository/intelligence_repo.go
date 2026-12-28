@@ -455,11 +455,6 @@ func scanIntelligenceDetection(row interface{ Scan(...any) error }) (*service.In
 	return detection, nil
 }
 
-const intelligenceDetectionSelect = `
-		SELECT d.id, d.target_id, d.group_id, d.model, d.kind, d.seed, d.question_count,
-			d.correct_count, d.wrong_count, d.error_count, d.duration_ms, d.created_at, d.completed_at
-		FROM intelligence_probe_detections d`
-
 // CreateIntelligenceDetection inserts a detection header row and returns its id.
 func (r *intelligenceRepository) CreateIntelligenceDetection(ctx context.Context, detection *service.IntelligenceDetection) (int64, error) {
 	if detection == nil {

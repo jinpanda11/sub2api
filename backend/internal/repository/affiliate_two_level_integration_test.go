@@ -412,7 +412,8 @@ VALUES ($1, 'accrue', 20, $1, 1, 'payment_order', NOW(), NOW())`, user.ID); err 
 		t.Fatalf("seed quota: %v", err)
 	}
 
-	sourceOrderID := int64(4242)
+	// ledger.source_order_id 有外键约束：必须建真实支付订单而非虚构 ID。
+	sourceOrderID := mustCreateAffiliatePaymentOrder(t, ctx, client, user.ID, 100)
 	source := affiliateClawbackSource{
 		SourceType:    service.AffiliateSourcePaymentOrder,
 		SourceOrderID: &sourceOrderID,

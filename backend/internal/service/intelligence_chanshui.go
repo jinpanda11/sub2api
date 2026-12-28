@@ -100,7 +100,7 @@ func validateChanshuiBaseURL(raw string) error {
 			return errors.New("chanshui 服务地址不能使用内网或保留地址")
 		}
 	}
-	if scheme != "https" && !(isLoopbackHost && allowPrivate) {
+	if !(scheme == "https" || (isLoopbackHost && allowPrivate)) {
 		return errors.New("chanshui 服务地址需使用 HTTPS")
 	}
 	return nil
@@ -121,7 +121,7 @@ func newChanshuiAuditClient() *chanshuiAuditClient {
 		baseURL: strings.TrimRight(baseURL, "/"),
 		client: &http.Client{
 			Timeout:       30 * time.Second,
-			Transport:    intelligenceGuardedTransport(),
+			Transport:     intelligenceGuardedTransport(),
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
@@ -131,7 +131,12 @@ func newChanshuiAuditClient() *chanshuiAuditClient {
 // re-checks every resolved IP address before connecting, so DNS names
 // cannot resolve to private/loopback/link-local addresses (DNS rebinding).
 func intelligenceGuardedTransport() *http.Transport {
-	base := http.DefaultTransport.(*http.Transport).Clone()
+	var base *http.Transport
+	if defaultTransport, ok := http.DefaultTransport.(*http.Transport); ok {
+		base = defaultTransport.Clone()
+	} else {
+		base = &http.Transport{}
+	}
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	// 解析一次并校验全部候选 IP，然后直接拨号到已验证的 IP（不再二次解析），
 	// 避免 DNS rebinding 的 TOCTOU；TLS 握手的 ServerName 仍由 http.Transport 按
