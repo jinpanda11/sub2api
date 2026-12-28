@@ -43,7 +43,7 @@ const (
 	// intelligenceMaxConcurrentProbeRequests 是全局探测请求并发上限，防止多目标
 	// 检测叠加打爆网关。
 	intelligenceMaxConcurrentProbeRequests = 16
-	intelligenceArtifactRenderTokenTTL   = 30 * time.Minute
+	intelligenceArtifactRenderTokenTTL     = 30 * time.Minute
 )
 
 var intelligenceAllowedAuditSections = map[string]bool{
@@ -1506,6 +1506,7 @@ func releaseIntelligenceProbeSlot() {
 //   - normal run times out            -> next = started+retryDelay, flag = true
 //   - owed retry fails (any reason)   -> next = started+interval, flag = false
 //   - any other outcome               -> next = started+interval, flag = false
+//
 // Thus every fresh timeout earns exactly one short retry; later timeouts earn
 // another one again.
 func (s *IntelligenceService) RunAnimationProbe(ctx context.Context, target IntelligenceProbeTarget) {

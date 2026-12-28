@@ -225,6 +225,10 @@ export default {
         frontendUrl: 'Site URL (public URL)',
         frontendUrlPlaceholder: 'https://example.com',
         frontendUrlHint: 'Public HTTPS base URL used for password reset and other site links. Example: https://example.com. The intelligence standard-audit callback URL is configured separately under Intelligence status → Detection settings.',
+        frontendUrlAllowlist: 'Additional Frontend URLs (Allowlist)',
+        frontendUrlAllowlistPlaceholder: 'https://mirror.example.com\nhttps://alt.example.com',
+        frontendUrlAllowlistHint: 'Optional, one http(s) URL per line. When a password reset request Origin matches an allowlisted entry, that configured URL is used instead of the default Frontend URL.',
+        frontendUrlAllowlistInvalid: 'Invalid frontend allowlist URL: {url}. Use an absolute http(s) URL without userinfo, query string, or fragment.',
         totp: 'Two-Factor Authentication (2FA)',
         totpHint: 'Allow users to use authenticator apps like Google Authenticator',
         totpKeyNotConfigured:

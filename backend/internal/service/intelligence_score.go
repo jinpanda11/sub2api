@@ -147,7 +147,6 @@ func summarizeIntelligenceProbes(runs []IntelligenceProbeRun, dayStats Intellige
 	score := computeIntelligenceScore(&summary)
 	summary.Score = &score
 
-
 	// Charts render oldest -> newest.
 	chartRuns := make([]IntelligenceProbePoint, len(ordered))
 	for i := range ordered {

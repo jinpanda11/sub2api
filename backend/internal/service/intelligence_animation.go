@@ -130,7 +130,7 @@ func intelligenceStripJSStringsAndComments(s string) string {
 			i++
 			_ = b.WriteByte(' ')
 		default:
-			b.WriteByte(c)
+			_ = b.WriteByte(c)
 		}
 	}
 	return b.String()
