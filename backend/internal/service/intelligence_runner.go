@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	intelligenceRunnerLockKey      = "intelligence:runner"
+	intelligenceRunnerLockKey = "intelligence:runner"
 	// 一次推理检测 = 50 题 × 每题最长 intelligenceProbeReasoningTimeout(120s)，
 	// 检测内并发 8；同时进行的检测数受 intelligenceMaxConcurrentDetections(2) 限制
 	// （runDueProbes 的非阻塞 try-acquire 保证同进程最多 2 个在跑；多实例部署由

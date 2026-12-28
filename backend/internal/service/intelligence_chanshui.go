@@ -100,7 +100,7 @@ func validateChanshuiBaseURL(raw string) error {
 			return errors.New("chanshui 服务地址不能使用内网或保留地址")
 		}
 	}
-	if !(scheme == "https" || (isLoopbackHost && allowPrivate)) {
+	if scheme != "https" && (!isLoopbackHost || !allowPrivate) {
 		return errors.New("chanshui 服务地址需使用 HTTPS")
 	}
 	return nil
