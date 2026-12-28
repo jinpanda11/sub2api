@@ -281,10 +281,10 @@ func TestIntelligenceProbeSegmentedLongStreamNotCutByTotalDuration(t *testing.T)
 
 // TestIntelligenceRunAnimationProbeTimeoutSchedulesShortRetry verifies the
 // persistent short-retry state machine:
-//   1. normal-interval run times out            -> next = started+retryDelay, flag set
-//   2. the owed retry times out again           -> next = started+interval, flag cleared
-//   3. a later normal-interval run times out    -> short retry scheduled again (not stuck)
-//   4. non-timeout failures keep the normal interval
+//  1. normal-interval run times out            -> next = started+retryDelay, flag set
+//  2. the owed retry times out again           -> next = started+interval, flag cleared
+//  3. a later normal-interval run times out    -> short retry scheduled again (not stuck)
+//  4. non-timeout failures keep the normal interval
 func TestIntelligenceRunAnimationProbeTimeoutSchedulesShortRetry(t *testing.T) {
 	repo := newFakeIntelligenceRepo()
 	repo.probeKeys[5] = "sk-intel-existing"
