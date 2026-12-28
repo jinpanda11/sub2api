@@ -69,7 +69,7 @@ func topLevelSplit(s string) []string {
 			cur.Reset()
 			continue
 		}
-		cur.WriteRune(r)
+		_, _ = cur.WriteRune(r)
 	}
 	if strings.TrimSpace(cur.String()) != "" {
 		out = append(out, cur.String())
