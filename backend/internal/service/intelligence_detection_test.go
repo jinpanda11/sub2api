@@ -133,6 +133,7 @@ func TestRunLightProbePartialFailureDetectionFlow(t *testing.T) {
 	require.Equal(t, det.ErrorCount, errs)
 
 }
+
 // TestGetStatusSkipsInProgressDetection locks that in-flight detection rows
 // (CompletedAt nil) never participate in status aggregation or listings: the
 // newest COMPLETED detection becomes LatestDetection and totals exclude the
