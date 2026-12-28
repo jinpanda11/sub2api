@@ -675,7 +675,7 @@ func (r *intelligenceRepository) ListIntelligenceStatusProbeRuns(ctx context.Con
 	}
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT id, target_id, group_id, model, kind, question_id, question_prompt, outcome, error_kind, error_message,
-			first_token_ms, duration_ms, created_at
+			first_token_ms, duration_ms, detection_id, created_at
 		FROM (
 			SELECT r.id, r.target_id, r.group_id, r.model, r.kind, r.question_id, r.question_prompt, r.outcome,
 				r.error_kind, r.error_message, r.first_token_ms, r.duration_ms, r.detection_id, r.created_at,
@@ -695,7 +695,7 @@ func (r *intelligenceRepository) ListIntelligenceStatusProbeRuns(ctx context.Con
 		var firstToken sql.NullInt64
 		if scanErr := rows.Scan(
 			&run.ID, &run.TargetID, &run.GroupID, &run.Model, &run.Kind, &run.QuestionID, &run.QuestionPrompt,
-			&run.Outcome, &run.ErrorKind, &run.ErrorMessage, &firstToken, &run.DurationMs, &run.CreatedAt,
+			&run.Outcome, &run.ErrorKind, &run.ErrorMessage, &firstToken, &run.DurationMs, &run.DetectionID, &run.CreatedAt,
 		); scanErr != nil {
 			return nil, scanErr
 		}
@@ -784,7 +784,7 @@ func (r *intelligenceRepository) GetLatestIntelligenceProbeRuns(ctx context.Cont
 		var firstToken sql.NullInt64
 		if scanErr := rows.Scan(
 			&run.ID, &run.TargetID, &run.GroupID, &run.Model, &run.Kind, &run.QuestionID, &run.QuestionPrompt,
-			&run.Outcome, &run.ErrorKind, &run.ErrorMessage, &firstToken, &run.DurationMs, &run.CreatedAt,
+			&run.Outcome, &run.ErrorKind, &run.ErrorMessage, &firstToken, &run.DurationMs, &run.DetectionID, &run.CreatedAt,
 		); scanErr != nil {
 			return nil, scanErr
 		}
