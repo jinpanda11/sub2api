@@ -133,6 +133,8 @@ export default {
         firstToken: '首字 {duration}'
       },
       form: {
+        targetExists: '该分组下已存在相同模型的检测目标，请直接编辑已有目标',
+        duplicateHint: '该分组下已存在同名模型的目标，请直接编辑已有目标或修改模型名称',
         title: '检测目标配置',
         hint: '每个目标按“分组 + 模型”定时探测，并定时提交 chanshui 标准审计。',
         group: '分组',
